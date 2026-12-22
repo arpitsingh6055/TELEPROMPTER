@@ -267,7 +267,7 @@ static void draw() {
             float lh = A.size * 1.42f, ry = top + 12 + (bottom - top) * .10f; dc->PushAxisAlignedClip(D2D1::RectF(0, top + 1, w, bottom), D2D1_ANTIALIAS_MODE_ALIASED);
             float fade = 1 - std::min(.3f, A.size * .9f / (bottom - top)); D2D1_GRADIENT_STOP st[6] = {{0, {1, 1, 1, .0f}}, {std::max(.01f, (ry - top - 4) / (bottom - top)), {1, 1, 1, .72f}}, {std::min(.98f, (ry - top + 2) / (bottom - top)), {1, 1, 1, 1}}, {std::min(fade - .01f, (ry - top + 2 * lh) / (bottom - top)), {1, 1, 1, 1}}, {fade, {1, 1, 1, .70f}}, {1, {1, 1, 1, .0f}}};
             ComPtr<ID2D1GradientStopCollection> sc; ComPtr<ID2D1LinearGradientBrush> gb; dc->CreateGradientStopCollection(st, 6, &sc); dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, top), D2D1::Point2F(0, bottom)), sc.Get(), &gb);
-            auto amber = ink(1, .78f, .38f); ComPtr<ID2D1SolidColorBrush> ab; dc->CreateSolidColorBrush(amber->GetColor(), &ab); for (auto& r : A.ranges) script->SetDrawingEffect(ab.Get(), DWRITE_TEXT_RANGE{r.pos, r.len});
+            for (auto& q : st) { q.color.g = .78f; q.color.b = .38f; } ComPtr<ID2D1GradientStopCollection> ac; ComPtr<ID2D1LinearGradientBrush> ab; dc->CreateGradientStopCollection(st, 6, &ac); dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, top), D2D1::Point2F(0, bottom)), ac.Get(), &ab); auto amber = ink(1, .78f, .38f); for (auto& r : A.ranges) script->SetDrawingEffect(ab.Get(), DWRITE_TEXT_RANGE{r.pos, r.len});
             dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(13, ry + 5, 16, ry + lh - 5), 1.5f, 1.5f), amber); dc->DrawTextLayout(D2D1::Point2F(PAD, ry - A.scroll), script.Get(), gb.Get()); dc->PopAxisAlignedClip();
         }
         // footer
@@ -322,6 +322,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_DPICHANGED: { A.dpi = HIWORD(wp); RECT* r = (RECT*)lp; SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE); buildLayout(); return 0; }
     case WM_SIZE: if (chain && LOWORD(lp)) { dc->SetTarget(nullptr); chain->ResizeBuffers(0, LOWORD(lp), HIWORD(lp), DXGI_FORMAT_UNKNOWN, 0); buildLayout(); draw(); } return 0;
     case WM_APP + 1: if (!A.test) break; return A.shield | (A.playing << 4) | (A.locked << 5) | (A.hidden << 6) | (concealed() << 7) | ((int)A.scroll << 8);      // read by the test harness
+    case WM_APP + 4: return A.test ? A.words : 0;
     case WM_APP + 3: if (A.test) SetWindowDisplayAffinity(h, WDA_NONE); return 0;      // simulates Windows dropping the protection
     case WM_APP + 2: if (!A.test) break; for (auto& t : A.hits) if (t.id == (Id)wp) { POINT p{(LONG)((t.r.left + t.r.right) / 2 / s), (LONG)((t.r.top + t.r.bottom) / 2 / s)}; ClientToScreen(h, &p); return MAKELRESULT(p.x, p.y); } return 0;
     case WM_CLOSE: DestroyWindow(h); return 0;
