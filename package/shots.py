@@ -107,7 +107,7 @@ def main(exe):
         print(name, im.size)
 
     click(PLAY); shot("1-read"); click(PLAY)
-    click(SPEED); click(VOICE); shot("4-follow"); click(VOICE); click(SPEED)
+    click(SPEED); click(VOICE); shot("4-follow", True); click(VOICE); click(SPEED)
     click(OPACITY); click(27); click(33); shot("5-look"); click(26); click(31); click(OPACITY)
     click(WRITE); click(FRESH)
     for c in POINTS:
