@@ -22,6 +22,8 @@
 #include <oleauto.h>
 #include <imm.h>
 #include <filter.h>
+#include <propsys.h>
+#include <shlwapi.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <d3d11.h>
@@ -154,8 +156,14 @@ static bool writeFile(const std::wstring& p, const std::wstring& t) {
 static void leaveSlides(bool restore); static float posY(UINT32 pos); static void insertText(const std::wstring& t); static void remember(const std::wstring& old); static void finishWrite(); static bool commit();
 // Word, PDF and similar files are read with the text reader Windows itself uses to index them, on a worker thread. The file is only read.
 static bool isDocument(const std::wstring& p) { size_t k = p.find_last_of(L'.'); if (k == std::wstring::npos) return false; for (const wchar_t* e : {L".docx", L".doc", L".pdf", L".rtf", L".odt"}) if (!_wcsicmp(p.c_str() + k, e)) return true; return false; }
+static ComPtr<IFilter> streamFilter(const std::wstring& p) {      // the PDF reader in Windows takes a stream, which LoadIFilter does not offer it
+    auto value = [](const std::wstring& key) { wchar_t v[64] = L""; DWORD n = sizeof v; RegGetValueW(HKEY_CLASSES_ROOT, key.c_str(), nullptr, RRF_RT_REG_SZ, nullptr, v, &n); return std::wstring(v); };
+    ComPtr<IFilter> f; CLSID id; std::wstring handler = value(p.substr(p.find_last_of(L'.')) + L"\\PersistentHandler"), filter = handler.empty() ? L"" : value(L"CLSID\\" + handler + L"\\PersistentAddinsRegistered\\{89BCB740-6119-101A-BCB7-00DD010655AF}");
+    ComPtr<IStream> file; if (filter.empty() || FAILED(CLSIDFromString(filter.c_str(), &id)) || FAILED(CoCreateInstance(id, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f))) || FAILED(SHCreateStreamOnFileEx(p.c_str(), STGM_READ | STGM_SHARE_DENY_NONE, 0, FALSE, nullptr, &file))) return nullptr;
+    ComPtr<IInitializeWithStream> a; ComPtr<IPersistStream> b; bool ok = (SUCCEEDED(f.As(&a)) && SUCCEEDED(a->Initialize(file.Get(), STGM_READ))) || (SUCCEEDED(f.As(&b)) && SUCCEEDED(b->Load(file.Get()))); return ok ? f : nullptr;
+}
 static std::wstring documentText(const std::wstring& p) {
-    std::wstring t; auto load = (HRESULT(WINAPI*)(PCWSTR, IUnknown*, void**))(void*)GetProcAddress(LoadLibraryExW(L"query.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32), "LoadIFilter"); ComPtr<IFilter> f; if (!load || FAILED(load(p.c_str(), nullptr, (void**)f.GetAddressOf())) || !f) return t;
+    std::wstring t; auto load = (HRESULT(WINAPI*)(PCWSTR, IUnknown*, void**))(void*)GetProcAddress(LoadLibraryExW(L"query.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32), "LoadIFilter"); ComPtr<IFilter> f; if (load && FAILED(load(p.c_str(), nullptr, (void**)f.GetAddressOf()))) f = nullptr; if (!f) f = streamFilter(p); if (!f) return t;
     ULONG fl = 0; if (FAILED(f->Init(IFILTER_INIT_CANON_PARAGRAPHS | IFILTER_INIT_HARD_LINE_BREAKS | IFILTER_INIT_CANON_SPACES, 0, nullptr, &fl))) return t; STAT_CHUNK c; int broken = 0;
     while (t.size() < 1 << 20) {
         HRESULT hr = f->GetChunk(&c); if (hr == (HRESULT)0x80041700) break; if (FAILED(hr)) { if (++broken > 50) break; continue; }      // FILTER_E_END_OF_CHUNKS
