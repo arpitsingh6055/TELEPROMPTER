@@ -6,7 +6,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <commctrl.h>
-#include <d3d11.h>
+#include <d3d11_4.h>
 #include <dxgi1_2.h>
 #include <dcomp.h>
 #include <dwmapi.h>
