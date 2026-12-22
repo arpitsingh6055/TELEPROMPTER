@@ -37,6 +37,13 @@ jobs:
           Get-Process ShellExperienceHost -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           Get-Process | Where-Object MainWindowTitle | Select-Object ProcessName, Id, MainWindowTitle | Format-Table | Out-String | Write-Host
           Get-Process StartMenuExperienceHost, SearchHost, WWAHost, UserOOBEBroker, WebExperienceHostApp, CloudExperienceHostBroker, OOBENetworkConnectionFlow -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          if ('${{ matrix.os }}' -eq 'windows-11-arm') {
+            # Fresh Windows 11 machines show an AutoPlay notification over the test area. Without the shell there is none.
+            reg add "HKLM\Software\Microsoft\Windows NT\CurrentVersion\Winlogon" /v AutoRestartShell /t REG_DWORD /d 0 /f
+            taskkill /f /im explorer.exe
+            Start-Sleep 1
+            taskkill /f /im ShellExperienceHost.exe
+          }
           Start-Sleep 2
           exit 0
       - name: App test
