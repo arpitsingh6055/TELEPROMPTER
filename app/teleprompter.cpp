@@ -87,7 +87,7 @@ static constexpr bool showInCaptures = false, pretendDuplicated = false, listing
 static struct {
     HWND h; UINT dpi = 96; bool test = false;
     float size = 30, alpha = 0.82f, wpm = 130;
-    std::wstring raw, text, path; FILETIME stamp{}; int words = 0;
+    std::wstring raw, text, path; FILETIME stamp{}; DWORD stampSize = 0; int words = 0;
     std::vector<Section> sections; std::vector<Range> ranges; std::vector<UINT32> lines, stops; int points = 0; bool byPoint = false;      // lines: where each line of raw starts in text; stops: headings and points
     float scroll = 0, target = 0, layoutH = 1; bool playing = false, started = false; double elapsed = 0;
     bool locked = false, hidden = false; Id panel = NONE, hover = NONE, press = NONE;
@@ -133,7 +133,7 @@ static bool concealed() { return A.mirrored || A.remote || (!showInCaptures && (
 
 // ---------- script ----------
 static const wchar_t* SAMPLE =
-L"# Welcome\nOnly you can see this window. People you share your screen with cannot.\n\n"
+L"# Welcome\nThis window is on your screen, and stays out of screen sharing and recordings.\n\n"
 L"# 1. Choose what to read\nPress Script. Take the notes of your PowerPoint, open a document, paste text, or write your own points.\n\n"
 L"# 2. Put it under your camera\nThe camera button at the top right does that, so your eyes stay up. The bright line is the one to read.\n\n"
 L"# 3. Press play\nYour slides keep the keyboard the whole time. Click any line to continue from there. [pause]\n";
@@ -180,10 +180,11 @@ static void setScript(const std::wstring& raw) {
 }
 static double talkSeconds() { return A.byPoint ? A.length * 60. : A.words / A.wpm * 60.; }      // 0: nothing to scroll by
 static std::wstring dataDir() { wchar_t p[MAX_PATH]; if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, p))) return L"."; std::wstring d = std::wstring(p) + L"\\Teleprompter"; CreateDirectoryW(d.c_str(), nullptr); return d; }
+static DWORD readSize = 0;      // of the last file read by the window's thread
 static bool readFile(const std::wstring& p, std::wstring& out, FILETIME* ft) {
     HANDLE f = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr); if (f == INVALID_HANDLE_VALUE) return false;
     LARGE_INTEGER sz; GetFileSizeEx(f, &sz); if (sz.QuadPart > 4 << 20) { CloseHandle(f); return false; }
-    std::string b((size_t)sz.QuadPart, 0); DWORD n = 0; BOOL ok = ReadFile(f, &b[0], (DWORD)b.size(), &n, nullptr); if (ft) GetFileTime(f, nullptr, nullptr, ft); CloseHandle(f); if (!ok) return false; b.resize(n);
+    std::string b((size_t)sz.QuadPart, 0); DWORD n = 0; BOOL ok = ReadFile(f, &b[0], (DWORD)b.size(), &n, nullptr); if (ft) GetFileTime(f, nullptr, nullptr, ft); CloseHandle(f); if (!ok) return false; b.resize(n); readSize = n;
     if (n >= 2 && (BYTE)b[0] == 0xFF && (BYTE)b[1] == 0xFE) { out.assign((const wchar_t*)(b.data() + 2), (n - 2) / 2); return true; }
     size_t o = n >= 3 && (BYTE)b[0] == 0xEF && (BYTE)b[1] == 0xBB && (BYTE)b[2] == 0xBF ? 3 : 0; UINT cp = CP_UTF8;
     int k = MultiByteToWideChar(cp, MB_ERR_INVALID_CHARS, b.data() + o, (int)(n - o), nullptr, 0); if (!k && n > o) { cp = CP_ACP; k = MultiByteToWideChar(cp, 0, b.data() + o, (int)(n - o), nullptr, 0); }
@@ -244,7 +245,7 @@ static bool openPath(const std::wstring& p, bool reload = false) {
     if (isDocument(p)) { openDocument(p); return false; }
     std::wstring t; FILETIME ft{}; if (!readFile(p, t, &ft) || t.find(L'\0') != std::wstring::npos) { if (!reload) toast(p.size() > 5 && !_wcsicmp(p.c_str() + p.size() - 5, L".pptx") ? L"Open it in PowerPoint, then choose Script, PowerPoint" : L"That file has no text this app can read"); return false; }
     leaveSlides(false);
-    float keep = reload && A.layoutH > 1 ? A.scroll / A.layoutH : 0; setScript(t); A.scroll = A.target = keep * A.layoutH; A.path = p; A.stamp = ft; if (!reload) scriptChosen(); toast(reload ? L"Script updated from file" : L"Script loaded"); return true;
+    float keep = reload && A.layoutH > 1 ? A.scroll / A.layoutH : 0; setScript(t); A.scroll = A.target = keep * A.layoutH; A.path = p; A.stamp = ft; A.stampSize = readSize; if (!reload) scriptChosen(); toast(reload ? L"Script updated from file" : L"Script loaded"); return true;
 }
 static std::atomic<bool> pasting{false};
 static std::atomic<DWORD> pasteErr{0};
@@ -1073,7 +1074,7 @@ static void draw() {
         else left = showInCaptures && !listing ? L"Test build: this window can be captured" : listing || A.shield == HIDDEN ? L"Hidden from screen sharing" : A.shield == VISIBLE ? L"Screen sharing can see this window" : L"Checking that screen sharing cannot see this";
         if (micOn() && !alarm && (listing || A.shield == HIDDEN) && left == L"Hidden from screen sharing") left += L"    " + heard.head; if (A.log.isEnabled() && left == L"Hidden from screen sharing") left += L"    Log on";      // both answers in words, not by colour alone
         label(left, fUi.Get(), D2D1::RectF(fx, h - FOOT - 2, w - 176, h - 4), alarm && (left == heard.head || left == heard.more) ? ink(1, .82f, .50f) : white(.82f));
-        double leftS = talkSeconds() * (1 - std::clamp(A.scroll / A.layoutH, 0.f, 1.f)); wchar_t lb[40]; double behind = A.elapsed - std::clamp(A.scroll / A.layoutH, 0.f, 1.f) * A.length * 60; if (A.length >= 1 && A.started && std::fabs(behind) >= 5) swprintf(lb, 40, L"%ls %ls   %ls left", clock(std::fabs(behind)).c_str(), behind > 0 ? L"behind" : L"ahead", clock(leftS).c_str()); else swprintf(lb, 40, L"%ls left", clock(leftS).c_str()); if (A.writing) swprintf(lb, 40, L"%ls", writeCount().c_str()); else if (A.byPoint && A.length < 1) swprintf(lb, 40, L"Point %d of %d", pointNow(), A.points); fUi->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING); label(lb, fUi.Get(), D2D1::RectF(w - 172, h - FOOT - 2, w - 24, h - 4), white(.82f)); fUi->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        double leftS = talkSeconds() * (1 - std::clamp(A.scroll / A.layoutH, 0.f, 1.f)); wchar_t lb[40]; double behind = A.elapsed - std::clamp(A.scroll / A.layoutH, 0.f, 1.f) * A.length * 60; if (A.length >= 1 && A.started && std::fabs(behind) >= 5) swprintf(lb, 40, L"%ls %ls   %ls left", clock(std::fabs(behind)).c_str(), behind > 0 ? L"behind" : L"ahead", clock(leftS).c_str()); else swprintf(lb, 40, L"%ls left", clock(leftS).c_str()); if (A.writing) swprintf(lb, 40, L"%ls", writeCount().c_str()); else if (A.byPoint && A.length < 1) { if (int k = pointNow()) swprintf(lb, 40, L"Point %d of %d", k, A.points); else swprintf(lb, 40, L"%d point%ls", A.points, A.points == 1 ? L"" : L"s"); } fUi->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING); label(lb, fUi.Get(), D2D1::RectF(w - 172, h - FOOT - 2, w - 24, h - 4), white(.82f)); fUi->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         float pw = A.writing ? 0 : (w - 40) * std::clamp(A.scroll / A.layoutH, 0.f, 1.f); dc->FillRectangle(D2D1::RectF(20, bottom, w - 20, bottom + 1), white(.10f)); if (pw > 1) dc->FillRectangle(D2D1::RectF(20, bottom, 20 + pw, bottom + 1.5f), ink(1, .78f, .38f));
         drawTip(w, h);
     }
@@ -1390,7 +1391,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             if (A.gfxFailCount > 0 && A.gfxFailCount < 5 && GetTickCount64() - A.lastGfxRetry >= 1500) {
                 recoverGraphics();
             }
-            if (A.writing) commit(); else if (!A.path.empty()) { WIN32_FILE_ATTRIBUTE_DATA d; if (GetFileAttributesExW(A.path.c_str(), GetFileExInfoStandard, &d) && CompareFileTime(&d.ftLastWriteTime, &A.stamp) != 0) openPath(A.path, true); }
+            if (A.writing) commit(); else if (!A.path.empty()) { WIN32_FILE_ATTRIBUTE_DATA d; if (GetFileAttributesExW(A.path.c_str(), GetFileExInfoStandard, &d) && (CompareFileTime(&d.ftLastWriteTime, &A.stamp) != 0 || d.nFileSizeLow != A.stampSize)) openPath(A.path, true); }
         }
         return 0;
     case WM_DISPLAYCHANGE: checkDisplays(); rescue(); if (!showInCaptures) protect(); return 0;
