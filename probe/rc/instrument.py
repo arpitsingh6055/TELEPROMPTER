@@ -20,7 +20,8 @@ def once(text, old, new):
 
 s = open(sys.argv[1], encoding="utf-8").read()
 s = once(s, "// ---------- state ----------", STOPWATCH + "\n// ---------- state ----------")
-s = once(s, "static void draw() {\n", "static void draw() {\n    const double perfT0 = perfNow();\n")
+head = next(h for h in ("static void draw() {\n", "static void draw(bool dotOnly = false) {\n") if h in s)      # version 1.1 has the first
+s = once(s, head, head + "    const double perfT0 = perfNow();\n")
 # d: building the frame up to the end of EndDraw. p: Present, which waits for the display.
 s = once(s, "if (SUCCEEDED(hr)) hr = chain->Present(1, 0);", "const double perfT1 = perfNow(); perfRows.push_back({'d', perfT1 - perfT0}); if (SUCCEEDED(hr)) hr = chain->Present(1, 0); perfRows.push_back({'p', perfNow() - perfT1});")
 s = once(s, "static void checkCapture() {\n", "static void checkCapture() {\n    PerfTimer perfTimer{'c'};\n")
