@@ -1,0 +1,29 @@
+name: screens
+# Pictures of the window in each situation, before and after the change of the buttons.
+on:
+  push:
+    paths: ["probe/rc/screens.py", ".github/workflows/screens.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  screens:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Build both
+        shell: cmd
+        run: |
+          git worktree add ..\old a9db6f0 || exit /b 1
+          call package\compile.cmd x64 /DCAPTURE_CONTROL || exit /b 1
+          cd ..\old
+          call package\compile.cmd x64 /DCAPTURE_CONTROL
+      - name: Take the pictures
+        shell: pwsh
+        run: |
+          package\quiet.ps1
+          python -m pip install --quiet pillow
+          python probe\rc\screens.py ..\old\x64\teleprompter.exe before
+          python probe\rc\screens.py x64\teleprompter.exe after
