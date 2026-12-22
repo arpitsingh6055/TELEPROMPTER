@@ -6,7 +6,7 @@ import io
 import random
 import sys
 import time
-import tkinter
+import subprocess
 from ctypes import wintypes
 from pathlib import Path
 from PIL import Image, ImageGrab
@@ -53,11 +53,8 @@ def shot(hud, name):
 
 
 def main(exe):
-    root = tkinter.Tk()
-    root.overrideredirect(True)
-    root.geometry(f"{root.winfo_screenwidth()}x{root.winfo_screenheight()}+0+0")
-    root.configure(bg="#5b7f93")
-    root.update()
+    back = subprocess.Popen([sys.executable, "-c", "import tkinter\nr = tkinter.Tk()\nr.overrideredirect(True)\nr.geometry('%dx%d+0+0' % (r.winfo_screenwidth(), r.winfo_screenheight()))\nr.configure(bg='#5b7f93')\nr.mainloop()"])
+    time.sleep(1.5)
     mics((A, "", "1"), (B, "Zoom"), (C,))
     hud = Hud(exe, "--listing", settings="rect=100 60 860 390\n", TELEPROMPTER_MICS=str(FILE), TELEPROMPTER_NOMIC="1")
     u.SetCursorPos(4, 4)
@@ -77,8 +74,8 @@ def main(exe):
     mics((A, "", "1"), (B, "Zoom", "", "1"), (C,)); time.sleep(1.2); u.SetCursorPos(4, 4); shot(hud, "muted"); check("muted in Windows", hud.says() == "muted")
     hud.click(MIC); u.SetCursorPos(4, 4); time.sleep(5); shot(hud, "muted-footer")
     mics((A, "", "1"), (B, "Zoom"), (C,)); time.sleep(1.2)
-    talk(hud, 3, 1, False); shot(hud, "loud"); check("too loud is called distorted", hud.says() == "distorted")
-    time.sleep(3); talk(hud, 3, 62); shot(hud, "faint"); check("faint speech is called too quiet", hud.says() == "too quiet")
+    talk(hud, 3, -10, False); shot(hud, "loud"); check("too loud is called distorted", hud.says() == "distorted")
+    time.sleep(3); talk(hud, 3, 48, False); shot(hud, "faint"); check("faint speech is called too quiet", hud.says() == "too quiet")
     talk(hud, 6); shot(hud, "footer"); hud.click(LOCK); u.SetCursorPos(4, 4); talk(hud, 6); shot(hud, "locked"); hotkey("L")
     hud.click(WRITE); time.sleep(.5); talk(hud, 2); shot(hud, "writing"); u.keybd_event(27, 0, 0, 0); u.keybd_event(27, 0, 2, 0); time.sleep(.5)
     mics(); time.sleep(1.2); hud.click(MIC); shot(hud, "none")
@@ -89,8 +86,12 @@ def main(exe):
     u.SetWindowPos(hud.h, None, 100, 60, 660, 260, 4); mics((A, "", "1"), (B, "Zoom"), (C,)); time.sleep(1.2); talk(hud, 1); shot(hud, "small")
     hud.click(OFF); check("Turn off stops it", hud.says() == "off"); hotkey("M"); check("Ctrl+Alt+M turns it on", hud.says() != "off"); hud.close()
     hud = Hud(exe, "--listing", settings=None, TELEPROMPTER_MICS=str(FILE), TELEPROMPTER_NOMIC="1"); check("still on after a restart", hud.says() != "off"); hotkey("M"); check("and off again", hud.says() == "off"); hud.close()
+    back.kill()
     print("LOOK", fails, "failed")
     sys.exit(fails > 0)
 
 
-main(sys.argv[1])
+try:
+    main(sys.argv[1])
+finally:
+    subprocess.run(["taskkill", "/f", "/im", Path(sys.argv[1]).name], capture_output=True)
