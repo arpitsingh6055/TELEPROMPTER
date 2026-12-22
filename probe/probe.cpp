@@ -263,10 +263,11 @@ static LRESULT CALLBACK onCreate(int c, WPARAM w, LPARAM l) {   // applies prote
     if (c == HC_ACTION) { auto* m = (CWPRETSTRUCT*)l; if (m->message == WM_CREATE && !(GetWindowLongPtr(m->hwnd, GWL_STYLE) & WS_CHILD)) { g_hookOk = SetWindowDisplayAffinity(m->hwnd, WDA_EXCLUDEFROMCAPTURE); g_hookErr = GetLastError(); } }
     return CallNextHookEx(g_hook, c, w, l);
 }
+static void CALLBACK onObj(HWINEVENTHOOK, DWORD, HWND h, LONG o, LONG, DWORD, DWORD) { if (o == OBJID_WINDOW && h && !(GetWindowLongPtr(h, GWL_STYLE) & WS_CHILD) && aff(h) == 0) { g_hookOk = SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE); g_hookErr = GetLastError(); } }
 static void menuCase(const char* name, bool hook) {
     Win W; makeWin(W, BASE, GDI); setAff(W.h, WDA_EXCLUDEFROMCAPTURE); show(W.h);
     HMENU mn = CreatePopupMenu(); for (int i = 0; i < 8; i++) AppendMenu(mn, MF_STRING, 100 + i, L"Transparency preset, a wide menu item"); MENUINFO mi{sizeof mi, MIM_BACKGROUND}; mi.hbrBack = g_mag; SetMenuInfo(mn, &mi);
-    if (hook) g_hook = SetWindowsHookEx(WH_CALLWNDPROCRET, onCreate, nullptr, GetCurrentThreadId());
+    HWINEVENTHOOK we = hook ? SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, GetModuleHandle(nullptr), onObj, GetCurrentProcessId(), 0, WINEVENT_INCONTEXT) : nullptr; g_hookOk = FALSE; g_hookErr = we ? 0 : GetLastError();
     std::thread t([&] {
         winrt::init_apartment(); Sleep(700); HWND m = FindWindow(L"#32768", nullptr); RECT r{}; GetWindowRect(m, &r); DWORD a = aff(m);
         Shot g = capGdi(r, hook ? "menu_hook" : "menu_plain"), d = capDup(r), w = capWgc(nullptr, r); LONG_PTR ex = GetWindowLongPtr(m, GWL_EXSTYLE);
@@ -275,7 +276,7 @@ static void menuCase(const char* name, bool hook) {
         PostMessage(W.h, WM_CANCELMODE, 0, 0); Sleep(100); if (IsWindow(m) && IsWindowVisible(m)) key(VK_ESCAPE);
     });
     TrackPopupMenuEx(mn, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_NOANIMATION, 220, 200, W.h, nullptr); while (WaitForSingleObject(t.native_handle(), 10) == WAIT_TIMEOUT) pump(10); t.join();
-    if (hook) { UnhookWindowsHookEx(g_hook); g_hook = nullptr; } DestroyMenu(mn);
+    if (we) UnhookWinEvent(we); DestroyMenu(mn);
 }
 
 static LONG regDword(const wchar_t* n) { DWORD v = 0, c = 4; RegGetValue(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", n, RRF_RT_REG_DWORD, nullptr, &v, &c); return v; }
@@ -307,12 +308,30 @@ int main(int argc, char** argv) {
       SetWindowPos(W.h, HWND_TOPMOST, HUD.left, HUD.top, 400, 240, SWP_NOACTIVATE | SWP_FRAMECHANGED); pump(200); row("SetWindowPos + FRAMECHANGED", "EXCLUDE", W.h, s.c_str()); 
       SetWindowLongPtr(W.h, GWL_EXSTYLE, GetWindowLongPtr(W.h, GWL_EXSTYLE) | WS_EX_LAYERED | WS_EX_TRANSPARENT); SetLayeredWindowAttributes(W.h, 0, 255, LWA_ALPHA); pump(250); row("DComp, layered+transparent added while live", "EXCLUDE", W.h, s.c_str());
       SetWindowLongPtr(W.h, GWL_EXSTYLE, GetWindowLongPtr(W.h, GWL_EXSTYLE) & ~(LONG_PTR)(WS_EX_LAYERED | WS_EX_TRANSPARENT)); pump(250); row("DComp, layered+transparent removed again", "EXCLUDE", W.h, s.c_str()); } pump(150);
+    struct Fix { const char* n; int k; } fixes[] = {{"hidden, shown, nothing else", 0}, {"hidden, shown, EXCLUDE set again after show", 1}, {"hidden, NONE then EXCLUDE while hidden, shown", 2}, {"hidden, shown, NONE then EXCLUDE after show", 3}, {"DWM cloak and uncloak instead of hide", 4}, {"moved off screen and back instead of hide", 5}};
+    for (Render r : {GDI, DCOMP}) for (auto& f : fixes) {
+        Win W; makeWin(W, BASE, r); auto s = setAff(W.h, WDA_EXCLUDEFROMCAPTURE); show(W.h);
+        if (f.k == 4) { BOOL c = TRUE; HRESULT hr = DwmSetWindowAttribute(W.h, DWMWA_CLOAK, &c, sizeof c); pump(250); c = FALSE; DwmSetWindowAttribute(W.h, DWMWA_CLOAK, &c, sizeof c); if (FAILED(hr)) s = "cloak failed"; }
+        else if (f.k == 5) { SetWindowPos(W.h, nullptr, -4000, -4000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); pump(250); SetWindowPos(W.h, nullptr, HUD.left, HUD.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); }
+        else { ShowWindow(W.h, SW_HIDE); pump(250); if (f.k == 2) { setAff(W.h, WDA_NONE); s = setAff(W.h, WDA_EXCLUDEFROMCAPTURE); } show(W.h); if (f.k == 3) setAff(W.h, WDA_NONE); if (f.k == 1 || f.k == 3) s = setAff(W.h, WDA_EXCLUDEFROMCAPTURE); }
+        pump(250); row((std::string(r == GDI ? "GDI: " : "DComp: ") + f.n).c_str(), "EXCLUDE", W.h, s.c_str(), f.k == 0);
+    } pump(150);
+    { Win W; makeWin(W, BASE, DCOMP); auto s = setAff(W.h, WDA_EXCLUDEFROMCAPTURE); show(W.h); SetWindowLongPtr(W.h, GWL_EXSTYLE, GetWindowLongPtr(W.h, GWL_EXSTYLE) | WS_EX_LAYERED | WS_EX_TRANSPARENT); SetLayeredWindowAttributes(W.h, 0, 255, LWA_ALPHA); pump(250);
+      row("DComp never hidden: click-through added after EXCLUDE", "EXCLUDE", W.h, s.c_str()); auto s2 = setAff(W.h, WDA_EXCLUDEFROMCAPTURE); row("same window, EXCLUDE set again while click-through", "EXCLUDE", W.h, s2.c_str());
+      SetWindowLongPtr(W.h, GWL_EXSTYLE, GetWindowLongPtr(W.h, GWL_EXSTYLE) & ~(LONG_PTR)(WS_EX_LAYERED | WS_EX_TRANSPARENT)); pump(250); row("same window, click-through removed", "EXCLUDE", W.h, s.c_str()); } pump(150);
+    { Win W; makeWin(W, BASE, DCOMP); setAff(W.h, WDA_EXCLUDEFROMCAPTURE); show(W.h); HTHUMBNAIL th; HRESULT hr = DwmRegisterThumbnail(g_backdrop, W.h, &th); DWM_THUMBNAIL_PROPERTIES tp{}; tp.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE; tp.rcDestination = {620, 450, 1020, 690}; tp.fVisible = TRUE; if (SUCCEEDED(hr)) DwmUpdateThumbnailProperties(th, &tp); pump(300);
+      Shot a, b; onWorker([&] { a = capGdi(tp.rcDestination); b = capDup(tp.rcDestination, "thumbnail_of_protected_hud"); }); out("| DWM thumbnail of a protected HUD, drawn in an unprotected window | EXCLUDE on HUD | thumbnail hr 0x%X | 0x11 | %s | %s | - | - | - |\n", (unsigned)hr, cell(a).c_str(), cell(b).c_str()); if (SUCCEEDED(hr)) DwmUnregisterThumbnail(th); } pump(150);
     { Win O; makeWin(O, BASE, GDI, nullptr, {700, 500, 900, 600}); setAff(O.h, WDA_EXCLUDEFROMCAPTURE); show(O.h); Win W; makeWin(W, BASE, GDI, O.h); show(W.h); row("owned popup, only its owner protected", "none on popup", W.h, "-"); } pump(150);
     { Win W; makeWin(W, BASE, GDI); setAff(W.h, WDA_EXCLUDEFROMCAPTURE); HWND c = CreateWindowEx(0, L"ProbeHud", L"c", WS_CHILD | WS_VISIBLE, 0, 0, 200, 100, W.h, nullptr, wc.hInstance, nullptr); auto s = setAff(c, WDA_EXCLUDEFROMCAPTURE); show(W.h); row("WS_CHILD inside protected parent", "EXCLUDE on parent", W.h, ("child: " + s).c_str()); } pump(150);
-    { Win W; makeWin(W, BASE, GDI); show(W.h); Shot b; HWND bd = g_backdrop; onWorker([&] { b = capWgc(bd, HUD, "window_share_unprotected_hud"); }); out("| UNPROTECTED HUD over a shared window | none | - | 0x0 | n/a | n/a | n/a | backdrop captured: %s | n/a |\n", cell(b).c_str()); } pump(150);
+    out("\n### B2. Sharing one window through Windows.Graphics.Capture\n\n| window offered for sharing | ex-style | result |\n| --- | --- | --- |\n");
+    struct S2 { const char* n; DWORD st, ex; DWORD a; } ss[] = {{"ordinary overlapped window", WS_OVERLAPPEDWINDOW, 0, 0}, {"ordinary overlapped window, EXCLUDE", WS_OVERLAPPEDWINDOW, 0, 0x11}, {"popup", WS_POPUP, 0, 0}, {"popup, EXCLUDE", WS_POPUP, 0, 0x11}, {"popup TOPMOST", WS_POPUP, WS_EX_TOPMOST, 0}, {"popup TOOLWINDOW", WS_POPUP, WS_EX_TOOLWINDOW, 0}, {"popup NOACTIVATE", WS_POPUP, WS_EX_NOACTIVATE, 0}, {"popup NOACTIVATE + APPWINDOW", WS_POPUP, WS_EX_NOACTIVATE | WS_EX_APPWINDOW, 0}};
+    ShowWindow(g_backdrop, SW_HIDE);
+    for (auto& q : ss) { HWND h = CreateWindowEx(q.ex, L"ProbeHud", L"probe-share", q.st, 200, 150, 400, 240, nullptr, nullptr, wc.hInstance, nullptr); if (q.a) setAff(h, q.a); show(h); Shot b; onWorker([&] { b = capWgc(h, HUD); }); out("| %s | 0x%X | %s |\n", q.n, (unsigned)GetWindowLongPtr(h, GWL_EXSTYLE), cell(b).c_str()); DestroyWindow(h); pump(80); }
+    { HWND h = CreateWindowEx(0, L"ProbeBackdrop", L"probe-shared-doc", WS_OVERLAPPEDWINDOW, 100, 60, 760, 560, nullptr, nullptr, wc.hInstance, nullptr); show(h); Win W; makeWin(W, BASE, GDI); show(W.h); Shot b, c; onWorker([&] { b = capWgc(h, HUD, "window_share_with_unprotected_hud_on_top"); c = capGdi(HUD); }); out("| document window with an UNPROTECTED HUD floating over it | 0x0 | window share: %s; full screen at the same moment: %s |\n", cell(b).c_str(), cell(c).c_str()); DestroyWindow(h); }
+    ShowWindow(g_backdrop, SW_SHOWNOACTIVATE); pump(200);
 
     out("\n### C. Secondary windows\n\n| case | set result / window | affinity | GDI BitBlt | DXGI duplication | WGC monitor |\n| --- | --- | --- | --- | --- | --- |\n");
-    menuCase("popup menu of a protected window", false); pump(200); menuCase("popup menu, protected at WM_CREATE by thread hook", true); out("\nHook result: set %d, last error %lu\n", g_hookOk, g_hookErr);
+    menuCase("popup menu of a protected window", false); pump(200); menuCase("popup menu, protected by an in-context WinEvent hook", true); out("\nHook result: set %d, last error %lu\n", g_hookOk, g_hookErr);
     out("\nAffinity of each visible top-level window while a protected HUD owns a combo list, a tooltip and a message box:\n\n");
     for (int pass = 0; pass < 2; pass++) {
         if (pass) g_hook = SetWindowsHookEx(WH_CALLWNDPROCRET, onCreate, nullptr, GetCurrentThreadId());
@@ -324,12 +343,12 @@ int main(int argc, char** argv) {
     }
 
     out("\n### D. First-frame race, 60 windows each, GDI polled continuously\n\n| order | polls | polls that saw the HUD |\n| --- | --- | --- |\n");
-    for (int mode = 0; mode < 2; mode++) {
+    for (int mode = 0; mode < 3; mode++) {
         std::atomic<bool> stop = false; std::atomic<int> polls = 0, leaks = 0;
         std::thread t([&] { HDC sd = GetDC(nullptr); HDC md = CreateCompatibleDC(sd); BITMAPINFO bi{{sizeof(BITMAPINFOHEADER), 8, -8, 1, 32}}; DWORD* px; HBITMAP bm = CreateDIBSection(md, &bi, 0, (void**)&px, nullptr, 0); SelectObject(md, bm);
             while (!stop) { BitBlt(md, 0, 0, 8, 8, sd, 400, 270, SRCCOPY | CAPTUREBLT); GdiFlush(); polls++; if ((px[0] & 0xFFFFFF) == 0xFF00FF) leaks++; } DeleteDC(md); DeleteObject(bm); ReleaseDC(nullptr, sd); });
-        for (int i = 0; i < 60; i++) { Win W; makeWin(W, BASE, GDI); if (mode == 0) SetWindowDisplayAffinity(W.h, WDA_EXCLUDEFROMCAPTURE); ShowWindow(W.h, SW_SHOWNOACTIVATE); UpdateWindow(W.h); if (mode == 1) { pump(20); SetWindowDisplayAffinity(W.h, WDA_EXCLUDEFROMCAPTURE); } pump(40); }
-        stop = true; t.join(); out("| %s | %d | %d |\n", mode ? "show, then protect 20 ms later" : "protect, then show", polls.load(), leaks.load());
+        for (int i = 0; i < 60; i++) { Win W; makeWin(W, BASE, GDI); if (mode == 0) SetWindowDisplayAffinity(W.h, WDA_EXCLUDEFROMCAPTURE); ShowWindow(W.h, SW_SHOWNOACTIVATE); UpdateWindow(W.h); if (mode) { pump(mode == 1 ? 20 : 120); SetWindowDisplayAffinity(W.h, WDA_EXCLUDEFROMCAPTURE); } pump(40); }
+        stop = true; t.join(); out("| %s | %d | %d |\n", mode == 2 ? "show, then protect 120 ms later (control)" : mode ? "show, then protect 20 ms later" : "protect, then show", polls.load(), leaks.load());
     }
 
     // ---------- focus ----------
