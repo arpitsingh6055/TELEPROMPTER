@@ -4,15 +4,16 @@
 #pragma once
 #include <windows.h>
 #ifdef _MSC_VER
-#include <unknwn.h>
 #include <DispatcherQueue.h>
 #include <dwmapi.h>
-#include <winrt/Windows.Foundation.h>
-#include <winrt/Windows.System.h>
-#include <winrt/Windows.UI.Composition.h>
-#include <winrt/Windows.UI.Composition.Desktop.h>
+#include <roapi.h>
+#include <wrl/client.h>
+#include <wrl/wrappers/corewrappers.h>
+#include <windows.system.h>
+#include <windows.ui.composition.h>
+#include <windows.ui.composition.desktop.h>
 #include <windows.ui.composition.interop.h>
-#pragma comment(lib, "windowsapp")
+#pragma comment(lib, "runtimeobject")
 #pragma comment(lib, "dwmapi")
 #pragma comment(lib, "coremessaging")
 #endif
@@ -24,34 +25,31 @@ inline bool allowed() {      // the switch in Settings, Personalisation, Colours
     HIGHCONTRASTW hc{sizeof hc}; SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof hc, &hc, 0); return v != 0 && !(hc.dwFlags & HCF_HIGHCONTRASTON);
 }
 #ifdef _MSC_VER
-namespace wuc = winrt::Windows::UI::Composition;
+namespace comp = ABI::Windows::UI::Composition;
+template <class T> using Ptr = Microsoft::WRL::ComPtr<T>;
 struct Parts {
-    winrt::Windows::System::DispatcherQueueController queue{nullptr}; wuc::Compositor compositor{nullptr}; wuc::Desktop::DesktopWindowTarget target{nullptr};
-    wuc::SpriteVisual pane{nullptr}; wuc::CompositionRoundedRectangleGeometry edge{nullptr}; float w = 0, h = 0, opacity = 0;
+    Ptr<ABI::Windows::System::IDispatcherQueueController> queue; Ptr<comp::ICompositor> compositor; Ptr<comp::Desktop::IDesktopWindowTarget> target;
+    Ptr<comp::IVisual> pane; Ptr<comp::ICompositionRoundedRectangleGeometry> edge; float w = 0, h = 0, opacity = 0;
 };
 inline Parts& parts = *new Parts;      // never freed: Windows takes it apart with the process, and the order at exit does not matter then
-inline void start(HWND h, DWORD build) {
-    if (build < 22000 || parts.pane) return;
-    try {
-        BOOL yes = TRUE; winrt::check_hresult(DwmSetWindowAttribute(h, 17 /* DWMWA_USE_HOSTBACKDROPBRUSH */, &yes, sizeof yes));
-        if (!winrt::Windows::System::DispatcherQueue::GetForCurrentThread()) {
-            DispatcherQueueOptions o{sizeof o, DQTYPE_THREAD_CURRENT, DQTAT_COM_NONE};
-            winrt::check_hresult(CreateDispatcherQueueController(o, reinterpret_cast<ABI::Windows::System::IDispatcherQueueController**>(winrt::put_abi(parts.queue))));
-        }
-        parts.compositor = wuc::Compositor();
-        auto desk = parts.compositor.as<ABI::Windows::UI::Composition::Desktop::ICompositorDesktopInterop>();
-        winrt::check_hresult(desk->CreateDesktopWindowTarget(h, FALSE, reinterpret_cast<ABI::Windows::UI::Composition::Desktop::IDesktopWindowTarget**>(winrt::put_abi(parts.target))));      // FALSE: beneath the app's own picture
-        auto pane = parts.compositor.CreateSpriteVisual(); pane.Brush(parts.compositor.CreateHostBackdropBrush());
-        parts.edge = parts.compositor.CreateRoundedRectangleGeometry(); pane.Clip(parts.compositor.CreateGeometricClip(parts.edge)); pane.Opacity(0);
-        parts.target.Root(pane); parts.pane = pane; error = S_OK;
-    } catch (const winrt::hresult_error& e) { error = e.code(); parts.pane = nullptr; }
+inline HRESULT build(HWND h) {
+    HRESULT hr; auto bad = [&](HRESULT r) { hr = r; return FAILED(r); };
+    BOOL yes = TRUE; if (bad(DwmSetWindowAttribute(h, 17 /* DWMWA_USE_HOSTBACKDROPBRUSH */, &yes, sizeof yes))) return hr;
+    DispatcherQueueOptions o{sizeof o, DQTYPE_THREAD_CURRENT, DQTAT_COM_NONE}; if (!parts.queue && bad(CreateDispatcherQueueController(o, &parts.queue))) return hr;
+    hr = RoInitialize(RO_INIT_SINGLETHREADED); if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) return hr;
+    Ptr<IInspectable> made; if (bad(RoActivateInstance(Microsoft::WRL::Wrappers::HStringReference(RuntimeClass_Windows_UI_Composition_Compositor).Get(), &made)) || bad(made.As(&parts.compositor))) return hr;
+    Ptr<comp::Desktop::ICompositorDesktopInterop> desk; Ptr<comp::ICompositor3> c3; Ptr<comp::ICompositor5> c5; Ptr<comp::ICompositor6> c6; if (bad(made.As(&desk)) || bad(made.As(&c3)) || bad(made.As(&c5)) || bad(made.As(&c6))) return hr;
+    if (bad(desk->CreateDesktopWindowTarget(h, FALSE, &parts.target))) return hr;      // FALSE: beneath the app's own picture
+    Ptr<comp::ISpriteVisual> sprite; Ptr<comp::ICompositionBackdropBrush> blur; Ptr<comp::ICompositionBrush> brush; Ptr<comp::IVisual> pane; Ptr<comp::ICompositionGeometry> geometry; Ptr<comp::ICompositionGeometricClip> cut; Ptr<comp::ICompositionClip> clip; Ptr<comp::ICompositionTarget> root;
+    if (bad(parts.compositor->CreateSpriteVisual(&sprite)) || bad(c3->CreateHostBackdropBrush(&blur)) || bad(blur.As(&brush)) || bad(sprite->put_Brush(brush.Get())) || bad(sprite.As(&pane))) return hr;
+    if (bad(c5->CreateRoundedRectangleGeometry(&parts.edge)) || bad(parts.edge.As(&geometry)) || bad(c6->CreateGeometricClipWithGeometry(geometry.Get(), &cut)) || bad(cut.As(&clip)) || bad(pane->put_Clip(clip.Get())) || bad(pane->put_Opacity(0))) return hr;
+    if (bad(parts.target.As(&root)) || bad(root->put_Root(pane.Get()))) return hr; parts.pane = pane; return S_OK;
 }
+inline void start(HWND h, DWORD version) { if (version >= 22000 && !parts.pane) error = build(h); }
 inline void fit(float w, float h, float radius, float opacity) {      // in pixels
     if (!parts.pane) return;
-    try {
-        if (w != parts.w || h != parts.h) { parts.w = w; parts.h = h; parts.pane.Size({w, h}); parts.edge.Size({w, h}); parts.edge.CornerRadius({radius, radius}); }
-        if (opacity != parts.opacity) { parts.opacity = opacity; parts.pane.Opacity(opacity); }
-    } catch (const winrt::hresult_error& e) { error = e.code(); parts.pane = nullptr; }
+    if (w != parts.w || h != parts.h) { parts.w = w; parts.h = h; parts.pane->put_Size({w, h}); parts.edge->put_Size({w, h}); parts.edge->put_CornerRadius({radius, radius}); }
+    if (opacity != parts.opacity) { parts.opacity = opacity; parts.pane->put_Opacity(opacity); }
 }
 #else
 inline void start(HWND, DWORD) {}

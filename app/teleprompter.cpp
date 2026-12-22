@@ -73,17 +73,17 @@ struct Parsed { std::wstring text; std::vector<Section> sections; std::vector<Ra
 
 static const float BAR = 50, FOOT = 34, DOCK = 60, ROW = 36, PAD = 28, PT = BAR + 6, SEEK_X = 26, MIN_W = 700, MIN_H = 270;      // PT: where a panel starts; DOCK: the player under the text, FOOT: the thin line there while it is locked or written in
 static const float TEXT_MIN = 20, TEXT_MAX = 120, WPM_MIN = 60, WPM_MAX = 240, MARGIN_MAX = 30, LENGTH_MAX = 90;
-static const float ALPHA_MIN = 0.70f;    // white and amber text stay at 4.5:1 or better even over a pure white page
+static const float ALPHA_MIN = 0.80f;    // every word stays at 4.5:1 or better even over a pure white or black page: probe/rc/contrast.py
 using Rgb = D2D1_COLOR_F;
 struct Tint { const wchar_t* name; Rgb onDark, onLight; };
-static const Tint INKS[5] = {{L"White", {1, 1, 1, 1}, {.07f, .07f, .10f, 1}}, {L"Yellow", {1, .93f, .55f, 1}, {.40f, .28f, 0, 1}}, {L"Mint", {.66f, .97f, .80f, 1}, {.02f, .34f, .20f, 1}}, {L"Sky", {.66f, .84f, 1, 1}, {.04f, .26f, .58f, 1}}, {L"Pink", {1, .84f, .89f, 1}, {.58f, .08f, .28f, 1}}};
+static const Tint INKS[5] = {{L"White", {1, 1, 1, 1}, {.07f, .07f, .10f, 1}}, {L"Yellow", {1, .93f, .55f, 1}, {.33f, .22f, 0, 1}}, {L"Mint", {.66f, .97f, .80f, 1}, {.01f, .28f, .16f, 1}}, {L"Sky", {.66f, .84f, 1, 1}, {.03f, .20f, .50f, 1}}, {L"Pink", {1, .84f, .89f, 1}, {.50f, .05f, .23f, 1}}};
 struct Theme { const wchar_t* name; Rgb top, low, glowA, glowB, acc, fillA, fillB, onFill, dot; float light; };      // dot: how it is shown in the Look panel
 static const Theme THEMES[5] = {
-    {L"Graphite", {.115f, .120f, .155f, 1}, {.045f, .048f, .068f, 1}, {.46f, .42f, .98f, .20f}, {1, .50f, .34f, .13f}, {1, .78f, .38f, 1}, {1, .84f, .52f, 1}, {1, .62f, .32f, 1}, {.13f, .07f, .02f, 1}, {.24f, .25f, .34f, 1}, 0},
-    {L"Black", {0, 0, 0, 1}, {0, 0, 0, 1}, {1, 1, 1, .035f}, {1, 1, 1, .015f}, {1, .78f, .38f, 1}, {1, .84f, .52f, 1}, {1, .66f, .30f, 1}, {.13f, .07f, .02f, 1}, {0, 0, 0, 1}, 0},
-    {L"Ocean", {.030f, .115f, .200f, 1}, {.015f, .040f, .115f, 1}, {.12f, .78f, .80f, .20f}, {.42f, .34f, 1, .20f}, {.52f, .93f, .89f, 1}, {.60f, .97f, .90f, 1}, {.20f, .68f, .88f, 1}, {.01f, .10f, .14f, 1}, {.10f, .46f, .60f, 1}, 0},
-    {L"Sakura", {.225f, .070f, .125f, 1}, {.115f, .030f, .075f, 1}, {1, .56f, .68f, .20f}, {.90f, .26f, .46f, .18f}, {1, .74f, .80f, 1}, {1, .72f, .78f, 1}, {.98f, .40f, .54f, 1}, {.17f, .02f, .06f, 1}, {.80f, .32f, .46f, 1}, 0},
-    {L"Frost", {.985f, .982f, .990f, 1}, {.930f, .935f, .955f, 1}, {1, .70f, .54f, .30f}, {.70f, .66f, 1, .26f}, {.72f, .22f, .03f, 1}, {1, .66f, .38f, 1}, {.98f, .40f, .18f, 1}, {.17f, .05f, 0, 1}, {.97f, .96f, .98f, 1}, 1}};
+    {L"Graphite", {.085f, .088f, .118f, 1}, {.040f, .042f, .060f, 1}, {.215f, .180f, .520f, .52f}, {.420f, .165f, .090f, .42f}, {1, .78f, .38f, 1}, {1, .84f, .52f, 1}, {1, .62f, .32f, 1}, {.13f, .07f, .02f, 1}, {.24f, .25f, .34f, 1}, 0},
+    {L"Black", {0, 0, 0, 1}, {0, 0, 0, 1}, {.06f, .06f, .07f, .40f}, {.05f, .05f, .06f, .30f}, {1, .78f, .38f, 1}, {1, .84f, .52f, 1}, {1, .66f, .30f, 1}, {.13f, .07f, .02f, 1}, {0, 0, 0, 1}, 0},
+    {L"Ocean", {.022f, .085f, .155f, 1}, {.012f, .032f, .095f, 1}, {.020f, .285f, .330f, .60f}, {.185f, .140f, .500f, .55f}, {.52f, .93f, .89f, 1}, {.60f, .97f, .90f, 1}, {.20f, .68f, .88f, 1}, {.01f, .10f, .14f, 1}, {.10f, .46f, .60f, 1}, 0},
+    {L"Sakura", {.165f, .042f, .088f, 1}, {.095f, .022f, .060f, 1}, {.460f, .130f, .230f, .55f}, {.400f, .070f, .210f, .50f}, {1, .76f, .82f, 1}, {1, .72f, .78f, 1}, {.98f, .40f, .54f, 1}, {.17f, .02f, .06f, 1}, {.80f, .32f, .46f, 1}, 0},
+    {L"Frost", {.988f, .984f, .992f, 1}, {.940f, .945f, .965f, 1}, {1, .840f, .745f, .55f}, {.860f, .840f, 1, .55f}, {.56f, .16f, .01f, 1}, {1, .66f, .38f, 1}, {.98f, .40f, .18f, 1}, {.17f, .05f, 0, 1}, {.97f, .96f, .98f, 1}, 1}};
 
 // The app has no way to show itself in captures. The tests need one to prove that their cameras work, so they build a
 // second program from this file with CAPTURE_CONTROL defined. In the app these are constants and the code behind them is gone.
@@ -95,7 +95,7 @@ static constexpr bool showInCaptures = false, pretendDuplicated = false, listing
 
 static struct {
     HWND h; UINT dpi = 96; bool test = false;
-    float size = 30, alpha = 0.82f, wpm = 130;
+    float size = 30, alpha = 0.86f, wpm = 130;
     std::wstring raw, text, path; FILETIME stamp{}; DWORD stampSize = 0; int words = 0;
     std::vector<Section> sections; std::vector<Range> ranges; std::vector<UINT32> lines, stops; int points = 0; bool byPoint = false;      // lines: where each line of raw starts in text; stops: headings and points
     float scroll = 0, target = 0, layoutH = 1; bool playing = false, started = false; double elapsed = 0;
@@ -1003,7 +1003,7 @@ static void paintPane(float w, float h) {      // the sheet itself, drawn once a
         ComPtr<ID2D1Bitmap> b; if (SUCCEEDED(dc->CreateBitmap(D2D1::SizeU(128, 128), px.data(), 512, D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), (float)A.dpi, (float)A.dpi), &b))) dc->CreateBitmapBrush(b.Get(), D2D1::BitmapBrushProperties(D2D1_EXTEND_MODE_WRAP, D2D1_EXTEND_MODE_WRAP), &noise);
     }
     if (noise) dc->FillRoundedRectangle(all, noise.Get());
-    const float L = T.light; auto sheen = line(D2D1::Point2F(0, 0), D2D1::Point2F(0, 46), {{0, {1, 1, 1, mix(.09f, .55f, L)}}, {1, {1, 1, 1, 0}}}); if (sheen) dc->FillRoundedRectangle(all, sheen.Get());
+    const float L = T.light; auto sheen = line(D2D1::Point2F(0, 0), D2D1::Point2F(0, 46), {{0, {1, 1, 1, mix(.05f, .55f, L)}}, {1, {1, 1, 1, 0}}}); if (sheen) dc->FillRoundedRectangle(all, sheen.Get());
     // the edge: bright where the light meets it, at the top left, and again where it leaves, at the bottom right
     if (L > .02f) { br->SetColor(D2D1::ColorF(0, 0, 0, .16f * L)); dc->DrawRoundedRectangle(all, br.Get(), 1); }
     auto wide = line(D2D1::Point2F(0, 0), D2D1::Point2F(w, h), {{0, {1, 1, 1, .16f}}, {.4f, {1, 1, 1, .03f}}, {.7f, {1, 1, 1, .02f}}, {1, {1, 1, 1, .12f}}}); if (wide) dc->DrawRoundedRectangle(round(D2D1::RectF(2, 2, w - 2, h - 2), ROUND - 1.5f), wide.Get(), 3);
@@ -1070,7 +1070,7 @@ static const float MIC_HEAD = 56, MIC_ROW = 30;
 static Rgb good() { return tone({.50f, .93f, .70f, 1}, {.03f, .42f, .22f, 1}); }
 static Rgb bad() { return tone({1, .62f, .59f, 1}, {.74f, .11f, .09f, 1}); }
 static Rgb warn() { return tone({1, .82f, .50f, 1}, {.56f, .32f, 0, 1}); }
-static Rgb micTint(Verdict v) { return v >= BLOCKED && v <= DEAD ? bad() : v == CLIPPED || v == FAINT ? warn() : v == HEARS ? good() : tone({1, 1, 1, .74f}, {.06f, .06f, .09f, .74f}); }
+static Rgb micTint(Verdict v) { return v >= BLOCKED && v <= DEAD ? bad() : v == CLIPPED || v == FAINT ? warn() : v == HEARS ? good() : tone({1, 1, 1, .80f}, {.06f, .06f, .09f, .80f}); }
 static void wave(float x, float cy, int bars, float wide, float gap, float tall, Rgb c) {      // the last moments of sound, newest on the right
     for (int i = 0; i < bars; i++) { float h = std::max(wide, tall * meter.bar(bars - 1 - i)), l = x + i * (wide + gap); dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(l, cy - h / 2, l + wide, cy + h / 2), wide / 2, wide / 2), ink(c, .45f + .55f * (i + 1) / bars)); }
 }
@@ -1084,7 +1084,7 @@ static float drawMicPanel(float w, float bottom) {      // returns where the pan
         Rise a(1 + i - A.micTop); Id id = (Id)(MIC0 + i); auto r = D2D1::RectF(PAD - 8, y, w - PAD + 4, y + MIC_ROW); listRow(id, r);
         const mic::Device* d = i ? &s.all[i - 1] : nullptr; bool on = d ? d->id == A.micId : A.micId.empty() || s.missing; auto c = D2D1::Point2F(PAD + 7, y + MIC_ROW / 2); float k = motion::to(RING + id, on ? 1.f : 0.f, .3f, .3f); dc->DrawEllipse(D2D1::Ellipse(c, 6.5f, 6.5f), on ? acc() : fg(.55f), 1.5f); if (k > .02f) dc->FillEllipse(D2D1::Ellipse(c, 3.5f * k, 3.5f * k), acc());
         std::wstring name = d ? d->name : L"Automatic", tag = !d ? (s.use >= 0 && on ? L"Now " + s.all[s.use].name : L"The one your call uses") : d->muted ? L"Muted in Windows" : !d->by.empty() ? L"Used by " + d->by : d->standard ? L"Windows default" : L"";
-        float split = d ? w - PAD - 150 : PAD + 110; label(name, fUi.Get(), D2D1::RectF(PAD + 24, y, split - 8, y + MIC_ROW), fg(on ? 1.f : .88f)); trailing(tag, D2D1::RectF(split, y, w - PAD - 4, y + MIC_ROW), d && d->muted ? ink(bad()) : d && !d->by.empty() ? ink(good()) : fg(.74f));
+        float split = d ? w - PAD - 150 : PAD + 110; label(name, fUi.Get(), D2D1::RectF(PAD + 24, y, split - 8, y + MIC_ROW), fg(on ? 1.f : .88f)); trailing(tag, D2D1::RectF(split, y, w - PAD - 4, y + MIC_ROW), d && d->muted ? ink(bad()) : d && !d->by.empty() ? ink(good()) : fg(.80f));
     }
     bar(w, y, A.micTop, fit, n); return y + 10;
 }
@@ -1105,7 +1105,7 @@ static float drawDocs(float w, float bottom) {      // the newest documents, in 
     for (int i = A.fileTop; i < A.fileTop + fit; i++, y += MIC_ROW) {
         Rise a(1 + i - A.fileTop); Id id = (Id)(FILE0 + i); listRow(id, D2D1::RectF(PAD - 8, y, w - PAD + 4, y + MIC_ROW)); auto ends = [&](const wchar_t* e) { size_t k = wcslen(e); return docs[i].name.size() > k && !_wcsicmp(docs[i].name.c_str() + docs[i].name.size() - k, e); };
         const Rgb* c = ends(L".pdf") ? RED : ends(L".doc") || ends(L".docx") ? BLUE : GREY; { auto r = D2D1::RectF(PAD, y + 6, PAD + 15, y + MIC_ROW - 6); dc->FillRoundedRectangle(round(r, 4), ink(mix(c[0], c[1], .55f))); for (int k = 0; k < 3; k++) dc->FillRectangle(D2D1::RectF(r.left + 3.5f, r.top + 5 + k * 3.5f, r.right - (k == 2 ? 6.5f : 3.5f), r.top + 6.3f + k * 3.5f), ink(1, 1, 1, .95f)); }
-        label(docs[i].name, fUi.Get(), D2D1::RectF(PAD + 26, y, w - PAD - 100, y + MIC_ROW), fg(.95f)); trailing(docs[i].where, D2D1::RectF(w - PAD - 96, y, w - PAD - 4, y + MIC_ROW), fg(.74f));
+        label(docs[i].name, fUi.Get(), D2D1::RectF(PAD + 26, y, w - PAD - 100, y + MIC_ROW), fg(.95f)); trailing(docs[i].where, D2D1::RectF(w - PAD - 96, y, w - PAD - 4, y + MIC_ROW), fg(.80f));
     }
     bar(w, y, A.fileTop, fit, n); return y + 10;
 }
@@ -1251,7 +1251,7 @@ static void draw() {
         if (A.writing) swprintf(lb, 48, L"%ls", writeCount().c_str()); else if (A.byPoint && A.length < 1) { if (int k = pointNow()) swprintf(lb, 48, L"Point %d of %d", k, A.points); else swprintf(lb, 48, L"%d point%ls", A.points, A.points == 1 ? L"" : L"s"); } else if (A.length >= 1 && A.started && std::fabs(behind) >= 5) swprintf(lb, 48, L"%ls %ls", clock(std::fabs(behind)).c_str(), behind > 0 ? L"behind" : L"ahead"); else swprintf(lb, 48, L"%ls left", clock(leftS).c_str());
         if (!player) { trailing(lb, D2D1::RectF(w - 200, cy - 14, w - 26, cy + 14), fg(.86f)); drawMic(w - 316, cy, heard, chrome, true); dc->DrawLine(D2D1::Point2F(24, bottom), D2D1::Point2F(w - 24, bottom), fg(.09f), 1); }
         else {
-            drawSeek(w, bottom + 4, mix(1, .75f, calm)); float tw = wideOf(lb, fUi.Get()); trailing(lb, D2D1::RectF(cx + 170, cy - 14, w - 26, cy + 14), fg(.86f)); label(clock(A.elapsed), fTimer.Get(), D2D1::RectF(w - 26 - tw - 78, cy - 14, w - 26 - tw - 10, cy + 14), A.length >= 1 && A.elapsed > A.length * 60 ? ink(bad()) : fg(A.started ? 1.f : .74f));
+            drawSeek(w, bottom + 4, mix(1, .75f, calm)); float tw = wideOf(lb, fUi.Get()); trailing(lb, D2D1::RectF(cx + 170, cy - 14, w - 26, cy + 14), fg(.86f)); label(clock(A.elapsed), fTimer.Get(), D2D1::RectF(w - 26 - tw - 78, cy - 14, w - 26 - tw - 10, cy + 14), A.length >= 1 && A.elapsed > A.length * 60 ? ink(bad()) : fg(A.started ? 1.f : .80f));
             Fade f(quiet); iconButton(RESET, L"\uE72C", cx - 103, cy, 34, false, .90f, 360 * motion::to(SPIN, 1, .7f, .12f));
             for (int d : {-1, 1}) { Id id = d < 0 ? PREV : NEXT; auto r = D2D1::RectF(cx + d * 45 - 17, cy - 17, cx + d * 45 + 17, cy + 17); A.hits.push_back({id, r}); Place p(scaled(1 - .10f * pressed(id), mid(r))); hot(r, 17, id); skipSign(D2D1::Point2F(mid(r).x + 3 * d * std::max(0.f, pressed(id)), cy), d, fg(.92f)); }
             auto r = D2D1::RectF(cx - 20, cy - 20, cx + 20, cy + 20); A.hits.push_back({PLAY, r}); { Place p(scaled(1 + .05f * heat(PLAY) - .12f * pressed(PLAY), mid(r))); prominent(PLAY, r); playSign(D2D1::Point2F(cx + .5f, cy), 8.6f, motion::to(MORPH, A.playing ? 1.f : 0.f, .30f, .12f), ink(T.onFill)); }
@@ -1493,7 +1493,7 @@ static void drawEditor(float w, float top, float bottom) {
     if (blank && !E.deck) {
         label(L"Type your speaking points here, or start with an outline.", fUi.Get(), D2D1::RectF(PAD + 8, top + 10, w - PAD, top + 36), fg(.84f)); const float each = std::min(230.f, (w - 2 * PAD - 16) / 3); float x = PAD, y = top + 46;
         card(TALK, VIOLET, L"\uE7F4", L"Presentation", L"Opening, three points, close", x, y, each, false, 0); x += each + 8; card(REPORT, BLUE, L"\uE9D9", L"Report", L"Question, finding, next step", x, y, each, false, 1); x += each + 8; card(DECK, ORANGE, L"\uE8A5", L"My PowerPoint", L"A place for each slide", x, y, each, A.slides, 2);
-        if (bottom > y + CARD + 34) label(L"Each line that starts with - is a point. Each line that starts with # is a section title.", fSmall.Get(), D2D1::RectF(PAD + 8, y + CARD + 8, w - PAD, y + CARD + 32), fg(.76f));
+        if (bottom > y + CARD + 34) label(L"Each line that starts with - is a point. Each line that starts with # is a section title.", fSmall.Get(), D2D1::RectF(PAD + 8, y + CARD + 8, w - PAD, y + CARD + 32), fg(.80f));
     }
     dc->PushAxisAlignedClip(D2D1::RectF(0, top + 1, w, bottom), D2D1_ANTIALIAS_MODE_ALIASED);
     if (lo() != hi()) { UINT32 n = 0; E.lay->HitTestTextRange(lo(), hi() - lo(), PAD, oy, nullptr, 0, &n); std::vector<DWRITE_HIT_TEST_METRICS> v(n); if (n && SUCCEEDED(E.lay->HitTestTextRange(lo(), hi() - lo(), PAD, oy, v.data(), n, &n))) for (auto& m : v) dc->FillRectangle(D2D1::RectF(m.left, m.top, m.left + std::max(m.width, 5.f), m.top + m.height), ink(tone({.36f, .52f, .86f, .75f}, {.45f, .66f, 1, .50f}))); }
@@ -1686,7 +1686,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
     int prevClean = GetPrivateProfileIntW(L"hud", L"cleanExit", 1, ini.c_str());
     WritePrivateProfileStringW(L"hud", L"cleanExit", L"0", ini.c_str());
     if (prevClean == 0) A.log.record("recovery", "lifecycle", "Previous session did not exit cleanly; recovered persisted script/settings");
-    A.size = std::clamp(num(L"size", 30), TEXT_MIN, TEXT_MAX); A.alpha = std::clamp(num(L"opacity", 82) / 100, ALPHA_MIN, 1.f); A.wpm = std::clamp(num(L"wpm", 130), WPM_MIN, WPM_MAX);
+    A.size = std::clamp(num(L"size", 30), TEXT_MIN, TEXT_MAX); A.alpha = std::clamp(num(L"opacity", 86) / 100, ALPHA_MIN, 1.f); A.wpm = std::clamp(num(L"wpm", 130), WPM_MIN, WPM_MAX);
     A.margin = std::clamp(num(L"margin", 0), 0.f, MARGIN_MAX); A.length = std::clamp(num(L"length", 0), 0.f, LENGTH_MAX); A.align = std::clamp((int)num(L"align", 0), 0, 2); A.inkId = std::clamp((int)num(L"ink", 0), 0, 4); A.paperId = std::clamp((int)num(L"paper", 0), 0, 4); A.mirror = num(L"mirror", 0) != 0; A.flip = num(L"flip", 0) != 0; A.countdown = num(L"countdown", 1) != 0; A.meter = num(L"meter", 0) != 0;
     A.mode = (compat::PresentationMode)std::clamp((int)num(L"mode", 0), 0, 2);
     A.alwaysOnTop = num(L"topmost", A.mode == compat::MODE_STANDARD_WIN ? 0 : 1) != 0;
