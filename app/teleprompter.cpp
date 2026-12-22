@@ -226,8 +226,9 @@ static void setVoice(bool on) { A.voice = on; speaking = false; int run = ++micR
 // PowerPoint is only read, and only on a worker thread, so a busy PowerPoint can never freeze the script.
 struct Var : VARIANT { Var() { VariantInit(this); } ~Var() { VariantClear(this); } Var(const Var&) = delete; void operator=(const Var&) = delete; };
 static HRESULT ask(IDispatch* o, const wchar_t* name, VARIANT* out, int index = 0) {
-    if (!o) return E_POINTER; LPOLESTR n = const_cast<LPOLESTR>(name); DISPID id; HRESULT hr = o->GetIDsOfNames(IID_NULL, &n, 1, LOCALE_USER_DEFAULT, &id); if (FAILED(hr)) return hr;
-    VARIANT a; VariantInit(&a); a.vt = VT_I4; a.lVal = index; DISPPARAMS p{index ? &a : nullptr, nullptr, index ? 1u : 0u, 0}; return o->Invoke(id, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYGET | DISPATCH_METHOD, &p, out, nullptr, nullptr);
+    if (!o) return E_POINTER; LPOLESTR n = const_cast<LPOLESTR>(name); DISPID id; HRESULT hr; for (int i = 0; ((hr = o->GetIDsOfNames(IID_NULL, &n, 1, LOCALE_USER_DEFAULT, &id)) == RPC_E_CALL_REJECTED || hr == RPC_E_SERVERCALL_RETRYLATER) && i < 40; i++) Sleep(50); if (FAILED(hr)) return hr;
+    VARIANT a; VariantInit(&a); a.vt = VT_I4; a.lVal = index; DISPPARAMS p{index ? &a : nullptr, nullptr, index ? 1u : 0u, 0}; 
+    for (int i = 0;; i++) { hr = o->Invoke(id, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYGET | DISPATCH_METHOD, &p, out, nullptr, nullptr); if ((hr != RPC_E_CALL_REJECTED && hr != RPC_E_SERVERCALL_RETRYLATER) || i == 40) return hr; Sleep(50); }      // PowerPoint refuses calls while it is busy
 }
 static ComPtr<IDispatch> node(IDispatch* o, const wchar_t* name, int index = 0) { Var v; ComPtr<IDispatch> r; if (SUCCEEDED(ask(o, name, &v, index)) && v.vt == VT_DISPATCH) r = v.pdispVal; return r; }
 static int number(IDispatch* o, const wchar_t* name) { Var v, n; return SUCCEEDED(ask(o, name, &v)) && SUCCEEDED(VariantChangeType(&n, &v, 0, VT_I4)) ? n.lVal : 0; }
