@@ -171,8 +171,8 @@ if LOUD > -40:
     sd.stop()
     f = first(s, "hears")
     check("clearly audible speech is heard most of the time", share(s, "hears") >= .5 and f is not None and f < 2.5, f"first after {f if f is not None else -1:.2f} s, {share(s, 'hears'):.0%} of the time; app heard {got:.0f} dBFS")
-    time.sleep(1)
-    check("quiet again: no longer says it hears you", hud.says() != "hears", hud.says())
+    q = watch(hud, 4, "quiet")      # the cable drains and the heard state lasts up to a second after sound stops
+    check("quiet again: no longer says it hears you", hud.says() != "hears", f"{hud.says()} after {q[-1][0]:.1f} s")
     got, s = at_level(-58, 7)
     check("very quiet speech gets the advice to move closer", share(s, "too quiet") > .4 and share(s, "hears") < .3, f"{share(s, 'too quiet'):.0%} of the time, app heard {got:.0f} dBFS")
 else:
