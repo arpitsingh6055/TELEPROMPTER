@@ -2,6 +2,8 @@
 
 A floating script window for Windows. You can read it; screen shares, recordings and screenshots do not contain it. Clicking or scrolling it never takes the keyboard away from your slides or demo.
 
+![The teleprompter over a test pattern](docs/images/app.png)
+
 Native Win32, Direct2D and DirectComposition in one source file. No runtime, no installer, no network access.
 
 ## Use it
