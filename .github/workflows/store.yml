@@ -124,7 +124,7 @@ jobs:
         run: |
           python probe\report.py report.docx
           powershell -ExecutionPolicy Bypass -File package\store-app.ps1 look
-          powershell -ExecutionPolicy Bypass -File package\smart-app-control.ps1 -Stage prepare -Certificate test.cer -Tools apptest.exe,control.exe
+          powershell -ExecutionPolicy Bypass -File package\smart-app-control.ps1 -Stage prepare -Certificate test.cer
       - name: Microsoft's rules on
         shell: cmd
         run: powershell -NonInteractive -ExecutionPolicy Bypass -File package\smart-app-control.ps1 -Stage on < NUL
