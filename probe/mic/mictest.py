@@ -1,9 +1,8 @@
 """Tests the real app on real Windows audio. A virtual cable is the microphone: what is played into one end arrives at the
 other as recorded sound, so the app's answer can be compared with what was really played. Usage: mictest.py teleprompter.exe"""
 import io
-import sys
-sys.coinit_flags = 0      # the player and the volume control have to share one kind of COM thread
 import subprocess
+import sys
 import time
 import urllib.request
 import numpy as np
@@ -51,7 +50,7 @@ def active(x):
 
 
 def play(x, out):
-    sd.play(np.column_stack([x, x]).astype(np.float32), R, device=out, extra_settings=sd.WasapiSettings(auto_convert=True))
+    sd.play(np.column_stack([x, x]).astype(np.float32), R, device=out)
 
 
 def watch(hud, seconds, until=None):
@@ -88,9 +87,8 @@ exe = sys.argv[1]
 mics = microphones()
 note("microphones", list(mics))
 print(sd.query_devices(), flush=True)
-wasapi = next(i for i, a in enumerate(sd.query_hostapis()) if "WASAPI" in a["name"])
-end = lambda word, way: next((i for i, d in enumerate(sd.query_devices()) if d["hostapi"] == wasapi and word in d["name"] and d[way] > 0), None)
-out = end("CABLE", "max_output_channels")
+mme = next(i for i, a in enumerate(sd.query_hostapis()) if a["name"] == "MME")
+out = next(i for i, d in enumerate(sd.query_devices()) if d["hostapi"] == mme and "CABLE Input" in d["name"] and d["max_output_channels"] > 0)
 name = next(n for n in mics if "CABLE" in n)
 others = [n for n in mics if n != name]
 vol = mics[name].Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None).QueryInterface(IAudioEndpointVolume)
