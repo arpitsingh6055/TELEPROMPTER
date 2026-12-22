@@ -83,6 +83,13 @@ def load(hud, seconds=6):
     return (cpu(hud.p.pid) - a) / (time.time() - t) / 10
 
 
+def privacy(value):
+    """the switches in Settings, Privacy & security, Microphone"""
+    key = r"\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+    for k in ("HKLM" + key, "HKCU" + key, "HKCU" + key + r"\NonPackaged"):
+        subprocess.run(["reg", "add", k, "/v", "Value", "/d", value, "/f"], capture_output=True)
+
+
 exe = sys.argv[1]
 mics = microphones()
 note("microphones", list(mics))
@@ -109,6 +116,14 @@ hud.click(MIC0 + 1 + k)
 time.sleep(1)
 check("the picked microphone is the one in use", hud.devices()[1] == k)
 
+fresh = hud.says()
+note("Windows privacy switch on a new test machine:", subprocess.run(["reg", "query", r"HKLM\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone", "/v", "Value"], capture_output=True, text=True).stdout.split()[-1:], "app says", fresh)
+if fresh == "blocked":
+    check("microphone blocked by Windows: says so", True)
+    privacy("Allow")
+    s = watch(hud, 8, "dead")
+    s = [(t, w) for t, w in s if w != "blocked"][:1] or s[-1:]
+    check("allowed in Windows: carries on by itself", s[0][1] != "blocked", f"after {s[0][0]:.1f} s")
 s = watch(hud, 5, "dead")
 check("nothing arrives at all: says so", s[-1][1] == "dead", f"after {s[-1][0]:.1f} s; {s[-1][1]}, loudest sample {hud.ask(23)}")
 for peak in (0, -12, -20):      # peak of the recording in dBFS
@@ -221,9 +236,7 @@ sd.stop()
 hud.click(VOICE)
 check("turned off together with it", hud.says() == "off")
 
-key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
-for k2 in (key, key + r"\NonPackaged"):
-    subprocess.run(["reg", "add", k2, "/v", "Value", "/d", "Deny", "/f"], capture_output=True)
+privacy("Deny")
 time.sleep(1)
 hotkey("M")
 play(np.tile(x * .5, 2), out)
@@ -231,8 +244,7 @@ s = watch(hud, 5, "blocked")
 note("privacy switch off:", [w for i, (t, w) in enumerate(s) if not i or s[i - 1][1] != w])
 check("Windows privacy switch off: never claims to hear you", share(s, "hears") == 0, s[-1][1])
 sd.stop()
-for k2 in (key, key + r"\NonPackaged"):
-    subprocess.run(["reg", "add", k2, "/v", "Value", "/d", "Allow", "/f"], capture_output=True)
+privacy("Allow")
 check("the app is still running", hud.p.poll() is None)
 hud.close()
 open("mic-results.md", "w", encoding="utf-8").write("## Microphone test\n\n| check | measured | result |\n| --- | --- | --- |\n" + "\n".join(rows) + "\n")
