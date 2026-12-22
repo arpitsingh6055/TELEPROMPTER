@@ -6,6 +6,7 @@ import sys
 WATCHDOG = r'''
 // ---------- added by probe/rc/watchdog.py ----------
 #include <dbghelp.h>
+#include <psapi.h>
 #pragma comment(lib, "dbghelp")
 static std::atomic<ULONGLONG> stallLast{0}; static std::atomic<UINT> stallMessage{0}; static HANDLE stallThread;
 static void stallBeat(UINT m) { stallMessage = m; stallLast = GetTickCount64(); }
@@ -29,26 +30,39 @@ static int stallStack(DWORD64* pcs, int most) {      // allocates nothing while 
     ResumeThread(stallThread); return n;
 }
 static double stallCpu() { FILETIME a, b, k, u; GetThreadTimes(stallThread, &a, &b, &k, &u); auto v = [](FILETIME f) { return ((ULONGLONG)f.dwHighDateTime << 32 | f.dwLowDateTime) / 1e4; }; return v(k) + v(u); }
+static unsigned long stallFaults() { PROCESS_MEMORY_COUNTERS c{}; c.cb = sizeof c; K32GetProcessMemoryInfo(GetCurrentProcess(), &c, sizeof c); return c.PageFaultCount; }
+static int stallWait(DWORD id) {      // what Windows says the thread is waiting for (KWAIT_REASON); -1: it is running
+    static std::vector<BYTE> b(4 << 20); static auto ask = (LONG(WINAPI*)(int, void*, ULONG, ULONG*))GetProcAddress(GetModuleHandleW(L"ntdll"), "NtQuerySystemInformation"); ULONG n = 0;
+    if (!ask || ask(5, b.data(), (ULONG)b.size(), &n) < 0) return -2;
+    for (BYTE* p = b.data();;) {      // SYSTEM_PROCESS_INFORMATION, 64-bit: 0x100 bytes, then 0x50 for each thread
+        ULONG next = *(ULONG*)p, threads = *(ULONG*)(p + 4);
+        if (*(ULONGLONG*)(p + 0x50) == GetCurrentProcessId()) for (ULONG i = 0; i < threads; i++) { BYTE* t = p + 0x100 + i * 0x50; if (*(ULONGLONG*)(t + 0x30) == id) return *(ULONG*)(t + 0x44) == 5 ? (int)*(ULONG*)(t + 0x48) : -1; }
+        if (!next) return -2; p += next;
+    }
+}
+struct StallShot { ULONGLONG ms; UINT message; double cpu; unsigned long faults; int wait, n; DWORD64 pcs[48]; };
+static void stallWrite(FILE* f, const StallShot& s) {
+    fprintf(f, "PAUSE %llu ms so far, message 0x%X, processor time %.0f ms, %lu page faults, wait reason %d\n", s.ms, s.message, s.cpu, s.faults, s.wait);
+    for (int i = 0; i < s.n; i++) {
+        char b[sizeof(SYMBOL_INFO) + 256]{}; auto* y = (SYMBOL_INFO*)b; y->SizeOfStruct = sizeof *y; y->MaxNameLen = 255; DWORD64 d = 0; bool named = SymFromAddr(GetCurrentProcess(), s.pcs[i], &d, y); IMAGEHLP_MODULE64 m{}; m.SizeOfStruct = sizeof m; SymGetModuleInfo64(GetCurrentProcess(), s.pcs[i], &m);
+        IMAGEHLP_LINE64 l{}; l.SizeOfStruct = sizeof l; DWORD e = 0; bool line = SymGetLineFromAddr64(GetCurrentProcess(), s.pcs[i], &e, &l); fprintf(f, "  %s!%s%s%lu\n", m.ModuleName, named ? y->Name : "?", line ? " line " : " +", line ? l.LineNumber : (DWORD)d);
+    }
+}
 static void stallStart() {
     static wchar_t path[MAX_PATH]; if (!GetEnvironmentVariableW(L"TELEPROMPTER_STALLS", path, MAX_PATH)) return;
     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &stallThread, 0, FALSE, DUPLICATE_SAME_ACCESS); stallBeat(0);
-    std::thread([] {
+    std::thread([id = GetCurrentThreadId()] {
         SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS); SymInitialize(GetCurrentProcess(), nullptr, TRUE);
-        ULONGLONG seen = 0, before = GetTickCount64(); double cpu = 0; int taken = 0;
+        ULONGLONG seen = 0, before = GetTickCount64(); double cpu = 0; unsigned long faults = 0; static StallShot shots[4]; int taken = 0;
         for (;;) {
             Sleep(10); ULONGLONG now = GetTickCount64(), last = stallLast; FILE* f = nullptr;
             if (now - before > 200) if ((f = _wfopen(path, L"a"))) { fprintf(f, "MACHINE the watchdog itself was held up for %llu ms\n", now - before); fclose(f); } before = now;
-            if (last != seen) { if (taken) if ((f = _wfopen(path, L"a"))) { fprintf(f, "END of the pause after about %llu ms, the thread used %.0f ms of processor time\n", now - seen, stallCpu() - cpu); fclose(f); } seen = last; taken = 0; cpu = stallCpu(); continue; }
-            if (now - last < 350u + 350u * taken || taken == 4) continue;
-            DWORD64 pcs[48]; int n = stallStack(pcs, 48); taken++;
-            if ((f = _wfopen(path, L"a"))) {
-                SymRefreshModuleList(GetCurrentProcess()); fprintf(f, "PAUSE %llu ms so far, message 0x%X, processor time %.0f ms\n", now - last, stallMessage.load(), stallCpu() - cpu);
-                for (int i = 0; i < n; i++) {
-                    char b[sizeof(SYMBOL_INFO) + 256]{}; auto* s = (SYMBOL_INFO*)b; s->SizeOfStruct = sizeof *s; s->MaxNameLen = 255; DWORD64 d = 0; bool named = SymFromAddr(GetCurrentProcess(), pcs[i], &d, s); IMAGEHLP_MODULE64 m{}; m.SizeOfStruct = sizeof m; SymGetModuleInfo64(GetCurrentProcess(), pcs[i], &m);
-                    IMAGEHLP_LINE64 l{}; l.SizeOfStruct = sizeof l; DWORD e = 0; bool line = SymGetLineFromAddr64(GetCurrentProcess(), pcs[i], &e, &l); fprintf(f, "  %s!%s%s%lu\n", m.ModuleName, named ? s->Name : "?", line ? " line " : " +", line ? l.LineNumber : (DWORD)d);
-                } fclose(f);
+            if (last != seen) {      // names are looked up after the pause, because that can download symbols
+                if (taken) if ((f = _wfopen(path, L"a"))) { double used = stallCpu() - cpu; unsigned long got = stallFaults() - faults; SymRefreshModuleList(GetCurrentProcess()); for (int i = 0; i < taken; i++) stallWrite(f, shots[i]); fprintf(f, "END of the pause after about %llu ms, the thread used %.0f ms of processor time, %lu page faults\n", now - seen, used, got); fclose(f); before = GetTickCount64(); }
+                seen = last; taken = 0; cpu = stallCpu(); faults = stallFaults(); continue;
             }
-            before = GetTickCount64();
+            if (taken == 4 || now - last < 250u + 300u * taken) continue;
+            auto& s = shots[taken++]; s.ms = now - last; s.message = stallMessage; s.cpu = stallCpu() - cpu; s.faults = stallFaults() - faults; s.wait = stallWait(id); s.n = stallStack(s.pcs, 48);
         }
     }).detach();
 }
