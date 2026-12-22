@@ -73,7 +73,9 @@ static void stop() { PostMessage(app, WM_CLOSE, 0, 0); WaitForSingleObject(pi.hP
 static int state() { DWORD_PTR r = 0; SendMessageTimeout(app, WM_APP + 1, 0, 0, SMTO_ABORTIFHUNG, 1000, &r); return (int)r; }
 static int words() { DWORD_PTR r = 0; SendMessageTimeout(app, WM_APP + 4, 0, 0, SMTO_ABORTIFHUNG, 1000, &r); return (int)r; }
 static void script(const char* path, int n) { FILE* f = fopen(path, "wb"); fputs("# Test section\n", f); for (int i = 0; i < n; i++) fprintf(f, "word%d ", i); fputs("[pause]\n", f); fclose(f); }
-static POINT at(int id) { DWORD_PTR r = 0; SendMessageTimeout(app, WM_APP + 2, id, 0, SMTO_ABORTIFHUNG, 1000, &r); return {(short)LOWORD(r), (short)HIWORD(r)}; }
+static POINT at(int id) {      // a panel's buttons exist only once it has been drawn, so wait for that
+    DWORD_PTR r = 0; for (int i = 0; i < 40 && !r; i++) { if (i) Sleep(50); SendMessageTimeout(app, WM_APP + 2, id, 0, SMTO_ABORTIFHUNG, 1000, &r); } if (!r) out("| button %d is not on screen | | | | | | | %s |\n", id, ok(false)); return {(short)LOWORD(r), (short)HIWORD(r)};
+}
 enum { RESET = 1, FONT, OPACITY, SPEED, PLAY, PASTE, SNAP, LOCK, HIDE, CLOSE, SLIDER, ACK, BODY = 17, SLIDER2, LEFT_, CENTER_, RIGHT_, MIRROR, FLIP, VOICE, SLIDES, CDOWN, INK0, PAPER0 = INK0 + 5 };
 static int ask(int what) { DWORD_PTR r = 0; SendMessageTimeout(app, WM_APP + 6, what, 0, SMTO_ABORTIFHUNG, 1000, &r); return (int)r; }
 enum { SLIDE, WPM, FLAGS, SECTIONS, SLIDETOP, SLIDEEND, HOLDING, TARGET };
