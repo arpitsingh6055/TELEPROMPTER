@@ -47,6 +47,7 @@ WRITE
 PRESENT
 • Scroll at your reading speed, or set the length of the talk.
 • Follow my voice keeps the line you are saying in view. It waits when you pause and finds the place again when you skip. It works on your PC, in English, and nothing is recorded or sent.
+• See a live wave of your microphone, with a plain answer: it hears you, you are too quiet, or it is muted in Windows. Pick which microphone to use.
 • Jump to the right notes when you change slides in PowerPoint.
 • Lock the window, and clicks go through to whatever is behind it.
 • Park it under your webcam to keep your eyes near the lens.
@@ -66,6 +67,7 @@ No account. No ads. No internet access.
 - Keeps the keyboard with your slides
 - Speaking points for each PowerPoint slide
 - Scrolling that follows the words you say, in English
+- Live microphone check, with a choice of microphone
 - Works on one screen
 - Runs on your PC, with no account and no internet access
 
@@ -90,4 +92,4 @@ PLEASE TEST ON THE PC ITSELF, NOT THROUGH REMOTE DESKTOP. The app is a telepromp
 
 How to test: start the app. A window opens at the top of the screen with a sample script. Press the play button and it scrolls. Press Write (Ctrl+Alt+W), type some points, press Done. Press Windows+Shift+S and take a screenshot: the window is not in it. Ctrl+Alt+H hides and shows the window; so does opening the app again from the Start menu. The X closes it.
 
-The app has no taskbar button, so that it does not show up in a shared screen. The microphone is used only while Pace, Follow my voice is on; it processes sound on the PC and stores nothing. The app also works with the microphone blocked.
+The app has no taskbar button, so that it does not show up in a shared screen. The microphone is used only while the microphone check (Check mic, bottom left) or Pace, Follow my voice is on; the app processes sound on the PC and stores nothing. The app also works with the microphone blocked.

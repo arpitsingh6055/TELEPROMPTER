@@ -20,6 +20,15 @@ Start `teleprompter.exe` and press **Write**. Type your speaking points, press *
 - Drop a `.txt` or `.md` file on the window to use it; edits to that file show up while it is open. A `.pdf` or `.docx` file loads as plain text; Word files need Office on the PC. `.rtf` and `.odt` files work if Windows has a reader for them. If a file does not load, copy its text and paste it. Editing in the app never changes your file.
 - While you write, this window has the keyboard, so a slide show behind it does not react to keys. Done gives the keyboard back.
 
+### Check that you can be heard
+
+Press **Check mic** at the bottom left, or Ctrl+Alt+M. A wave moves with the sound that Windows gets from your microphone, and stays in view while you present, also when the window is locked.
+
+- The line next to it says what is going on: the microphone hears you, you are very quiet, too loud, muted in Windows, no sound at all, blocked by Windows, or in use by another app.
+- **Automatic** uses the microphone that your call uses, and otherwise the one Windows gives to calls. Or pick one from the list. The list shows which app is using which microphone, and you get a warning when your call uses a different one from the one you are looking at.
+- This does not change the microphone in Zoom, Teams or Meet; do that in the call. The mute button inside a call cannot be seen from here either, so look at that too.
+- Follow my voice uses the microphone you pick here.
+
 ### Present
 
 When most of the script is points, it does not scroll by itself: Ctrl+Alt+Down goes to the next point. Set a talk length to have it scroll evenly over that time. Other scripts scroll at your reading speed.
@@ -27,7 +36,7 @@ When most of the script is points, it does not scroll by itself: Ctrl+Alt+Down g
 - **Text:** size up to 120, margins, left, centre or right.
 - **Look:** background strength, five text colours, four backgrounds, and mirror or flip for a glass teleprompter.
 - **Pace:** speed in words per minute, a talk length that sets the speed for you, a 3-2-1 countdown, and two ways to follow you:
-  - **Follow my voice** follows the words you say. It waits when you pause or talk off the script, and finds the place again when you skip ahead or go back. It uses the English speech recognizer that ships with Windows, on this PC. If that is missing, or the script is in another language, it scrolls while you speak. The microphone is read only while this is on; audio is never stored or sent. Use a headset if other people in the call come out of your speakers.
+  - **Follow my voice** follows the words you say. It waits when you pause or talk off the script, and finds the place again when you skip ahead or go back. It uses the English speech recognizer that ships with Windows, on this PC. If that is missing, or the script is in another language, it scrolls while you speak. Audio is never stored or sent. Use a headset if other people in the call come out of your speakers.
   - **PowerPoint notes** loads the speaker notes of the open deck and jumps to the notes of the slide you are on. Scrolling waits at the end of each slide's notes. Edits to the notes show up by themselves.
 - Click any line to continue from there.
 - The dot at the top left is live: green means the app looked for itself in a real screen capture and was not there. If it ever finds itself, it blanks the script and turns red.
@@ -40,6 +49,7 @@ When most of the script is points, it does not scroll by itself: Ctrl+Alt+Down g
 | Ctrl+Alt+Page Up / Page Down | Previous or next section |
 | Ctrl+Alt+Plus / Minus | Text size |
 | Ctrl+Alt+V | Follow my voice |
+| Ctrl+Alt+M | Microphone check on or off |
 | Ctrl+Alt+N | PowerPoint notes |
 | Ctrl+Alt+L | Lock: clicks pass through to the window behind |
 | Ctrl+Alt+H | Hide or show |
@@ -65,6 +75,7 @@ Input methods that need a suggestion list (Chinese, Japanese, Korean, phonetic H
 - `probe/apptest.cpp` drives the real app with synthetic input and compares whole captured frames with a baseline. To prove that the captures work, the tests build a second program from the same source with `CAPTURE_CONTROL` defined, which can be seen. That code is not in the app.
 - `probe/sharetest.py` shares the screen from Chrome and Edge over WebRTC, and records it with OBS Studio (Server 2022 and 2025), and looks for the window in every frame that arrives.
 - `probe/voice/follow.py` (in `.github/workflows/voice.yml`) plays talks into the app in place of the microphone and compares the reading line with the word being said.
+- `probe/mic/mictest.py` (in `.github/workflows/mic.yml`) plays a recorded voice into a virtual microphone and compares what the app says with what was played: loud, quiet, distorted, muted, unplugged, blocked, taken by another app, and used by Chrome. `probe/mic/look.py` takes a picture of each state.
 - `probe/probe.cpp` measures how Windows itself treats each window style, menu and lifecycle step. It is not part of the workflow; its results are in `docs/measurements.md`.
 
 ## Package for the Microsoft Store
