@@ -1,0 +1,63 @@
+name: pauses
+# Runs the full app test on 1.1 and on the current version in turns, on the same machine, to find what makes the window pause.
+on:
+  push:
+    paths: ["probe/rc/watchdog.py", ".github/workflows/pauses.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  BEFORE: 91f495d0a38cd66c7168941076f511e6fede5cdb
+jobs:
+  test:
+    name: ${{ matrix.os }}, machine ${{ matrix.n }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025, windows-11-arm]
+        n: [1, 2, 3, 4]
+        include:
+          - { os: windows-2022, arch: x64 }
+          - { os: windows-2025, arch: x64 }
+          - { os: windows-11-arm, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Build both versions with the watchdog
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.arch }}
+          mkdir before after
+          git archive %BEFORE% app | tar -x -C before
+          xcopy /e /i /q app after\app
+          set FLAGS=/nologo /std:c++17 /O2 /Zi /MT /EHsc /W3 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS
+          set LIBS=user32.lib gdi32.lib shell32.lib ole32.lib oleaut32.lib d3d11.lib dxgi.lib d2d1.lib dwrite.lib dcomp.lib imm32.lib shlwapi.lib advapi32.lib
+          for %%v in (before after) do (
+            python probe\rc\watchdog.py %%v\app\teleprompter.cpp %%v\app\watched.cpp || exit /b 1
+            cl %FLAGS% %%v\app\watched.cpp /Fe:%%v\teleprompter.exe /Fd:%%v\a.pdb /link /DEBUG /OPT:REF /SUBSYSTEM:WINDOWS %LIBS% || exit /b 1
+            cl %FLAGS% /DCAPTURE_CONTROL %%v\app\teleprompter.cpp /Fe:%%v\control.exe /Fd:%%v\c.pdb /link /SUBSYSTEM:WINDOWS %LIBS% || exit /b 1
+          )
+          cl /nologo /std:c++20 /EHsc /W3 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS probe\apptest.cpp /Fe:apptest.exe || exit /b 1
+      - name: Quiet the desktop
+        shell: pwsh
+        run: package\quiet.ps1
+      - name: Take turns
+        shell: pwsh
+        run: |
+          python probe\report.py report.docx
+          foreach ($v in 'before', 'after') { Copy-Item report.docx, apptest.exe $v }
+          $order = if (${{ matrix.n }} % 2) { 'before', 'after' } else { 'after', 'before' }
+          foreach ($i in 1..3) { foreach ($v in $order) {
+            Remove-Item "$env:LOCALAPPDATA\Teleprompter" -Recurse -Force -ErrorAction SilentlyContinue
+            $env:TELEPROMPTER_STALLS = "$pwd\$v\stalls-$i.txt"
+            Push-Location $v
+            $p = Start-Process .\apptest.exe 'teleprompter.exe' -NoNewWindow -PassThru -RedirectStandardOutput "out-$i.txt"
+            if (!$p.WaitForExit(420000)) { "ROUND $i $v did not end"; $p.Kill(); Get-Process teleprompter, control, apptest -ErrorAction SilentlyContinue | Stop-Process -Force }
+            Pop-Location
+            "ROUND $i $v"
+            Select-String -Path "$v\out-$i.txt" -Pattern 'STALL|FAIL|Slowest|PASSED' | ForEach-Object Line
+            if (Test-Path "$v\stalls-$i.txt") { Get-Content "$v\stalls-$i.txt" }
+          } }
+          exit 0
