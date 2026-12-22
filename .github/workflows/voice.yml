@@ -34,6 +34,7 @@ jobs:
         run: |
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.arch }}
           cl /nologo /std:c++17 /O2 /EHsc /W3 /utf-8 /DUNICODE /D_UNICODE probe\voice\listen.cpp /Fe:listen.exe ole32.lib || exit /b 1
+          cl /nologo /std:c++17 /O2 /MT /EHsc /W3 /DCAPTURE_CONTROL /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS app\teleprompter.cpp /Fe:control.exe /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib shell32.lib ole32.lib oleaut32.lib d3d11.lib dxgi.lib d2d1.lib dwrite.lib dcomp.lib imm32.lib shlwapi.lib advapi32.lib || exit /b 1
       - name: Recognizers on this machine
         shell: pwsh
         run: |
@@ -45,3 +46,7 @@ jobs:
         run: |
           Get-ChildItem speech/*.wav | ForEach-Object -ThrottleLimit 5 -Parallel { & ./listen.exe $_.FullName ($_.FullName -replace 'wav$', 'txt') > "$($_.BaseName).log" }
           Get-ChildItem *.log | ForEach-Object { Get-Content $_ }
+      - name: Follow
+        shell: cmd
+        timeout-minutes: 8
+        run: python probe\voice\follow.py speech
