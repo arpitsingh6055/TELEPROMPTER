@@ -6,7 +6,8 @@
 //   3. The window is never hidden with SW_HIDE, because on build 20348 it comes back as a black box in captures.
 //      "Hide" draws an empty, click-through window instead.
 //   4. The window starts without WS_EX_LAYERED. Click-through adds it later, after exclusion is in place.
-//   5. The flag is not trusted. The app looks for its own pixels in a real screen capture and blanks the script if it finds them.
+//   5. Typing happens in this window too. Input method pop-ups are separate, unprotected windows, so they are switched off.
+//   6. The flag is not trusted. The app looks for its own pixels in a real screen capture and blanks the script if it finds them.
 #define NOMINMAX
 #ifndef UNICODE
 #define UNICODE
@@ -19,6 +20,8 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <oleauto.h>
+#include <imm.h>
+#include <filter.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <d3d11.h>
@@ -32,6 +35,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <string>
 #include <thread>
 #include <vector>
@@ -42,13 +46,16 @@ using Microsoft::WRL::ComPtr;
 
 // ---------- state ----------
 enum Id { NONE, RESET, FONT, OPACITY, SPEED, PLAY, PASTE, SNAP, LOCK, HIDE, CLOSE, SLIDER, ACK, DRAG, SIZE_R, SIZE_B, SIZE_RB, BODY,
-    SLIDER2, LEFT_, CENTER_, RIGHT_, MIRROR, FLIP, VOICE, SLIDES, CDOWN, INK0, INK4 = INK0 + 4, PAPER0, PAPER3 = PAPER0 + 3 };
+    SLIDER2, LEFT_, CENTER_, RIGHT_, MIRROR, FLIP, VOICE, SLIDES, CDOWN, INK0, INK4 = INK0 + 4, PAPER0, PAPER3 = PAPER0 + 3,
+    WRITE, DONE, HEADING, BULLET, CUE, FRESH, UNDO, REDO, EDIT, TALK, REPORT, DECK };
 enum Shield { UNKNOWN, HIDDEN, VISIBLE };
 struct Hit { Id id; D2D1_RECT_F r; };
 struct Section { UINT32 pos; std::wstring name; };
-struct Range { UINT32 pos, len; bool heading; };
+enum Kind { CUES, HEADS, DOTS_ };
+struct Range { UINT32 pos, len; Kind kind; };
+struct Parsed { std::wstring text; std::vector<Section> sections; std::vector<Range> ranges; std::vector<UINT32> lines, stops; int words = 0, pointWords = 0, points = 0; };
 
-static const float BAR = 48, FOOT = 30, ROW = 38, PAD = 28, MIN_W = 600, MIN_H = 260;
+static const float BAR = 48, FOOT = 30, ROW = 38, PAD = 28, MIN_W = 660, MIN_H = 260;
 static const float TEXT_MIN = 20, TEXT_MAX = 120, WPM_MIN = 60, WPM_MAX = 240, MARGIN_MAX = 30, LENGTH_MAX = 90;
 static const float ALPHA_MIN = 0.70f;    // white and amber text stay at 4.5:1 or better even over a pure white page
 struct Tint { const wchar_t* name; float r, g, b; };
@@ -59,7 +66,7 @@ static struct {
     HWND h; UINT dpi = 96; bool visibleMode = false, test = false;
     float size = 30, alpha = 0.82f, wpm = 130;
     std::wstring raw, text, path; FILETIME stamp{}; int words = 0;
-    std::vector<Section> sections; std::vector<Range> ranges;
+    std::vector<Section> sections; std::vector<Range> ranges; std::vector<UINT32> lines, stops; int points = 0; bool byPoint = false;      // lines: where each line of raw starts in text; stops: headings and points
     float scroll = 0, target = 0, layoutH = 1; bool playing = false, started = false; double elapsed = 0;
     bool locked = false, hidden = false; Id panel = NONE, hover = NONE, press = NONE;
     Shield shield = UNKNOWN; int phase = 0, seen = 0, unseen = 0; bool flagOk = false;
@@ -68,7 +75,7 @@ static struct {
     std::vector<Hit> hits; POINT grab{}; RECT grabRect{}; bool dirty = true;
     D2D1_POINT_2F dot{};
     float margin = 0, length = 0, count = 0, pace = 1; int align = 0, inkId = 0, paperId = 0; bool mirror = false, flip = false, countdown = true;
-    bool voice = false, slides = false; int slide = 0; std::wstring ownRaw, ownPath; bool holding = false;
+    bool voice = false, slides = false; int slide = 0; std::wstring ownRaw, ownPath; bool holding = false; bool writing = false, focus = false; HWND before = nullptr;
     D2D1_RECT_F area{}; float textX = 0, textY = 0;
 } A;
 
@@ -86,7 +93,7 @@ static bool concealed() { return !A.visibleMode && (!A.flagOk || A.shield == VIS
 // ---------- script ----------
 static const wchar_t* SAMPLE =
 L"# Welcome\nThis window is on your screen and nowhere else. Press play, or scroll with the wheel. Your slides keep the keyboard the whole time.\n\n"
-L"# Load your script\nCopy your text anywhere, then press the paste button. You can also drop a text file here. If you edit that file, this window follows. [pause]\n\n"
+L"# Add your words\nPress Write and type your speaking points here. You can also paste a script, or drop a text file on this window. [pause]\n\n"
 L"# Keep your eyes up\nThe bright line sits near the top on purpose. Press the camera button to park the window under your webcam.\n\n"
 L"# When you are ready\nLock the window and your clicks go straight through to whatever is behind it. Control, Alt and L unlocks it again.\n";
 
@@ -96,29 +103,38 @@ static void buildLayout() {
     ComPtr<IDWriteTextFormat> f; dw->CreateTextFormat(uiFont.c_str(), nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, A.size, L"", &f);
     f->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, A.size * 1.42f, A.size * 1.08f); f->SetTextAlignment(A.align == 1 ? DWRITE_TEXT_ALIGNMENT_CENTER : A.align == 2 ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING);
     script.Reset(); dw->CreateTextLayout(A.text.c_str(), (UINT32)A.text.size(), f.Get(), w, 1e6f, &script); if (!script) return;
-    for (auto& r : A.ranges) { DWRITE_TEXT_RANGE t{r.pos, r.len}; script->SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, t); script->SetFontSize(A.size * (r.heading ? 0.62f : 0.72f), t); }
+    for (auto& r : A.ranges) { DWRITE_TEXT_RANGE t{r.pos, r.len}; script->SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, t); if (r.kind != DOTS_) script->SetFontSize(A.size * (r.kind == HEADS ? 0.62f : 0.72f), t); }
     DWRITE_TEXT_METRICS m; script->GetMetrics(&m); A.layoutH = std::max(1.f, m.height); A.scroll = A.target = keep * A.layoutH; A.dirty = true;
 }
-static void setScript(const std::wstring& raw) {
-    A.raw = raw; A.text.clear(); A.sections.clear(); A.ranges.clear(); A.words = 0; size_t i = 0;
+static size_t bulletAt(const std::wstring& l) { size_t k = l.find_first_not_of(L" \t"); return k != std::wstring::npos && wcschr(L"-*\u2022\u2013", l[k]) && (k + 1 == l.size() || l[k + 1] == L' ') ? k : std::wstring::npos; }      // "- text" is a speaking point
+static Parsed parse(const std::wstring& raw) {
+    Parsed P; size_t i = 0;
     while (i <= raw.size()) {
         size_t e = raw.find(L'\n', i); if (e == std::wstring::npos) e = raw.size(); std::wstring line = raw.substr(i, e - i); i = e + 1;
         while (!line.empty() && (line.back() == L'\r' || line.back() == L' ')) line.pop_back();
-        UINT32 at = (UINT32)A.text.size();
+        UINT32 at = (UINT32)P.text.size(); P.lines.push_back(at);
         if (!line.empty() && line[0] == L'#') {
             size_t k = line.find_first_not_of(L"# "); line = k == std::wstring::npos ? L"" : line.substr(k);
-            A.sections.push_back({at, line}); A.ranges.push_back({at, (UINT32)line.size(), true});
+            P.sections.push_back({at, line}); P.ranges.push_back({at, (UINT32)line.size(), HEADS}); P.stops.push_back(at);
         } else {
+            size_t dot = bulletAt(line), c = 0; int before = P.words; if (dot != std::wstring::npos) { line[dot] = L'\u2022'; P.ranges.push_back({at + (UINT32)dot, 1, DOTS_}); P.stops.push_back(at); P.points++; c = dot + 1; }
             bool in = false, cue = false; size_t cs = 0;
-            for (size_t c = 0; c < line.size(); c++) {
-                if (line[c] == L'[') { cue = true; cs = c; } if (line[c] == L']' && cue) { cue = false; A.ranges.push_back({at + (UINT32)cs, (UINT32)(c - cs + 1), false}); in = false; continue; }
-                bool sp = iswspace(line[c]) != 0; if (!sp && !in && !cue) A.words++; in = !sp;
+            for (; c < line.size(); c++) {
+                if (line[c] == L'[') { cue = true; cs = c; } if (line[c] == L']' && cue) { cue = false; P.ranges.push_back({at + (UINT32)cs, (UINT32)(c - cs + 1), CUES}); in = false; continue; }
+                bool sp = iswspace(line[c]) != 0; if (!sp && !in && !cue) P.words++; in = !sp;
             }
+            if (dot != std::wstring::npos) P.pointWords += P.words - before;
         }
-        A.text += line; if (i <= raw.size()) A.text += L'\n';
+        P.text += line; if (i <= raw.size()) P.text += L'\n';
     }
+    return P;
+}
+static void setScript(const std::wstring& raw) {
+    Parsed P = parse(raw); A.raw = raw; A.text = std::move(P.text); A.sections = std::move(P.sections); A.ranges = std::move(P.ranges); A.lines = std::move(P.lines); A.stops = std::move(P.stops); A.words = P.words; A.points = P.points;
+    A.byPoint = P.points && P.pointWords * 2 >= P.words;      // mostly points: you talk around them, so words per minute says nothing about the time they take
     A.scroll = A.target = 0; A.layoutH = 1; A.playing = false; buildLayout();
 }
+static double talkSeconds() { return A.byPoint ? A.length * 60. : A.words / A.wpm * 60.; }      // 0: nothing to scroll by
 static std::wstring dataDir() { wchar_t p[MAX_PATH]; if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, p))) return L"."; std::wstring d = std::wstring(p) + L"\\Teleprompter"; CreateDirectoryW(d.c_str(), nullptr); return d; }
 static bool readFile(const std::wstring& p, std::wstring& out, FILETIME* ft) {
     HANDLE f = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr); if (f == INVALID_HANDLE_VALUE) return false;
@@ -129,13 +145,34 @@ static bool readFile(const std::wstring& p, std::wstring& out, FILETIME* ft) {
     int k = MultiByteToWideChar(cp, MB_ERR_INVALID_CHARS, b.data() + o, (int)(n - o), nullptr, 0); if (!k && n > o) { cp = CP_ACP; k = MultiByteToWideChar(cp, 0, b.data() + o, (int)(n - o), nullptr, 0); }
     out.resize(k); if (k) MultiByteToWideChar(cp, 0, b.data() + o, (int)(n - o), &out[0], k); return true;
 }
-static void writeFile(const std::wstring& p, const std::wstring& t) {
+static bool writeFile(const std::wstring& p, const std::wstring& t) {
     int k = WideCharToMultiByte(CP_UTF8, 0, t.data(), (int)t.size(), nullptr, 0, nullptr, nullptr); std::string b(k, 0); if (k) WideCharToMultiByte(CP_UTF8, 0, t.data(), (int)t.size(), &b[0], k, nullptr, nullptr);
-    HANDLE f = CreateFileW(p.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr); if (f == INVALID_HANDLE_VALUE) return; DWORD n; WriteFile(f, b.data(), (DWORD)b.size(), &n, nullptr); CloseHandle(f);
+    std::wstring part = p + L".part"; HANDLE f = CreateFileW(part.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr); if (f == INVALID_HANDLE_VALUE) return false;
+    DWORD n = 0; bool ok = WriteFile(f, b.data(), (DWORD)b.size(), &n, nullptr) && n == b.size() && FlushFileBuffers(f); CloseHandle(f); return ok && MoveFileExW(part.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING);      // the old text survives a crash or a full disk
 }
-static void leaveSlides(bool restore); static float posY(UINT32 pos);
+static void leaveSlides(bool restore); static float posY(UINT32 pos); static void insertText(const std::wstring& t); static void remember(const std::wstring& old); static void finishWrite(); static bool commit();
+// Word, PDF and similar files are read with the text reader Windows itself uses to index them, on a worker thread. The file is only read.
+static bool isDocument(const std::wstring& p) { size_t k = p.find_last_of(L'.'); if (k == std::wstring::npos) return false; for (const wchar_t* e : {L".docx", L".doc", L".pdf", L".rtf", L".odt"}) if (!_wcsicmp(p.c_str() + k, e)) return true; return false; }
+static std::wstring documentText(const std::wstring& p) {
+    std::wstring t; auto load = (HRESULT(WINAPI*)(PCWSTR, IUnknown*, void**))(void*)GetProcAddress(LoadLibraryExW(L"query.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32), "LoadIFilter"); ComPtr<IFilter> f; if (!load || FAILED(load(p.c_str(), nullptr, (void**)f.GetAddressOf())) || !f) return t;
+    ULONG fl = 0; if (FAILED(f->Init(IFILTER_INIT_CANON_PARAGRAPHS | IFILTER_INIT_HARD_LINE_BREAKS | IFILTER_INIT_CANON_SPACES, 0, nullptr, &fl))) return t; STAT_CHUNK c; int broken = 0;
+    while (t.size() < 1 << 20) {
+        HRESULT hr = f->GetChunk(&c); if (hr == (HRESULT)0x80041700) break; if (FAILED(hr)) { if (++broken > 50) break; continue; }      // FILTER_E_END_OF_CHUNKS
+        if (!(c.flags & CHUNK_TEXT)) continue; if (!t.empty()) { if (c.breakType == CHUNK_EOP || c.breakType == CHUNK_EOC) { if (t.back() != L'\n') t += L'\n'; } else if (c.breakType != CHUNK_NO_BREAK && !iswspace(t.back())) t += L' '; }
+        for (;;) { wchar_t b[2048]; ULONG n = 2047; hr = f->GetText(&n, b); if (FAILED(hr)) break; for (ULONG i = 0; i < n && i < 2047; i++) { wchar_t ch = b[i] == L'\r' || b[i] == 0x2029 || b[i] == L'\v' || b[i] == L'\f' ? L'\n' : b[i]; if (ch >= 32 || ch == L'\n') t += ch; } if (hr == (HRESULT)0x00041709) break; }      // FILTER_S_LAST_TEXT
+    }
+    return t;
+}
+static void openDocument(const std::wstring& p) {
+    toast(L"Reading the document"); std::thread([](HWND h, std::wstring p) { auto t = new std::wstring; if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) { *t = documentText(p); CoUninitialize(); } if (!PostMessageW(h, WM_APP + 13, 0, (LPARAM)t)) delete t; }, A.h, p).detach();
+}
+static void onDocument(std::wstring* p) {
+    std::wstring t = std::move(*p); delete p; if (t.find_first_not_of(L" \n") == std::wstring::npos) return toast(L"Windows could not read text from it. Copy the text and paste it");
+    finishWrite(); remember(A.slides ? A.ownRaw : A.raw); leaveSlides(false); A.path.clear(); setScript(t); writeFile(dataDir() + L"\\script.txt", A.raw); wchar_t b[96]; swprintf(b, 96, L"%d words loaded. Press Write to cut them down to points", A.words); toast(b);
+}
 static bool openPath(const std::wstring& p, bool reload = false) {
-    std::wstring t; FILETIME ft{}; if (!readFile(p, t, &ft)) { if (!reload) toast(L"That file could not be read"); return false; }
+    if (isDocument(p)) { openDocument(p); return false; }
+    std::wstring t; FILETIME ft{}; if (!readFile(p, t, &ft) || t.find(L'\0') != std::wstring::npos) { if (!reload) toast(p.size() > 5 && !_wcsicmp(p.c_str() + p.size() - 5, L".pptx") ? L"Open it in PowerPoint, then choose Pace, PowerPoint notes" : L"That file has no text this app can read"); return false; }
     leaveSlides(false);
     float keep = reload && A.layoutH > 1 ? A.scroll / A.layoutH : 0; setScript(t); A.scroll = A.target = keep * A.layoutH; A.path = p; A.stamp = ft; toast(reload ? L"Script updated from file" : L"Script loaded"); return true;
 }
@@ -151,11 +188,13 @@ static void paste() {      // another program can hold the clipboard for seconds
 static void onPaste(bool open, std::wstring* p) {
     std::wstring t = std::move(*p); delete p; if (!open) return toast(L"The clipboard is busy, try again");
     if (t.find_first_not_of(L" \r\n\t") == std::wstring::npos) return toast(L"Copy some text first, then press paste");
-    leaveSlides(false); A.path.clear(); setScript(t); writeFile(dataDir() + L"\\script.txt", A.raw); wchar_t b[64]; swprintf(b, 64, L"Pasted %d words", A.words); toast(b);
+    if (A.writing) return insertText(t);
+    remember(A.slides ? A.ownRaw : A.raw); leaveSlides(false); A.path.clear(); setScript(t); writeFile(dataDir() + L"\\script.txt", A.raw); wchar_t b[64]; swprintf(b, 64, L"Pasted %d words", A.words); toast(b);
 }
 
 // ---------- settings ----------
 static void save() {
+    if (A.writing) commit();
     std::wstring f = dataDir() + L"\\settings.ini"; RECT r; GetWindowRect(A.h, &r); wchar_t b[128];
     auto put = [&](const wchar_t* k, const wchar_t* v) { WritePrivateProfileStringW(L"hud", k, v, f.c_str()); };
     swprintf(b, 128, L"%ld %ld %ld %ld", r.left, r.top, r.right - r.left, r.bottom - r.top); put(L"rect", b);
@@ -255,7 +294,30 @@ static ComPtr<IDispatch> powerPoint() {
     }
     return app;
 }
-struct Deck { int run = 0, slide = 0; bool found = false, fresh = false; std::wstring script; };
+struct Card { int id; std::wstring title, notes; };
+struct Deck { int run = 0, slide = 0; bool found = false, fresh = false; std::wstring name; std::vector<Card> cards; };
+// Points written here belong to the app, not to the deck: PowerPoint is never written to. They are kept by slide ID, so moving a slide moves its points along.
+static struct { std::wstring name; std::vector<Card> cards; std::map<int, std::wstring> mine; } D;
+static std::wstring tidy(std::wstring t) { for (auto& c : t) if (c == L'\r' || c == L'\v') c = L'\n'; size_t a = 0; while (a < t.size() && t[a] == L'\n') a++; size_t e = t.find_last_not_of(L" \n\t"); return e == std::wstring::npos || e < a ? L"" : t.substr(a, e + 1 - a); }
+static const std::wstring& pointsOf(const Card& c) { auto m = D.mine.find(c.id); return m == D.mine.end() ? c.notes : m->second; }
+static std::wstring deckScript() { std::wstring t; int i = 0; for (auto& c : D.cards) t += asScript(++i, c.title, pointsOf(c)); return t; }
+static bool onDisk(const std::wstring& name) { return name.find_first_of(L"\\/") != std::wstring::npos; }      // a deck that was never saved is only called Presentation1, and so is the next one
+static std::wstring leaf(const std::wstring& p) { return p.substr(p.find_last_of(L"\\/") + 1); }
+static std::wstring deckFile(std::wstring name) { std::wstring d = dataDir() + L"\\decks"; CreateDirectoryW(d.c_str(), nullptr); UINT64 k = 14695981039346656037ull; for (auto c : name) { k ^= towlower(c); k *= 1099511628211ull; } wchar_t b[32]; swprintf(b, 32, L"\\%08x%08x.txt", (UINT)(k >> 32), (UINT)k); return d + b; }
+static void saveMine() {
+    if (!onDisk(D.name)) return; std::wstring f = deckFile(D.name), t = D.name + L"\n"; if (D.mine.empty()) { DeleteFileW(f.c_str()); return; }
+    for (auto& m : D.mine) { t += L"@@ " + std::to_wstring(m.first) + L"\n"; size_t a = 0; while (a <= m.second.size()) { size_t e = std::min(m.second.find(L'\n', a), m.second.size()); if (!m.second.compare(a, 2, L"@@")) t += L' '; t += m.second.substr(a, e - a) + L"\n"; a = e + 1; } }
+    if (!writeFile(f, t)) toast(L"Your points could not be saved");
+}
+static void loadMine() {
+    D.mine.clear(); if (!onDisk(D.name)) return; std::wstring t; auto named = [&](const std::wstring& f) { return readFile(f, t, nullptr) && !_wcsicmp(leaf(t.substr(0, t.find(L'\n'))).c_str(), leaf(D.name).c_str()); };
+    if (!named(deckFile(D.name))) {      // the deck was moved or copied to another folder: use the points of the deck with the same file name
+        std::wstring dir = dataDir() + L"\\decks\\"; bool got = false; WIN32_FIND_DATAW w; HANDLE h = FindFirstFileW((dir + L"*.txt").c_str(), &w); if (h != INVALID_HANDLE_VALUE) { do got = named(dir + w.cFileName); while (!got && FindNextFileW(h, &w)); FindClose(h); } if (!got) return;
+    }
+    size_t a = t.find(L'\n'); std::wstring* to = nullptr; while (a != std::wstring::npos && ++a < t.size()) { size_t e = t.find(L'\n', a); std::wstring l = t.substr(a, e == std::wstring::npos ? e : e - a); if (!l.compare(0, 3, L"@@ ")) to = &D.mine[_wtoi(l.c_str() + 3)]; else if (to) *to += l + L"\n"; a = e; }
+    for (auto& m : D.mine) m.second = tidy(m.second);
+}
+static void seedDeck(int slide);
 static std::atomic<int> deckRun{0};
 static void deckThread(int run, HWND h) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED); { std::wstring key, current; int last = -1;
@@ -264,7 +326,7 @@ static void deckThread(int run, HWND h) {
             ComPtr<IDispatch> view, pres; auto shows = node(app.Get(), L"SlideShowWindows"); if (number(shows.Get(), L"Count")) { auto win = node(shows.Get(), L"Item", 1); view = node(win.Get(), L"View"); pres = node(win.Get(), L"Presentation"); } else { view = node(node(app.Get(), L"ActiveWindow").Get(), L"View"); pres = node(app.Get(), L"ActivePresentation"); }
             auto slide = node(view.Get(), L"Slide"); d->slide = number(slide.Get(), L"SlideIndex"); auto all = node(pres.Get(), L"Slides"); int n = number(all.Get(), L"Count"); d->found = n > 0;
             if (n && d->slide) { std::wstring k = words(pres.Get(), L"FullName") + L"|" + std::to_wstring(n), now = slideNotes(slide.Get());
-                if (k != key || (d->slide == last && now != current)) { for (int i = 1; i <= n && deckRun == run; i++) { auto s = node(all.Get(), L"Item", i); d->script += asScript(i, slideTitle(s.Get()), slideNotes(s.Get())); } d->fresh = true; key = k; }
+                if (k != key || (d->slide == last && now != current)) { for (int i = 1; i <= n && deckRun == run; i++) { auto s = node(all.Get(), L"Item", i); int sid = number(s.Get(), L"SlideID"); d->cards.push_back({sid ? sid : -i, slideTitle(s.Get()), tidy(slideNotes(s.Get()))}); } d->name = words(pres.Get(), L"FullName"); d->fresh = true; key = k; }
                 last = d->slide; current = now; }
         }
         if (deckRun != run || !PostMessageW(h, WM_APP + 10, 0, (LPARAM)d)) delete d;
@@ -274,12 +336,18 @@ static void deckThread(int run, HWND h) {
 }
 static void onDeck(Deck* d) {
     if (d->run != deckRun || !A.slides) { delete d; return; }
-    if (d->fresh) { bool was = A.playing; float keep = A.scroll; setScript(d->script); A.playing = was; A.scroll = A.target = std::min(keep, A.layoutH); A.slide = 0; }
+    if (d->fresh) {
+        if (A.writing) commit();      // against the slides it was written for
+        if (d->name != D.name) { bool saved = !D.cards.empty() && !onDisk(D.name) && onDisk(d->name) && !d->cards.empty() && d->cards[0].id == D.cards[0].id && d->cards[0].title == D.cards[0].title; D.name = d->name; if (saved) saveMine(); else loadMine(); }      // a new deck that has just been saved keeps its points
+        D.cards = std::move(d->cards); bool was = A.playing; float keep = A.scroll; setScript(deckScript()); A.playing = was; A.scroll = A.target = std::min(keep, A.layoutH); A.slide = 0;
+        if (A.writing) { seedDeck(d->slide); A.slide = d->slide; }
+    }
+    if (A.writing && d->slide && d->slide != A.slide && d->slide <= (int)D.cards.size() && !A.focus) { commit(); seedDeck(d->slide); }      // choosing a slide in PowerPoint moves the editor to it
     if (d->slide && d->slide <= (int)A.sections.size() && d->slide != A.slide) { A.slide = d->slide; A.target = posY(A.sections[d->slide - 1].pos); }
     if (!d->found && A.slide == 0 && A.toastEnd < GetTickCount64()) toast(L"Open your deck in PowerPoint to load its notes"); A.dirty = true; delete d;
 }
 static void leaveSlides(bool restore) { if (!A.slides) return; ++deckRun; A.slides = false; A.slide = 0; if (restore) { A.path = A.ownPath; setScript(A.ownRaw); } }
-static void setSlides(bool on) { if (!on) { leaveSlides(true); toast(L"Back to your own script"); return; } A.ownRaw = A.raw; A.ownPath = A.path; A.path.clear(); A.slides = true; A.slide = 0; std::thread(deckThread, ++deckRun, A.h).detach(); toast(L"Looking for PowerPoint"); }
+static void setSlides(bool on) { if (!on) { leaveSlides(true); toast(L"Back to your own script"); return; } A.ownRaw = A.raw; A.ownPath = A.path; A.path.clear(); A.slides = true; A.slide = 0; D.cards.clear(); std::thread(deckThread, ++deckRun, A.h).detach(); toast(L"Looking for PowerPoint"); }
 static float slideEnd() { return A.slides && A.slide && A.slide < (int)A.sections.size() ? std::max(posY(A.sections[A.slide - 1].pos), posY(A.sections[A.slide].pos) - A.size * 2.2f) : A.layoutH; }
 
 // ---------- modes ----------
@@ -288,16 +356,20 @@ static void clickThrough(bool on) {
     SetWindowLongPtrW(A.h, GWL_EXSTYLE, on ? ex | bits : ex & ~bits); if (on) SetLayeredWindowAttributes(A.h, 0, 255, LWA_ALPHA);
     DWORD a = 0; if (!A.visibleMode && (!GetWindowDisplayAffinity(A.h, &a) || a != WDA_EXCLUDEFROMCAPTURE)) protect();
 }
-static void setLock(bool on) { A.locked = on; A.panel = A.hover = A.press = NONE; clickThrough(on || A.hidden); if (!on) toast(L"Unlocked"); A.dirty = true; }
-static void setHidden(bool on) { A.hidden = on; A.panel = A.hover = A.press = NONE; clickThrough(on || A.locked); A.seen = A.unseen = 0; A.dirty = true; }
+static void setLock(bool on) { finishWrite(); A.locked = on; A.panel = A.hover = A.press = NONE; clickThrough(on || A.hidden); if (!on) toast(L"Unlocked"); A.dirty = true; }
+static void setHidden(bool on) { finishWrite(); A.hidden = on; A.panel = A.hover = A.press = NONE; clickThrough(on || A.locked); A.seen = A.unseen = 0; A.dirty = true; }
 static void reset() { A.scroll = A.target = 0; A.elapsed = A.count = 0; A.playing = A.started = false; toast(L"Back to the start, timer cleared"); }
-static void play() { if (concealed()) return; if (!A.playing && A.target >= A.layoutH - 1) { A.scroll = A.target = 0; } A.playing = !A.playing; A.count = A.playing && A.countdown && A.elapsed == 0 ? 3.f : 0; A.pace = A.voice && !speaking ? 0.f : 1.f; A.started = true; A.dirty = true; }
+static void play() { if (concealed()) return; if (!A.playing && A.byPoint && A.length < 1) toast(L"Timer on. Ctrl+Alt+Down for the next point"); if (!A.playing && A.target >= A.layoutH - 1) { A.scroll = A.target = 0; } A.playing = !A.playing; A.count = A.playing && A.countdown && A.elapsed == 0 ? 3.f : 0; A.pace = A.voice && !speaking ? 0.f : 1.f; A.started = true; A.dirty = true; }
 static void scrollBy(float d) { A.target = std::clamp(A.target + d, 0.f, A.layoutH); A.dirty = true; }
 static float posY(UINT32 pos) { if (!script) return 0; FLOAT x, y; DWRITE_HIT_TEST_METRICS m; script->HitTestTextPosition(pos, FALSE, &x, &y, &m); return y; }
 static void jump(int dir) {
     if (A.sections.empty()) return; float best = dir > 0 ? A.layoutH : 0; 
     for (auto& s : A.sections) { float y = posY(s.pos); if (dir > 0 && y > A.target + 2) { best = y; break; } if (dir < 0 && y < A.target - 2) best = y; } A.target = best; A.dirty = true;
 }
+static void step(int dir) {      // to the next or previous point or heading
+    float best = dir > 0 ? A.layoutH : 0; for (auto p : A.stops) { float y = posY(p); if (dir > 0 && y > A.target + 2) { best = y; break; } if (dir < 0 && y < A.target - 2) best = y; } A.target = best; A.dirty = true;
+}
+static int pointNow() { int n = 0; for (auto& r : A.ranges) if (r.kind == DOTS_ && posY(r.pos) <= A.target + 2) n++; return n; }
 static void snap() {
     MONITORINFO mi{sizeof mi}; GetMonitorInfoW(MonitorFromWindow(A.h, MONITOR_DEFAULTTONEAREST), &mi); RECT r; GetWindowRect(A.h, &r); int w = r.right - r.left;
     SetWindowPos(A.h, HWND_TOPMOST, (mi.rcMonitor.left + mi.rcMonitor.right - w) / 2, mi.rcMonitor.top + MulDiv(4, A.dpi, 96), 0, 0, SWP_NOSIZE | SWP_NOACTIVATE); toast(L"Parked under the camera");
@@ -312,19 +384,20 @@ static Slide sliderAt(int row) {      // each panel has one or two sliders, then
 static int panelRows() { return A.panel == NONE ? 0 : A.panel == OPACITY ? 2 : 3; }
 static D2D1_RECT_F track(int row) { float cy = BAR + 4 + ROW * row + ROW / 2; return D2D1::RectF(PAD + 108, cy - 2, W() - PAD - 84, cy + 2); }
 static void fitLength() {
-    if (A.length < 1 || !A.words) return; float need = A.words / A.length; A.wpm = std::clamp(std::round(need), WPM_MIN, WPM_MAX); wchar_t b[96];
+    if (A.length < 1 || !A.words) return; if (A.byPoint) { wchar_t b[64]; swprintf(b, 64, L"%d points spread over %d min", A.points, (int)A.length); return toast(b); } float need = A.words / A.length; A.wpm = std::clamp(std::round(need), WPM_MIN, WPM_MAX); wchar_t b[96];
     if (need > WPM_MAX) swprintf(b, 96, L"Too long: %d words need %d a minute", A.words, (int)need); else if (need < WPM_MIN) swprintf(b, 96, L"The script is short for %d minutes", (int)A.length); else swprintf(b, 96, L"Speed set to %d words a minute to fit %d min", (int)A.wpm, (int)A.length); toast(b);
 }
 static void slideTo(int row, float x) { Slide s = sliderAt(row); if (!s.v) return; auto t = track(row); float f = std::clamp((x - t.left) / (t.right - t.left), 0.f, 1.f); *s.v = s.lo + f * (s.hi - s.lo); if (s.v != &A.alpha) *s.v = std::round(*s.v); if (A.panel == FONT) buildLayout(); if (s.v == &A.length) fitLength(); A.dirty = true; }
 static void nudgeSize(float d) { A.size = std::clamp(A.size + d, TEXT_MIN, TEXT_MAX); buildLayout(); wchar_t b[32]; swprintf(b, 32, L"Text size %d", (int)A.size); toast(b); }
+static void writeAct(Id id);
 static void act(Id id) {
     switch (id) {
     case RESET: reset(); break; case PLAY: play(); break; case PASTE: paste(); break; case SNAP: snap(); break; case LOCK: setLock(true); break; case HIDE: setHidden(true); break;
     case CLOSE: DestroyWindow(A.h); break; case ACK: A.ack = true; break; case FONT: case OPACITY: case SPEED: A.panel = A.panel == id ? NONE : id; break;
     case LEFT_: case CENTER_: case RIGHT_: A.align = id - LEFT_; buildLayout(); break; case MIRROR: A.mirror = !A.mirror; break; case FLIP: A.flip = !A.flip; break;
-    case VOICE: setVoice(!A.voice); break; case SLIDES: setSlides(!A.slides); break; case CDOWN: A.countdown = !A.countdown; break; default: break;
+    case VOICE: setVoice(!A.voice); break; case SLIDES: setSlides(!A.slides); break; case CDOWN: A.countdown = !A.countdown; break; default: if (id >= WRITE) writeAct(id); break;
     }
-    if (id >= INK0 && id <= INK4) A.inkId = id - INK0; if (id >= PAPER0 && id <= PAPER3) A.paperId = id - PAPER0; if (id >= LEFT_) save();
+    if (id >= INK0 && id <= INK4) A.inkId = id - INK0; if (id >= PAPER0 && id <= PAPER3) A.paperId = id - PAPER0; if (id >= LEFT_ && id <= PAPER3) save();
     A.dirty = true;
 }
 static void goTo(float x, float y) {      // continue from the clicked line
@@ -335,9 +408,11 @@ static void rescue() {      // a monitor that was unplugged must not take the wi
 }
 static const wchar_t* hintFor(Id id) {
     switch (id) {
-    case RESET: return L"Back to the start and clear the timer   Ctrl+Alt+R"; case FONT: return L"Size, margins and alignment"; case OPACITY: return L"Colours, background, mirror and flip"; case SPEED: return L"Speed, talk length, voice and PowerPoint";
+    case RESET: return L"Back to the start and clear the timer   Ctrl+Alt+R"; case WRITE: return L"Type your speaking points   Ctrl+Alt+W"; case DONE: return L"Back to reading   Esc"; case HEADING: return L"Make this line a section title"; case BULLET: return L"Make this line a speaking point"; case CUE: return L"Add a note to yourself. It is not counted as spoken"; case FRESH: return L"Start a new script. Undo brings this one back";
+    case UNDO: return L"Undo   Ctrl+Z"; case REDO: return L"Redo   Ctrl+Y"; case TALK: return L"Opening, three points, close"; case REPORT: return L"Question, finding, evidence, recommendation, next step"; case DECK: return L"One place to write for each slide of the open deck";
+    case FONT: return L"Size, margins and alignment"; case OPACITY: return L"Colours, background, mirror and flip"; case SPEED: return L"Speed, talk length, voice and PowerPoint";
     case MIRROR: return L"Left to right, for a glass teleprompter"; case FLIP: return L"Upside down, for a glass teleprompter"; case VOICE: return L"Scroll only while you speak. Audio is never stored"; case SLIDES: return L"Show the notes of the slide you are on"; case CDOWN: return L"Count 3, 2, 1 before the script starts";
-    case PLAY: return L"Play or pause   Ctrl+Alt+Space"; case BODY: return A.playing ? nullptr : L"Click a line to continue from there"; case PASTE: return L"Use the copied text as the script"; case SNAP: return L"Park under the camera   Ctrl+Alt+C"; case LOCK: return L"Let clicks pass through   Ctrl+Alt+L";
+    case PLAY: return L"Play or pause   Ctrl+Alt+Space"; case BODY: return A.playing ? nullptr : L"Click a line to continue from there"; case PASTE: return A.writing ? L"Paste here   Ctrl+V" : L"Use the copied text as the script"; case SNAP: return L"Park under the camera   Ctrl+Alt+C"; case LOCK: return L"Let clicks pass through   Ctrl+Alt+L";
     case HIDE: return L"Hide or show this window   Ctrl+Alt+H"; case CLOSE: return L"Close the teleprompter"; default: return id >= INK0 && id <= INK4 ? INKS[id - INK0].name : id >= PAPER0 && id <= PAPER3 ? PAPERS[id - PAPER0].name : nullptr;
     }
 }
@@ -374,6 +449,7 @@ static float swatch(int id, const Tint& c, float x, float cy, bool on) {
     auto p = D2D1::Point2F(x + 11, cy); A.hits.push_back({(Id)id, D2D1::RectF(x - 2, cy - 14, x + 24, cy + 14)}); dc->FillEllipse(D2D1::Ellipse(p, 8, 8), ink(c.r, c.g, c.b)); dc->DrawEllipse(D2D1::Ellipse(p, 8, 8), white(.45f), 1); if (on || A.hover == id) dc->DrawEllipse(D2D1::Ellipse(p, 11, 11), white(on ? 1.f : .5f), 1.5f); return x + 27;
 }
 static std::wstring clock(double s) { wchar_t b[24]; int t = (int)s; if (t >= 3600) swprintf(b, 24, L"%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60); else swprintf(b, 24, L"%02d:%02d", t / 60, t % 60); return b; }
+static void drawWriteBar(float w); static void drawEditor(float w, float top, float bottom); static std::wstring writeStatus(); static std::wstring writeCount();
 static void draw() {
     ComPtr<IDXGISurface> s; if (FAILED(chain->GetBuffer(0, IID_PPV_ARGS(&s)))) return; ComPtr<ID2D1Bitmap1> bm; auto bp = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), (float)A.dpi, (float)A.dpi);
     if (FAILED(dc->CreateBitmapFromDxgiSurface(s.Get(), &bp, &bm))) return; dc->SetTarget(bm.Get()); dc->SetDpi((float)A.dpi, (float)A.dpi); dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE); dc->BeginDraw(); dc->Clear(D2D1::ColorF(0, 0, 0, 0)); A.hits.clear();
@@ -383,11 +459,15 @@ static void draw() {
         // status dot, always opaque because the capture check samples it
         A.dot = D2D1::Point2F(26, bar ? BAR / 2 : h - FOOT / 2 - 2); br->SetColor(DOTS[A.shield][A.phase]); dc->FillEllipse(D2D1::Ellipse(A.dot, 5, 5), br.Get());
         if (bar) {
-            float x = 42; button(RESET, L"Reset", false, x, 54); x += 56; button(FONT, L"Text", false, x, 48, A.panel == FONT); x += 50; button(OPACITY, L"Look", false, x, 50, A.panel == OPACITY); x += 52; button(SPEED, L"Pace", false, x, 50, A.panel == SPEED); x += 52;
-            float rx = w - 12 - 5 * 36, cx = (x + rx) / 2 - 62; auto pr = D2D1::RectF(cx, 8, cx + 40, BAR - 8); A.hits.push_back({PLAY, pr});
-            dc->FillRoundedRectangle(D2D1::RoundedRect(pr, 16, 16), A.press == PLAY ? ink(.98f, .72f, .30f) : A.hover == PLAY ? ink(1, .84f, .52f) : ink(1, .78f, .38f)); label(A.playing ? L"\uE769" : L"\uE768", fIcon.Get(), pr, ink(.08f, .07f, .05f));
-            label(clock(A.elapsed), fTimer.Get(), D2D1::RectF(cx + 46, 8, cx + 124, BAR - 8), A.length >= 1 && A.elapsed > A.length * 60 ? ink(1, .62f, .58f) : white(A.started ? 1.f : .72f));
-            button(PASTE, L"\uE77F", true, rx, 34); button(SNAP, L"\uE722", true, rx + 36, 34); button(LOCK, L"\uE72E", true, rx + 72, 34); button(HIDE, L"\uED1A", true, rx + 108, 34); button(CLOSE, L"\uE8BB", true, rx + 144, 34, false, D2D1_COLOR_F{1, .56f, .54f, 1});
+            float x = 42;
+            if (A.writing) drawWriteBar(w);
+            else {
+                button(WRITE, L"Write", false, x, 54); x += 56; button(FONT, L"Text", false, x, 48, A.panel == FONT); x += 50; button(OPACITY, L"Look", false, x, 50, A.panel == OPACITY); x += 52; button(SPEED, L"Pace", false, x, 50, A.panel == SPEED); x += 52;
+                float rx = w - 12 - 5 * 36, cx = (x + rx) / 2 - 80; auto pr = D2D1::RectF(cx, 8, cx + 40, BAR - 8); A.hits.push_back({PLAY, pr});
+                dc->FillRoundedRectangle(D2D1::RoundedRect(pr, 16, 16), A.press == PLAY ? ink(.98f, .72f, .30f) : A.hover == PLAY ? ink(1, .84f, .52f) : ink(1, .78f, .38f)); label(A.playing ? L"\uE769" : L"\uE768", fIcon.Get(), pr, ink(.08f, .07f, .05f));
+                label(clock(A.elapsed), fTimer.Get(), D2D1::RectF(cx + 46, 8, cx + 122, BAR - 8), A.length >= 1 && A.elapsed > A.length * 60 ? ink(1, .62f, .58f) : white(A.started ? 1.f : .72f)); button(RESET, L"\uE72C", true, cx + 124, 34);
+                button(PASTE, L"\uE77F", true, rx, 34); button(SNAP, L"\uE722", true, rx + 36, 34); button(LOCK, L"\uE72E", true, rx + 72, 34); button(HIDE, L"\uED1A", true, rx + 108, 34); button(CLOSE, L"\uE8BB", true, rx + 144, 34, false, D2D1_COLOR_F{1, .56f, .54f, 1});
+            }
             dc->DrawLine(D2D1::Point2F(16, BAR), D2D1::Point2F(w - 16, BAR), white(.10f), 1);
         }
         float top = bar ? BAR : 10, bottom = h - FOOT;
@@ -405,12 +485,13 @@ static void draw() {
             if (A.panel == SPEED) { x = chip(VOICE, L"Follow my voice", x, cy, 132, A.voice); x = chip(SLIDES, L"PowerPoint notes", x, cy, 138, A.slides); chip(CDOWN, L"Countdown", x, cy, 96, A.countdown); }
             top = BAR + 8 + ROW * panelRows();
         }
-        A.hits.push_back({BODY, D2D1::RectF(8, top, w - 8, bottom)});
+        if (!A.writing) A.hits.push_back({BODY, D2D1::RectF(8, top, w - 8, bottom)});
         if (concealed()) {
             std::wstring n = !A.flagOk ? L"This version of Windows cannot hide the window from screen capture, so the script is not shown." : A.shield == VISIBLE ? L"This window is showing up in a screen capture, so the script is not shown." : A.mirrored ? L"This display is duplicated. A projector or capture card shows everything on it, including this window." : L"This is a remote session. The person at the other end may see this window.";
             bool can = A.flagOk && A.shield != VISIBLE; float my = (top + bottom) / 2; label(n, fNotice.Get(), D2D1::RectF(PAD + 10, my - 64, w - PAD - 10, my + 12), white(1));
             if (can) { auto r = D2D1::RectF(w / 2 - 78, my + 20, w / 2 + 78, my + 52); A.hits.push_back({ACK, r}); dc->FillRoundedRectangle(D2D1::RoundedRect(r, 8, 8), white(A.hover == ACK ? .26f : .16f)); label(L"Show it anyway", fUiBold.Get(), r, white(1)); }
-        } else if (script && bottom - top > 40) {
+        } else if (A.writing) drawEditor(w, top, bottom);
+        else if (script && bottom - top > 40) {
             float lh = A.size * 1.42f, ry = top + 12 + (bottom - top) * .10f; dc->PushAxisAlignedClip(D2D1::RectF(0, top + 1, w, bottom), D2D1_ANTIALIAS_MODE_ALIASED); const Tint& tc = INKS[A.inkId]; float dim = A.inkId ? .96f : .74f;
             A.area = D2D1::RectF(0, top, w, bottom); A.textX = PAD + w * A.margin / 100; A.textY = ry; dc->SetTransform(D2D1::Matrix3x2F(A.mirror ? -1.f : 1.f, 0, 0, A.flip ? -1.f : 1.f, A.mirror ? w : 0, A.flip ? top + bottom : 0));
             float fade = 1 - std::min(.3f, A.size * .9f / (bottom - top)); D2D1_GRADIENT_STOP st[6] = {{0, {1, 1, 1, .0f}}, {std::max(.01f, (ry - top - 4) / (bottom - top)), {1, 1, 1, dim}}, {std::min(.98f, (ry - top + 2) / (bottom - top)), {1, 1, 1, 1}}, {std::min(fade - .01f, (ry - top + 2 * lh) / (bottom - top)), {1, 1, 1, 1}}, {fade, {1, 1, 1, dim}}, {1, {1, 1, 1, .0f}}};
@@ -422,10 +503,11 @@ static void draw() {
         // footer
         std::wstring left; if (GetTickCount64() < A.toastEnd) left = A.toast; else if (auto* t = hintFor(A.hover)) left = t; else if (A.locked) left = L"Locked. Clicks pass through. Ctrl+Alt+L unlocks";
         else if (A.playing && A.holding) left = L"End of this slide's notes. Next slide continues"; else if (A.playing && A.voice && !speaking) left = L"Waiting for your voice";
+        else if (A.writing) left = writeStatus();
         else left = A.visibleMode ? L"Demo mode: this window can be captured" : A.shield == HIDDEN ? L"Not in screen capture" : A.shield == VISIBLE ? L"Visible in screen capture" : L"Checking screen capture";
         label(left, fUi.Get(), D2D1::RectF(bar ? 20.f : 42.f, h - FOOT - 2, w - 230, h - 4), white(.82f));
-        double leftS = A.words / A.wpm * 60 * (1 - std::clamp(A.scroll / A.layoutH, 0.f, 1.f)); wchar_t lb[40]; double behind = A.elapsed - std::clamp(A.scroll / A.layoutH, 0.f, 1.f) * A.length * 60; if (A.length >= 1 && A.started && std::fabs(behind) >= 5) swprintf(lb, 40, L"%ls %ls   %ls left", clock(std::fabs(behind)).c_str(), behind > 0 ? L"behind" : L"ahead", clock(leftS).c_str()); else swprintf(lb, 40, L"%ls left", clock(leftS).c_str()); fUi->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING); label(lb, fUi.Get(), D2D1::RectF(w - 226, h - FOOT - 2, w - 24, h - 4), white(.82f)); fUi->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-        float pw = (w - 40) * std::clamp(A.scroll / A.layoutH, 0.f, 1.f); dc->FillRectangle(D2D1::RectF(20, bottom, w - 20, bottom + 1), white(.10f)); if (pw > 1) dc->FillRectangle(D2D1::RectF(20, bottom, 20 + pw, bottom + 1.5f), ink(1, .78f, .38f));
+        double leftS = talkSeconds() * (1 - std::clamp(A.scroll / A.layoutH, 0.f, 1.f)); wchar_t lb[40]; double behind = A.elapsed - std::clamp(A.scroll / A.layoutH, 0.f, 1.f) * A.length * 60; if (A.length >= 1 && A.started && std::fabs(behind) >= 5) swprintf(lb, 40, L"%ls %ls   %ls left", clock(std::fabs(behind)).c_str(), behind > 0 ? L"behind" : L"ahead", clock(leftS).c_str()); else swprintf(lb, 40, L"%ls left", clock(leftS).c_str()); if (A.writing) swprintf(lb, 40, L"%ls", writeCount().c_str()); else if (A.byPoint && A.length < 1) swprintf(lb, 40, L"Point %d of %d", pointNow(), A.points); fUi->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING); label(lb, fUi.Get(), D2D1::RectF(w - 226, h - FOOT - 2, w - 24, h - 4), white(.82f)); fUi->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        float pw = A.writing ? 0 : (w - 40) * std::clamp(A.scroll / A.layoutH, 0.f, 1.f); dc->FillRectangle(D2D1::RectF(20, bottom, w - 20, bottom + 1), white(.10f)); if (pw > 1) dc->FillRectangle(D2D1::RectF(20, bottom, 20 + pw, bottom + 1.5f), ink(1, .78f, .38f));
     }
     HRESULT hr = dc->EndDraw(); dc->SetTarget(nullptr); if (SUCCEEDED(hr)) hr = chain->Present(1, 0);
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == (HRESULT)D2DERR_RECREATE_TARGET) { br.Reset(); dc.Reset(); d2d.Reset(); d2f.Reset(); visual.Reset(); compTarget.Reset(); comp.Reset(); chain.Reset(); d3d.Reset(); if (!initGraphics()) DestroyWindow(A.h); A.dirty = true; }
@@ -436,14 +518,181 @@ static Id hitTest(float x, float y) {
     float w = W(), h = H(); if (x > w - 16 && y > h - 16) return SIZE_RB; if (x > w - 6) return SIZE_R; if (y > h - 6) return SIZE_B;
     for (auto& t : A.hits) if (x >= t.r.left && x < t.r.right && y >= t.r.top && y < t.r.bottom) return t.id; return DRAG;
 }
-static void registerKeys() {
-    const UINT m = MOD_CONTROL | MOD_ALT; struct { int id; UINT mod, vk; } k[] = {{1, m | MOD_NOREPEAT, VK_SPACE}, {2, m, VK_UP}, {3, m, VK_DOWN}, {4, m | MOD_NOREPEAT, 'L'}, {5, m | MOD_NOREPEAT, 'H'}, {6, m | MOD_NOREPEAT, 'R'}, {7, m, VK_OEM_PLUS}, {8, m, VK_OEM_MINUS}, {9, m, VK_NEXT}, {10, m, VK_PRIOR}, {11, m | MOD_NOREPEAT, 'C'}, {12, m | MOD_NOREPEAT, 'V'}, {13, m | MOD_NOREPEAT, 'N'}};
-    int bad = 0; for (auto& x : k) if (!RegisterHotKey(A.h, x.id, x.mod, x.vk)) bad++; if (bad) { wchar_t b[96]; swprintf(b, 96, L"%d shortcut%ls already used by another app", bad, bad == 1 ? L" is" : L"s are"); toast(b); }
+static void registerKeys(bool typing = false) {      // while you type, only hide stays: Ctrl+Alt is also AltGr, which types letters on many keyboards
+    const UINT m = MOD_CONTROL | MOD_ALT; struct { int id; UINT mod, vk; } k[] = {{1, m | MOD_NOREPEAT, VK_SPACE}, {2, m, VK_UP}, {3, m, VK_DOWN}, {4, m | MOD_NOREPEAT, 'L'}, {5, m | MOD_NOREPEAT, 'H'}, {6, m | MOD_NOREPEAT, 'R'}, {7, m, VK_OEM_PLUS}, {8, m, VK_OEM_MINUS}, {9, m, VK_NEXT}, {10, m, VK_PRIOR}, {11, m | MOD_NOREPEAT, 'C'}, {12, m | MOD_NOREPEAT, 'V'}, {13, m | MOD_NOREPEAT, 'N'}, {14, m | MOD_NOREPEAT, 'W'}};
+    static bool have[15]; static bool told; int bad = 0; for (auto& x : k) { bool want = !typing || x.id == 5; if (want && !have[x.id]) { have[x.id] = RegisterHotKey(A.h, x.id, x.mod, x.vk) != 0; if (!have[x.id]) bad++; } if (!want && have[x.id]) { UnregisterHotKey(A.h, x.id); have[x.id] = false; } }
+    if (bad && !told) { told = true; wchar_t b[96]; swprintf(b, 96, L"%d shortcut%ls already used by another app", bad, bad == 1 ? L" is" : L"s are"); toast(b); }
 }
+
+// ---------- writing ----------
+// The one time this window takes the keyboard: from Write until Done. Then the keyboard goes back to the window that had it.
+struct Step { std::wstring text; UINT32 caret, anchor; };
+static struct {
+    std::wstring text; UINT32 caret = 0, anchor = 0; float scroll = 0, goal = -1; bool deck = false, edited = false, unsaved = false; std::vector<Step> undo, redo; std::wstring stackOf;
+    int kind = 0; UINT32 at = 0; ULONGLONG when = 0, blink = 0, click = 0; int clicks = 0; POINT where{}; Parsed count; ComPtr<IDWriteTextLayout> lay; std::vector<std::wstring> heads;
+} E;
+static const float WRITE_SIZE = 18, WRITE_LINE = 26;
+static float writeTop() { return BAR + 10; }
+static float writeView() { return std::max(40.f, H() - FOOT - writeTop() - 4); }
+static bool caretOn() { return (GetTickCount64() - E.blink) / 530 % 2 == 0; }
+static UINT32 lo() { return std::min(E.caret, E.anchor); }
+static UINT32 hi() { return std::max(E.caret, E.anchor); }
+static D2D1_POINT_2F spot(UINT32 pos) { FLOAT x = 0, y = 0; DWRITE_HIT_TEST_METRICS m; if (E.lay) E.lay->HitTestTextPosition(pos, FALSE, &x, &y, &m); return D2D1::Point2F(x, y); }
+static void scrollText(float d) { DWRITE_TEXT_METRICS m{}; if (E.lay) E.lay->GetMetrics(&m); E.scroll = std::clamp(E.scroll + d, 0.f, std::max(0.f, m.height + WRITE_LINE - writeView())); A.dirty = true; }
+static void showCaret() { float y = spot(E.caret).y, v = writeView(); if (y < E.scroll) E.scroll = y; if (y + WRITE_LINE > E.scroll + v) E.scroll = y + WRITE_LINE - v; E.blink = GetTickCount64(); A.dirty = true; }
+static void layoutText() {
+    if (!A.writing || !dw) return; E.count = parse(E.text); ComPtr<IDWriteTextFormat> f; dw->CreateTextFormat(uiFont.c_str(), nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, WRITE_SIZE, L"", &f); f->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, WRITE_LINE, WRITE_LINE * .74f);
+    E.lay.Reset(); dw->CreateTextLayout(E.text.c_str(), (UINT32)E.text.size(), f.Get(), std::max(120.f, W() - 2 * PAD), 1e6f, &E.lay); showCaret();
+}
+static size_t lineStart(size_t p) { return p ? E.text.rfind(L'\n', p - 1) + 1 : 0; }      // npos + 1 is 0
+static size_t lineEnd(size_t p) { return std::min(E.text.find(L'\n', p), E.text.size()); }
+static std::vector<std::pair<size_t, size_t>> headLines() {      // the slide titles, in order; everything between two of them belongs to one slide
+    std::vector<std::pair<size_t, size_t>> v; size_t a = 0; while (a <= E.text.size() && v.size() < E.heads.size()) { size_t e = lineEnd(a); if (!E.text.compare(a, e - a, E.heads[v.size()])) v.push_back({a, e}); a = e + 1; } return v;
+}
+static bool commit() {
+    if (!E.unsaved) return true; E.unsaved = false; A.dirty = true;
+    if (E.deck) {
+        auto v = headLines(); for (size_t i = 0; i < v.size() && i < D.cards.size(); i++) { size_t a = std::min(v[i].second + 1, E.text.size()), e = i + 1 < v.size() ? v[i + 1].first : E.text.size(); std::wstring t = tidy(E.text.substr(a, e - a)); if (t.empty() || t == D.cards[i].notes) D.mine.erase(D.cards[i].id); else D.mine[D.cards[i].id] = t; }
+        saveMine(); return true;
+    }
+    (A.slides ? A.ownRaw : A.raw) = E.text; (A.slides ? A.ownPath : A.path).clear(); bool ok = writeFile(dataDir() + L"\\script.txt", E.text); if (!ok) { E.unsaved = true; toast(L"Your points could not be saved"); } return ok;
+}
+static bool backup(const std::wstring& old) { if (old.find_first_not_of(L" \r\n\t") == std::wstring::npos || old == SAMPLE) return false; writeFile(dataDir() + L"\\script-previous.txt", old); return true; }
+static void remember(const std::wstring& old) {      // a script that is about to be replaced can be undone in the editor, and stays on disk
+    if (!backup(old)) return; if (!E.stackOf.empty()) { E.undo.clear(); E.stackOf.clear(); } E.redo.clear(); std::wstring t; for (auto c : old) if (c != L'\r') t += c; E.undo.push_back({t, 0, 0});
+}
+static void snapshot(int kind, UINT32 a) {      // one undo step per run of typing
+    ULONGLONG now = GetTickCount64(); bool same = kind && kind == E.kind && a == E.at && now - E.when < 1500; E.kind = kind; E.when = now; if (!same) { E.undo.push_back({E.text, E.caret, E.anchor}); if (E.undo.size() > (E.text.size() > 100000 ? 20u : 300u)) E.undo.erase(E.undo.begin()); } E.redo.clear();
+}
+static void touched() {
+    if (!E.edited && !E.deck && !A.path.empty()) toast(L"Editing a copy. Your file stays as it is"); E.edited = E.unsaved = true; E.goal = -1; layoutText();
+}
+static bool replace(UINT32 a, UINT32 b, const std::wstring& t, int kind = 0) {
+    if (E.deck) for (auto& h : headLines()) {
+        if (a == b && a == h.second) { if (a == E.text.size()) E.text += L'\n'; a = b = a + 1; continue; }      // typing after a title starts the slide's first line
+        bool cuts = a < b ? (a <= h.second && b > h.first) || (b == h.first && a && E.text[a - 1] != L'\n') : a >= h.first && a < h.second; if (cuts) { toast(L"Slide titles come from PowerPoint"); return false; }
+    }
+    if (E.text.size() + t.size() > 1 << 20) { toast(L"That is too much text"); return false; }
+    snapshot(kind, a == b ? a : b); E.text.replace(a, b - a, t); E.caret = E.anchor = a + (UINT32)t.size(); E.at = E.caret; touched(); return true;
+}
+static void insertText(const std::wstring& t) { std::wstring c; for (size_t i = 0; i < t.size(); i++) { if (t[i] == L'\r') { if (i + 1 == t.size() || t[i + 1] != L'\n') c += L'\n'; } else if (t[i] >= 32 || t[i] == L'\n' || t[i] == L'\t') c += t[i]; } replace(lo(), hi(), c); }
+static void travel(std::vector<Step>& from, std::vector<Step>& to) { if (from.empty()) return; to.push_back({E.text, E.caret, E.anchor}); Step s = std::move(from.back()); from.pop_back(); E.text = std::move(s.text); E.caret = std::min(s.caret, (UINT32)E.text.size()); E.anchor = std::min(s.anchor, (UINT32)E.text.size()); E.kind = 0; touched(); }
+static void move(UINT32 p, bool keep) { E.caret = std::min(p, (UINT32)E.text.size()); if (!keep) E.anchor = E.caret; E.kind = 0; showCaret(); }
+static UINT32 beside(UINT32 p, int dir) {      // whole visible characters, so a letter and its marks stay together
+    if (dir < 0 ? !p : p >= E.text.size()) return p; FLOAT x, y; DWRITE_HIT_TEST_METRICS m{}; if (!E.lay || FAILED(E.lay->HitTestTextPosition(dir < 0 ? p - 1 : p, FALSE, &x, &y, &m)) || !m.length) return p + dir; return dir < 0 ? std::min(m.textPosition, p - 1) : std::max(m.textPosition + m.length, p + 1);
+}
+static UINT32 word(UINT32 p, int dir) {
+    auto sp = [](wchar_t c) { return iswspace(c) != 0; }; UINT32 n = (UINT32)E.text.size();
+    if (dir < 0) { while (p && sp(E.text[p - 1])) p--; while (p && !sp(E.text[p - 1])) p--; } else { while (p < n && !sp(E.text[p])) p++; while (p < n && sp(E.text[p])) p++; } return p;
+}
+static UINT32 under(float x, float y) { BOOL tr = FALSE, in; DWRITE_HIT_TEST_METRICS m{}; if (!E.lay || FAILED(E.lay->HitTestPoint(x, y, &tr, &in, &m))) return 0; UINT32 p = m.textPosition + (tr ? m.length : 0); if (tr && m.length && p <= E.text.size() && E.text[p - 1] == L'\n') p--; return std::min(p, (UINT32)E.text.size()); }
+static void pointAt(float x, float y, bool keep) { move(under(x - PAD, y - writeTop() + E.scroll), keep); E.goal = -1; }
+static void clickText(float x, float y) {
+    ULONGLONG now = GetTickCount64(); bool near_ = std::abs(E.where.x - x) < 5 && std::abs(E.where.y - y) < 5; E.clicks = near_ && now - E.click < GetDoubleClickTime() ? E.clicks % 3 + 1 : 1; E.click = now; E.where = {(LONG)x, (LONG)y}; pointAt(x, y, GetKeyState(VK_SHIFT) < 0);
+    if (E.clicks == 2) { UINT32 a = E.caret, b = a; while (a && !iswspace(E.text[a - 1])) a--; while (b < E.text.size() && !iswspace(E.text[b])) b++; E.anchor = a; E.caret = b; } if (E.clicks == 3) { E.anchor = (UINT32)lineStart(E.caret); E.caret = (UINT32)lineEnd(E.caret); } if (E.clicks > 1) A.press = NONE;
+}
+static void rowEdge(bool end, bool keep) {      // Home and End work on the line as it is wrapped on screen
+    UINT32 n = 0, at = 0; E.lay->GetLineMetrics(nullptr, 0, &n); std::vector<DWRITE_LINE_METRICS> v(n); if (FAILED(E.lay->GetLineMetrics(v.data(), n, &n))) return;
+    for (UINT32 i = 0; i < n; i++) { bool last = i + 1 == n; if (E.caret < at + v[i].length || last) { UINT32 e = at + v[i].length - v[i].newlineLength; if (!last && !v[i].newlineLength && v[i].length > 1) e--; return move(end ? e : at, keep); } at += v[i].length; }
+}
+static void rows(float d, bool keep) { auto p = spot(E.caret); float gx = E.goal >= 0 ? E.goal : p.x, y = p.y + d + WRITE_LINE / 2; DWRITE_TEXT_METRICS m{}; E.lay->GetMetrics(&m); move(y < 0 ? 0 : y > m.height && d > 0 && p.y + WRITE_LINE >= m.height ? (UINT32)E.text.size() : under(gx, y), keep); E.goal = gx; }
+static void mark(const wchar_t* sign) {      // adds the sign to every selected line, or removes it if they all have it
+    size_t a = lineStart(lo()), e = lineEnd(hi()); if (hi() > lo() && hi() > a && E.text[hi() - 1] == L'\n') e = hi() - 1; std::vector<std::wstring> lines; bool all = true; bool dots = sign[0] == L'-'; for (size_t p = a; p <= e;) { size_t q = std::min(lineEnd(p), e); lines.push_back(E.text.substr(p, q - p)); p = q + 1; }
+    auto has = [&](const std::wstring& l) { return dots ? bulletAt(l) != std::wstring::npos : !l.empty() && l[0] == L'#'; }; auto blank = [](const std::wstring& l) { return l.find_first_not_of(L" \t") == std::wstring::npos; };
+    for (auto& l : lines) if (!has(l) && (lines.size() == 1 || !blank(l))) all = false; std::wstring t; for (size_t i = 0; i < lines.size(); i++) { auto l = lines[i]; if (lines.size() == 1 || !blank(l)) { size_t dot = bulletAt(l), k = dot != std::wstring::npos ? l.find_first_not_of(L" \t", dot + 1) : l.find_first_not_of(L"# \t"); l = (all ? L"" : sign) + (k == std::wstring::npos ? L"" : l.substr(k)); } t += (i ? L"\n" : L"") + l; }
+    replace((UINT32)a, (UINT32)e, t);
+}
+static bool nextBlank(bool wrap) {      // the amber [prompts] of an outline are blanks to fill in
+    size_t a = E.text.find(L'[', hi()); if (a == std::wstring::npos && wrap) a = E.text.find(L'['); if (a == std::wstring::npos) return false; size_t b = E.text.find(L']', a); if (b == std::wstring::npos || E.text.find(L'\n', a) < b) return false; E.anchor = (UINT32)a; move((UINT32)b + 1, true); return true;
+}
+static void typeKeyEnter() {
+    size_t a = lineStart(lo()); std::wstring l = E.text.substr(a, lo() - a); size_t dot = bulletAt(l); if (dot == std::wstring::npos || lo() != hi()) { replace(lo(), hi(), L"\n"); return; }
+    if (l.find_first_not_of(L" \t", dot + 1) == std::wstring::npos && lineEnd(lo()) == lo()) replace((UINT32)a, lo(), L""); else replace(lo(), hi(), L"\n" + l.substr(0, dot) + L"- ");      // Enter continues the list, Enter on an empty point ends it
+}
+static void typeChar(wchar_t c) { if (concealed() || (c < 32 && c != L'\r') || c == 127) return; if (c == L'\r') return typeKeyEnter(); if (!iswspace(c) && lo() && iswspace(E.text[lo() - 1])) E.kind = 0; replace(lo(), hi(), std::wstring(1, c), 1); }      // undo goes back a word at a time
+static void copyText() {
+    if (lo() == hi() || !OpenClipboard(A.h)) return; EmptyClipboard(); std::wstring t; for (auto c : E.text.substr(lo(), hi() - lo())) { if (c == L'\n') t += L'\r'; t += c; } if (HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, (t.size() + 1) * 2)) { memcpy(GlobalLock(g), t.c_str(), (t.size() + 1) * 2); GlobalUnlock(g); if (!SetClipboardData(CF_UNICODETEXT, g)) GlobalFree(g); } CloseClipboard();
+}
+static bool typeKey(WPARAM k) {
+    bool ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0, alt = GetKeyState(VK_MENU) < 0; if (k == VK_ESCAPE) { finishWrite(); return true; } if (concealed() || !E.lay || alt) return false; float page = writeView() - WRITE_LINE; UINT32 a = lo(), b = hi();
+    switch (k) {
+    case VK_LEFT: move(ctrl ? word(E.caret, -1) : a != b && !shift ? a : beside(E.caret, -1), shift); E.goal = -1; return true; case VK_RIGHT: move(ctrl ? word(E.caret, 1) : a != b && !shift ? b : beside(E.caret, 1), shift); E.goal = -1; return true;
+    case VK_UP: rows(-WRITE_LINE, shift); return true; case VK_DOWN: rows(WRITE_LINE, shift); return true; case VK_PRIOR: rows(-page, shift); return true; case VK_NEXT: rows(page, shift); return true;
+    case VK_HOME: if (ctrl) move(0, shift); else rowEdge(false, shift); E.goal = -1; return true; case VK_END: if (ctrl) move((UINT32)E.text.size(), shift); else rowEdge(true, shift); E.goal = -1; return true;
+    case VK_BACK: if (a == b) { if (!a) return true; bool pair = a > 1 && IS_LOW_SURROGATE(E.text[a - 1]) && IS_HIGH_SURROGATE(E.text[a - 2]); a = ctrl ? word(a, -1) : a - (pair ? 2 : 1); replace(a, b, L"", ctrl ? 0 : 2); } else replace(a, b, L""); return true;
+    case VK_DELETE: if (a == b) b = ctrl ? word(b, 1) : beside(b, 1); if (a != b) replace(a, b, L""); return true; case VK_TAB: nextBlank(true); return true; case VK_RETURN: if (ctrl) finishWrite(); return ctrl;
+    }
+    if (ctrl) switch (k) { case 'A': E.anchor = 0; move((UINT32)E.text.size(), true); return true; case 'C': case VK_INSERT: copyText(); return true; case 'X': if (a != b) { copyText(); replace(a, b, L""); } return true; case 'V': paste(); return true; case 'Z': if (shift) travel(E.redo, E.undo); else travel(E.undo, E.redo); return true; case 'Y': travel(E.redo, E.undo); return true; }
+    return false;
+}
+static void takeFocus() { SetWindowLongPtrW(A.h, GWL_EXSTYLE, GetWindowLongPtrW(A.h, GWL_EXSTYLE) & ~(LONG_PTR)WS_EX_NOACTIVATE); HWND f = GetForegroundWindow(); if (f && f != A.h) A.before = f; SetForegroundWindow(A.h); SetFocus(A.h); }
+static void seedDeck(int slide) {
+    if (E.stackOf != D.name || !E.deck) { E.undo.clear(); E.redo.clear(); E.stackOf = D.name; E.edited = false; } E.deck = true; E.unsaved = false; E.kind = 0; std::wstring was = std::move(E.text); E.text.clear(); E.heads.clear(); size_t at = 0; int i = 0;
+    for (auto& c : D.cards) { std::wstring h = asScript(++i, c.title, L"x"); h = h.substr(0, h.find(L'\n')); E.heads.push_back(h); std::wstring p = pointsOf(c); E.text += h + L"\n" + p; if (i == std::max(1, slide)) at = E.text.size(); E.text += L"\n\n"; }
+    if (E.text != was) { E.undo.clear(); E.redo.clear(); } E.caret = E.anchor = (UINT32)at; E.scroll = 0; layoutText(); if (at) { E.scroll = 1e6f; size_t s = lineStart(at); for (auto& h : headLines()) if (h.first <= at) s = h.first; E.scroll = 0; scrollText(spot((UINT32)s).y); showCaret(); }
+}
+static void beginWrite() {
+    if (A.writing || concealed()) return; A.playing = false; A.count = 0; A.panel = A.hover = NONE; A.writing = true; A.toastEnd = 0; protect();
+    if (A.slides && !D.cards.empty()) { seedDeck(A.slide); E.edited = false; }
+    else {
+        if (!E.stackOf.empty()) { E.undo.clear(); E.redo.clear(); E.stackOf.clear(); } E.deck = E.edited = E.unsaved = false; E.kind = 0; E.heads.clear(); std::wstring raw = A.slides ? A.ownRaw : A.raw; if (raw == SAMPLE) raw.clear(); E.text.clear(); for (auto c : raw) if (c != L'\r') E.text += c;
+        size_t line = 0, at = 0; if (script && A.scroll > 1) { BOOL t, in; DWRITE_HIT_TEST_METRICS m{}; script->HitTestPoint(0, A.scroll + 2, &t, &in, &m); while (line + 1 < A.lines.size() && A.lines[line + 1] <= m.textPosition) line++; } while (line-- && at < E.text.size()) at = lineEnd(at) + 1;      // start on the line being read
+        E.caret = E.anchor = (UINT32)std::min(A.scroll > 1 ? at : E.text.size(), E.text.size()); E.scroll = 0; layoutText();
+    }
+    takeFocus();
+}
+static void finishWrite() {
+    if (!A.writing) return; commit(); A.writing = false; A.hover = NONE; size_t line = std::count(E.text.begin(), E.text.begin() + E.caret, L'\n'); bool blank = E.text.find_first_not_of(L" \n\t") == std::wstring::npos;
+    if (E.deck) { if (E.edited) { setScript(deckScript()); if (A.slide && A.slide <= (int)A.sections.size()) A.scroll = A.target = posY(A.sections[A.slide - 1].pos); } if (E.edited && !onDisk(D.name)) toast(L"Save your deck in PowerPoint to keep these points"); }
+    else if (A.slides) leaveSlides(true); else if (E.edited) { setScript(blank ? SAMPLE : E.text); if (!blank && line < A.lines.size()) A.scroll = A.target = std::min(posY(A.lines[line]), A.layoutH); }
+    E.lay.Reset(); registerKeys(false); SetWindowLongPtrW(A.h, GWL_EXSTYLE, GetWindowLongPtrW(A.h, GWL_EXSTYLE) | WS_EX_NOACTIVATE); if (GetForegroundWindow() == A.h && IsWindow(A.before)) SetForegroundWindow(A.before); A.before = nullptr;
+    DWORD a = 0; if (!A.visibleMode && (!GetWindowDisplayAffinity(A.h, &a) || a != WDA_EXCLUDEFROMCAPTURE)) protect(); A.dirty = true;
+}
+static const wchar_t* OUTLINE_TALK = L"# Opening\n- [the one thing they should remember]\n- [why it matters to them today]\n\n# First point\n- [the point in one sentence]\n- [an example or a number]\n\n# Second point\n- [the point in one sentence]\n- [an example or a number]\n\n# Third point\n- [the point in one sentence]\n- [an example or a number]\n\n# Close\n- [the one thing again]\n- [what you want them to do]\n";
+static const wchar_t* OUTLINE_REPORT = L"# The question\n- [what the report set out to answer]\n- [who asked, and what they will decide]\n\n# What we found\n- [the main finding in one sentence]\n- [the number that shows it]\n\n# How we know\n- [the data or people behind it]\n- [what we could not check]\n\n# What we recommend\n- [the recommendation]\n- [what it costs and what it brings]\n\n# Next step\n- [who does what, by when]\n";
+static void writeAct(Id id) {
+    if (id == WRITE) return beginWrite(); if (!A.writing || concealed()) { if (id == DONE) finishWrite(); return; }
+    switch (id) {
+    case DONE: finishWrite(); break; case HEADING: mark(L"# "); break; case BULLET: mark(L"- "); break; case CUE: if (lo() != hi()) replace(lo(), hi(), L"[" + E.text.substr(lo(), hi() - lo()) + L"]"); else replace(lo(), hi(), L"[pause]"); break;
+    case FRESH: backup(E.text); replace(0, (UINT32)E.text.size(), L""); break; case UNDO: travel(E.undo, E.redo); break; case REDO: travel(E.redo, E.undo); break;
+    case TALK: case REPORT: if (replace(0, (UINT32)E.text.size(), id == TALK ? OUTLINE_TALK : OUTLINE_REPORT)) { E.caret = E.anchor = 0; nextBlank(false); toast(L"Type over the amber text. Tab goes to the next one"); } break;
+    case DECK: commit(); if (!A.slides) setSlides(true); break; default: break;
+    }
+}
+static void drawWriteBar(float w) {
+    float x = 42; if (!E.deck) { button(HEADING, L"Section", false, x, 66); x += 68; } button(BULLET, L"Point", false, x, 54); x += 56; button(CUE, L"Cue", false, x, 46); x += 48; if (!E.deck) button(FRESH, L"New", false, x, 48);
+    float rx = w - 14 - 68; auto r = D2D1::RectF(rx, 8, rx + 68, BAR - 8); A.hits.push_back({DONE, r}); dc->FillRoundedRectangle(D2D1::RoundedRect(r, 16, 16), A.press == DONE ? ink(.98f, .72f, .30f) : A.hover == DONE ? ink(1, .84f, .52f) : ink(1, .78f, .38f)); label(L"Done", fUiBold.Get(), r, ink(.08f, .07f, .05f));
+    const D2D1_COLOR_F on{1, 1, 1, .92f}, off{1, 1, 1, .35f}; rx -= 4 * 36 + 8; button(UNDO, L"\uE7A7", true, rx, 34, false, E.undo.empty() ? off : on); button(REDO, L"\uE7A6", true, rx + 36, 34, false, E.redo.empty() ? off : on); button(PASTE, L"\uE77F", true, rx + 72, 34); button(HIDE, L"\uED1A", true, rx + 108, 34);
+}
+static void drawEditor(float w, float top, float bottom) {
+    if (!E.lay) return; bool blank = E.text.empty(); float oy = writeTop() - E.scroll; ComPtr<ID2D1SolidColorBrush> amber; dc->CreateSolidColorBrush(D2D1::ColorF(1, .78f, .38f), &amber);
+    if (blank && !E.deck) {
+        label(L"Type your speaking points here, or start with an outline.", fUi.Get(), D2D1::RectF(PAD + 8, top + 10, w - PAD, top + 36), white(.82f)); float cy = top + 62, x = PAD; x = chip(TALK, L"Presentation", x, cy, 112, false); x = chip(REPORT, L"Report", x, cy, 76, false); chip(DECK, L"My PowerPoint slides", x, cy, 160, A.slides);
+        label(L"Each line that starts with - is a point. Each line that starts with # is a section title.", fUi.Get(), D2D1::RectF(PAD, top + 88, w - PAD, top + 114), white(.70f));
+    }
+    dc->PushAxisAlignedClip(D2D1::RectF(0, top + 1, w, bottom), D2D1_ANTIALIAS_MODE_ALIASED);
+    if (lo() != hi()) { UINT32 n = 0; E.lay->HitTestTextRange(lo(), hi() - lo(), PAD, oy, nullptr, 0, &n); std::vector<DWRITE_HIT_TEST_METRICS> v(n); if (n && SUCCEEDED(E.lay->HitTestTextRange(lo(), hi() - lo(), PAD, oy, v.data(), n, &n))) for (auto& m : v) dc->FillRectangle(D2D1::RectF(m.left, m.top, m.left + std::max(m.width, 5.f), m.top + m.height), ink(.36f, .52f, .86f, .75f)); }
+    size_t a = 0; while (a <= E.text.size()) {      // titles, dots and cues are amber here too
+        size_t e = lineEnd(a); std::wstring l = E.text.substr(a, e - a); auto paint = [&](size_t p, size_t n, bool bold) { DWRITE_TEXT_RANGE t{(UINT32)p, (UINT32)n}; E.lay->SetDrawingEffect(amber.Get(), t); if (bold) E.lay->SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, t); };
+        if (!l.empty() && l[0] == L'#') paint(a, l.size(), true); else { size_t d = bulletAt(l); if (d != std::wstring::npos) paint(a + d, 1, true); for (size_t c = l.find(L'['); c != std::wstring::npos;) { size_t q = l.find(L']', c); if (q == std::wstring::npos) break; paint(a + c, q - c + 1, false); c = l.find(L'[', q); } } a = e + 1;
+    }
+    dc->DrawTextLayout(D2D1::Point2F(PAD, oy), E.lay.Get(), white(1)); if (A.focus && caretOn()) { auto p = spot(E.caret); dc->FillRectangle(D2D1::RectF(PAD + p.x - .5f, oy + p.y + 3, PAD + p.x + 1.5f, oy + p.y + WRITE_LINE - 3), ink(1, .78f, .38f)); }
+    dc->PopAxisAlignedClip(); A.hits.push_back({EDIT, D2D1::RectF(8, top, w - 8, bottom)});
+}
+static std::wstring writeStatus() {
+    if (!A.focus) return L"Click here to keep writing"; if (E.deck) { auto v = headLines(); int k = 0; for (auto& h : v) if (h.first <= E.caret) k++; return L"Slide " + std::to_wstring(k) + L" of " + std::to_wstring(v.size()) + (E.unsaved ? L"" : E.edited ? L". Saved here, your deck is unchanged" : L". Your deck stays unchanged"); } return E.unsaved ? L"Writing" : E.edited ? L"Saved" : L"Esc or Done goes back to reading";
+}
+static std::wstring writeCount() { wchar_t b[64]; if (E.count.points) swprintf(b, 64, L"%d point%ls, %d words", E.count.points, E.count.points == 1 ? L"" : L"s", E.count.words); else swprintf(b, 64, L"%d words, %ls to read", E.count.words, clock(E.count.words / A.wpm * 60).c_str()); return std::wstring(b).substr(0, 39); }
+static int editorState(int what) { return what == 8 ? A.writing | A.focus << 1 | E.deck << 2 | E.unsaved << 3 : what == 9 ? (int)E.text.size() : what == 10 ? (int)E.caret : what == 11 ? A.points | A.byPoint << 16 : what == 12 ? pointNow() : what == 13 ? (int)(hi() - lo()) : 0; }
+static int editorChar(UINT i) { const std::wstring& t = A.writing ? E.text : A.raw; return i < t.size() ? t[i] : 0; }
+
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     float s = 96.f / A.dpi, x = GET_X_LPARAM(lp) * s, y = GET_Y_LPARAM(lp) * s;
     switch (m) {
-    case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+    case WM_MOUSEACTIVATE: return A.writing ? MA_ACTIVATE : MA_NOACTIVATE;
+    case WM_ACTIVATE: A.focus = LOWORD(wp) != WA_INACTIVE; registerKeys(A.focus && A.writing); if (A.focus) SetFocus(h); else if (A.writing) commit(); A.dirty = true; return 0;
+    case WM_CHAR: if (A.writing) typeChar((wchar_t)wp); return 0;
+    case WM_KEYDOWN: if (A.writing && typeKey(wp)) return 0; break;
     case WM_NCCALCSIZE: if (wp) return 0; break;
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: ValidateRect(h, nullptr); A.dirty = true; return 0;
@@ -455,29 +704,32 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             if (A.press == DRAG) SetWindowPos(h, nullptr, r.left + dx, r.top + dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             else SetWindowPos(h, nullptr, 0, 0, std::max(MulDiv((int)MIN_W, A.dpi, 96), rw + (A.press != SIZE_B ? dx : 0)), std::max(MulDiv((int)MIN_H, A.dpi, 96), rh + (A.press != SIZE_R ? dy : 0)), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE); return 0;
         }
+        if (A.press == EDIT) { pointAt(x, y, true); return 0; }
         Id id = hitTest(x, y); if (id != A.hover) { A.hover = id; A.dirty = true; } TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, h, 0}; TrackMouseEvent(&t);
-        SetCursor(LoadCursor(nullptr, id == SIZE_RB ? IDC_SIZENWSE : id == SIZE_R ? IDC_SIZEWE : id == SIZE_B ? IDC_SIZENS : id == DRAG ? IDC_SIZEALL : id == BODY ? IDC_ARROW : IDC_HAND)); return 0; }
+        SetCursor(LoadCursor(nullptr, id == SIZE_RB ? IDC_SIZENWSE : id == SIZE_R ? IDC_SIZEWE : id == SIZE_B ? IDC_SIZENS : id == DRAG ? IDC_SIZEALL : id == EDIT ? IDC_IBEAM : id == BODY ? IDC_ARROW : IDC_HAND)); return 0; }
     case WM_MOUSELEAVE: A.hover = NONE; A.dirty = true; return 0;
-    case WM_LBUTTONDOWN: A.press = hitTest(x, y); SetCapture(h); A.grab = POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ClientToScreen(h, &A.grab); GetWindowRect(h, &A.grabRect); if (A.press == SLIDER || A.press == SLIDER2) slideTo(A.press == SLIDER2, x); A.dirty = true; return 0;
+    case WM_LBUTTONDOWN: A.press = hitTest(x, y); SetCapture(h); A.grab = POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ClientToScreen(h, &A.grab); GetWindowRect(h, &A.grabRect); if (A.press == EDIT) clickText(x, y); if (A.press == SLIDER || A.press == SLIDER2) slideTo(A.press == SLIDER2, x); A.dirty = true; return 0;
     case WM_LBUTTONUP: { Id p = A.press; A.press = NONE; ReleaseCapture(); if (p == hitTest(x, y)) { if (p == BODY) goTo(x, y); else act(p); } if (p == DRAG || p == SLIDER || p == SLIDER2 || (p >= SIZE_R && p <= SIZE_RB)) save(); A.dirty = true; return 0; }
     case WM_CAPTURECHANGED: A.press = NONE; return 0;
-    case WM_MOUSEWHEEL: scrollBy(-GET_WHEEL_DELTA_WPARAM(wp) / 120.f * A.size * 1.42f * 1.5f); return 0;
-    case WM_HOTKEY: switch (wp) { case 1: play(); break; case 2: scrollBy(-A.size * 1.42f); break; case 3: scrollBy(A.size * 1.42f); break; case 4: setLock(!A.locked); break; case 5: setHidden(!A.hidden); break; case 6: reset(); break; case 7: nudgeSize(2); break; case 8: nudgeSize(-2); break; case 9: jump(1); break; case 10: jump(-1); break; case 11: snap(); break; case 12: setVoice(!A.voice); break; case 13: setSlides(!A.slides); break; } return 0;
-    case WM_DROPFILES: { wchar_t p[MAX_PATH]; if (DragQueryFileW((HDROP)wp, 0, p, MAX_PATH)) openPath(p); DragFinish((HDROP)wp); return 0; }
+    case WM_MOUSEWHEEL: if (A.writing) { scrollText(-GET_WHEEL_DELTA_WPARAM(wp) / 120.f * 80); return 0; } scrollBy(-GET_WHEEL_DELTA_WPARAM(wp) / 120.f * A.size * 1.42f * 1.5f); return 0;
+    case WM_HOTKEY: if (wp == 14) { if (A.writing && !A.focus) { takeFocus(); return 0; } if (A.hidden) setHidden(false); if (A.locked) setLock(false); beginWrite(); return 0; } finishWrite(); switch (wp) { case 1: play(); break; case 2: if (A.byPoint) step(-1); else scrollBy(-A.size * 1.42f); break; case 3: if (A.byPoint) step(1); else scrollBy(A.size * 1.42f); break; case 4: setLock(!A.locked); break; case 5: setHidden(!A.hidden); break; case 6: reset(); break; case 7: nudgeSize(2); break; case 8: nudgeSize(-2); break; case 9: jump(1); break; case 10: jump(-1); break; case 11: snap(); break; case 12: setVoice(!A.voice); break; case 13: setSlides(!A.slides); break; } return 0;
+    case WM_DROPFILES: { wchar_t p[MAX_PATH]; if (DragQueryFileW((HDROP)wp, 0, p, MAX_PATH)) { finishWrite(); if (!isDocument(p)) remember(A.slides ? A.ownRaw : A.raw); openPath(p); } DragFinish((HDROP)wp); return 0; }
     case WM_TIMER:
         if (wp == 1) checkCapture();
-        if (wp == 2) { checkDisplays(); SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); if (!A.path.empty()) { WIN32_FILE_ATTRIBUTE_DATA d; if (GetFileAttributesExW(A.path.c_str(), GetFileExInfoStandard, &d) && CompareFileTime(&d.ftLastWriteTime, &A.stamp) != 0) openPath(A.path, true); } }
+        if (wp == 2) { checkDisplays(); SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); if (A.writing) commit(); else if (!A.path.empty()) { WIN32_FILE_ATTRIBUTE_DATA d; if (GetFileAttributesExW(A.path.c_str(), GetFileExInfoStandard, &d) && CompareFileTime(&d.ftLastWriteTime, &A.stamp) != 0) openPath(A.path, true); } }
         return 0;
     case WM_DISPLAYCHANGE: checkDisplays(); rescue(); return 0;
     case WM_APP + 10: onDeck((Deck*)lp); return 0;
+    case WM_APP + 13: onDocument((std::wstring*)lp); return 0;
     case WM_APP + 12: onPaste(wp != 0, (std::wstring*)lp); return 0;
     case WM_APP + 11: if ((int)wp == micRun && A.voice) { A.voice = false; speaking = false; toast((HRESULT)lp == E_ACCESSDENIED ? L"Windows is blocking the microphone. Steady scrolling" : L"No microphone available. Steady scrolling"); } return 0;
-    case WM_DPICHANGED: { A.dpi = HIWORD(wp); RECT* r = (RECT*)lp; SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE); buildLayout(); return 0; }
-    case WM_SIZE: if (chain && LOWORD(lp)) { dc->SetTarget(nullptr); chain->ResizeBuffers(0, LOWORD(lp), HIWORD(lp), DXGI_FORMAT_UNKNOWN, 0); buildLayout(); draw(); } return 0;
+    case WM_DPICHANGED: { A.dpi = HIWORD(wp); RECT* r = (RECT*)lp; SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE); buildLayout(); layoutText(); return 0; }
+    case WM_SIZE: if (chain && LOWORD(lp)) { dc->SetTarget(nullptr); chain->ResizeBuffers(0, LOWORD(lp), HIWORD(lp), DXGI_FORMAT_UNKNOWN, 0); buildLayout(); layoutText(); draw(); } return 0;
     case WM_APP + 1: if (!A.test) break; return A.shield | (A.playing << 4) | (A.locked << 5) | (A.hidden << 6) | (concealed() << 7) | ((int)A.scroll << 8);      // read by the test harness
     case WM_APP + 5: if (!A.test) break; speaking = testGate.feed(-(float)(int)wp, GetTickCount64()); return speaking;      // feeds one loudness value to the voice gate
-    case WM_APP + 6: if (!A.test) break; return wp == 0 ? A.slide : wp == 1 ? (int)A.wpm : wp == 2 ? A.voice | A.slides << 1 | A.mirror << 2 | A.flip << 3 | A.align << 4 | A.inkId << 8 | A.paperId << 12 : wp == 3 ? (int)A.sections.size() : wp == 4 ? (int)posY(A.slide ? A.sections[A.slide - 1].pos : 0) : wp == 5 ? (int)slideEnd() : wp == 6 ? A.holding : (int)A.target;
+    case WM_APP + 6: if (!A.test) break; return wp == 0 ? A.slide : wp == 1 ? (int)A.wpm : wp == 2 ? A.voice | A.slides << 1 | A.mirror << 2 | A.flip << 3 | A.align << 4 | A.inkId << 8 | A.paperId << 12 : wp == 3 ? (int)A.sections.size() : wp == 4 ? (int)posY(A.slide ? A.sections[A.slide - 1].pos : 0) : wp == 5 ? (int)slideEnd() : wp == 6 ? A.holding : wp == 7 ? (int)A.target : editorState((int)wp);
     case WM_APP + 4: return A.test ? A.words : 0;
+    case WM_APP + 7: return A.test ? editorChar((UINT)wp) : 0;      // the test reads the typed text back one character at a time
     case WM_APP + 3: if (A.test) SetWindowDisplayAffinity(h, WDA_NONE); return 0;      // simulates Windows dropping the protection
     case WM_APP + 2: if (!A.test) break; for (auto& t : A.hits) if (t.id == (Id)wp) { POINT p{(LONG)((t.r.left + t.r.right) / 2 / s), (LONG)((t.r.top + t.r.bottom) / 2 / s)}; ClientToScreen(h, &p); return MAKELRESULT(p.x, p.y); } return 0;
     case WM_CLOSE: DestroyWindow(h); return 0;
@@ -496,23 +748,25 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
     A.margin = std::clamp(num(L"margin", 0), 0.f, MARGIN_MAX); A.length = std::clamp(num(L"length", 0), 0.f, LENGTH_MAX); A.align = std::clamp((int)num(L"align", 0), 0, 2); A.inkId = std::clamp((int)num(L"ink", 0), 0, 4); A.paperId = std::clamp((int)num(L"paper", 0), 0, 3); A.mirror = num(L"mirror", 0) != 0; A.flip = num(L"flip", 0) != 0; A.countdown = num(L"countdown", 1) != 0;
     MONITORINFO mi{sizeof mi}; HMONITOR mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY); GetMonitorInfoW(mon, &mi); UINT sys = GetDpiForSystem(); int w = MulDiv(760, sys, 96), h = MulDiv(330, sys, 96), x = (mi.rcMonitor.left + mi.rcMonitor.right - w) / 2, y = mi.rcMonitor.top + MulDiv(4, sys, 96);
     wchar_t rb[128]; GetPrivateProfileStringW(L"hud", L"rect", L"", rb, 128, ini.c_str()); int a, b, c, d; if (swscanf(rb, L"%d %d %d %d", &a, &b, &c, &d) == 4 && c >= 300 && d >= 100) { RECT r{a, b, a + c, b + d}; if (MonitorFromRect(&r, MONITOR_DEFAULTTONULL)) { x = a; y = b; w = std::max(c, MulDiv((int)MIN_W, sys, 96)); h = std::max(d, MulDiv((int)MIN_H, sys, 96)); } }
+    ImmDisableIME(GetCurrentThreadId());      // its suggestion list would be a second window that captures can see
     WNDCLASSW wc{}; wc.lpfnWndProc = proc; wc.hInstance = inst; wc.lpszClassName = L"TeleprompterHud"; RegisterClassW(&wc);
     A.h = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, L"TeleprompterHud", L"Teleprompter", WS_POPUP, x, y, w, h, nullptr, nullptr, inst, nullptr); if (!A.h) return 1;
     protect(); A.dpi = GetDpiForWindow(A.h); if (!initGraphics()) return 2; checkDisplays(); std::wstring t;
     if (file.empty()) { wchar_t p[MAX_PATH]; GetPrivateProfileStringW(L"hud", L"file", L"", p, MAX_PATH, ini.c_str()); file = p; }
     if (file.empty() || !openPath(file)) { if (readFile(dataDir() + L"\\script.txt", t, nullptr) && !t.empty()) setScript(t); else setScript(SAMPLE); }
-    A.toast.clear(); A.toastEnd = 0; DragAcceptFiles(A.h, TRUE); registerKeys(); draw(); ShowWindow(A.h, SW_SHOWNOACTIVATE); SetTimer(A.h, 1, 500, nullptr); SetTimer(A.h, 2, 1000, nullptr);
+    if (!isDocument(file)) { A.toast.clear(); A.toastEnd = 0; } DragAcceptFiles(A.h, TRUE); registerKeys(); draw(); ShowWindow(A.h, SW_SHOWNOACTIVATE); SetTimer(A.h, 1, 500, nullptr); SetTimer(A.h, 2, 1000, nullptr);
     LARGE_INTEGER f, t0, t1; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0); MSG m; bool toastOn = false;
     for (;;) {
         while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { if (m.message == WM_QUIT) return 0; TranslateMessage(&m); DispatchMessageW(&m); }
         QueryPerformanceCounter(&t1); float dt = std::min(.1f, (float)(t1.QuadPart - t0.QuadPart) / f.QuadPart); t0 = t1;
         if (A.playing && A.count > 0) { A.count = std::max(0.f, A.count - dt); A.dirty = true; }
         else if (A.playing) {
-            A.elapsed += dt; A.pace += ((!A.voice || speaking ? 1.f : 0.f) - A.pace) * (1 - std::exp(-dt * 6)); float v = A.words ? A.layoutH / (A.words / A.wpm * 60) * A.pace : 0, end = slideEnd(); A.holding = A.slides && A.slide < (int)A.sections.size() && A.target >= end - 1;
+            A.elapsed += dt; A.pace += ((!A.voice || speaking ? 1.f : 0.f) - A.pace) * (1 - std::exp(-dt * 6)); double secs = talkSeconds(); float v = secs > 0 ? (float)(A.layoutH / secs) * A.pace : 0, end = slideEnd(); A.holding = A.slides && A.slide < (int)A.sections.size() && A.target >= end - 1;
             if (A.target < end) { float step = std::min(v * dt, end - A.target); A.scroll += step; A.target += step; } if (A.target >= A.layoutH) { A.target = A.scroll = A.layoutH; A.playing = false; } A.dirty = true;
         }
         if (std::fabs(A.target - A.scroll) > .3f) { A.scroll += (A.target - A.scroll) * (1 - std::exp(-dt * 14)); A.dirty = true; } else A.scroll = A.target;
+        static bool blink; if (bool b = A.writing && A.focus && caretOn(); b != blink) { blink = b; A.dirty = true; }
         bool on = GetTickCount64() < A.toastEnd; if (on != toastOn) { toastOn = on; A.dirty = true; }
-        if (A.dirty) { A.dirty = false; draw(); } else if (!A.playing) MsgWaitForMultipleObjects(0, nullptr, FALSE, 200, QS_ALLINPUT);
+        if (A.dirty) { A.dirty = false; draw(); } else if (!A.playing) MsgWaitForMultipleObjects(0, nullptr, FALSE, A.writing ? 50 : 200, QS_ALLINPUT);
     }
 }
