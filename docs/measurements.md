@@ -2,7 +2,7 @@
 
 Raw results from GitHub-hosted virtual machines on 22 December 2026. All have one 1024 x 768 display and no physical GPU.
 
-- App, browser and OBS tests of the current version: [run 51033088997](https://github.com/arpitsingh6055/TELEPROMPTER/actions/runs/51033088997)
+- App, browser and OBS tests of the current version: [run 51035600636](https://github.com/arpitsingh6055/TELEPROMPTER/actions/runs/51035600636)
 - Windows behaviour probe: [run 51001222806](https://github.com/arpitsingh6055/TELEPROMPTER/actions/runs/51001222806). Its app-test step failed on that early version; the probe step is what is used here.
 
 In the browser tables, "captured" is the picture as the browser takes it, compared exactly. "Received" is the same picture after video compression, decoded at the other end of a WebRTC connection. Compression changes colours by up to about 70 of 255 on this test pattern with no app running, so only differences above 96 are counted there. That limit was set after a first run at 48 also counted compression noise.
@@ -58,11 +58,11 @@ Screen 1024x768. Cells count changed pixels in the whole frame against a baselin
 | pace panel: talk length | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
 | a 4 minute talk of 600 words set the speed from 130 to 150 wpm | | | | | | | PASS |
 | voice pacing on | | | | | | | PASS |
-| voice: silent 0 px, speaking 653 px, silent again 0 px | | | | | | | PASS |
+| voice: silent 0 px, speaking 681 px, silent again 1 px | | | | | | | PASS |
 | voice pacing while playing | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
 | notes of 4 slides loaded through COM (0x00000000), 4 sections, on slide 1 | | | | | | | PASS |
 | PowerPoint notes | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
-| next slide: notes jumped there after 484 ms | | | | | | | PASS |
+| next slide: notes jumped there after 516 ms | | | | | | | PASS |
 | jump to the last slide | | | | | | | PASS |
 | black end screen keeps the notes | | | | | | | PASS |
 | scrolling waits at the end of a slide's notes, at 14175 of 14175 px | | | | | | | PASS |
@@ -106,20 +106,22 @@ Screen 1024x768. Cells count changed pixels in the whole frame against a baselin
 | Ctrl+Alt+Down steps from point 0 to point 1, Up goes back | | | | | | | PASS |
 | stepping through points | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
 | points do not scroll by themselves until a talk length is set | | | | | | | PASS |
-| Word report opened directly: text loaded, 16 words | | | | | | | PASS |
-| Word report | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
+| report.docx opened directly: text loaded, 16 words | | | | | | | PASS |
+| report.docx | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
+| report.pdf opened directly: text loaded, 16 words | | | | | | | PASS |
+| report.pdf | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
 | window left on a missing monitor comes back | | | | | | | PASS |
 | moved back | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
 
 Slowest answer from the app's window during the run: 94 ms. PASS
 
-Continuous watch: 2074 full-screen frames grabbed while all of the above ran, 0 contained any change. PASS Frames taken while this test ran its own WGC session are left out, because Windows draws a yellow border then.
+Continuous watch: 2098 full-screen frames grabbed while all of the above ran, 0 contained any change. PASS Frames taken while this test ran its own WGC session are left out, because Windows draws a yellow border then.
 
-Outside the editor the deck lost the keyboard 0 times. It received 28 of 28 keystrokes. PASS
+Outside the editor the deck lost the keyboard 0 times. It received 29 of 29 keystrokes. PASS
 
 ## Protection dropped on purpose
 
-Protection was removed while the app showed a script (own check said 1). Exposure first captured at 48 ms, capture clean again at 906 ms, app reports 1 afterwards. PASS
+Protection was removed while the app showed a script (own check said 1). Exposure first captured at 48 ms, capture clean again at 735 ms, app reports 1 afterwards. PASS
 
 Idle CPU: 0.0% of one core on this virtual machine.
 
@@ -176,11 +178,11 @@ Screen 1024x768. Cells count changed pixels in the whole frame against a baselin
 | pace panel: talk length | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
 | a 4 minute talk of 600 words set the speed from 130 to 150 wpm | | | | | | | PASS |
 | voice pacing on | | | | | | | PASS |
-| voice: silent 0 px, speaking 677 px, silent again 0 px | | | | | | | PASS |
+| voice: silent 0 px, speaking 674 px, silent again 0 px | | | | | | | PASS |
 | voice pacing while playing | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
 | notes of 4 slides loaded through COM (0x00000000), 4 sections, on slide 1 | | | | | | | PASS |
 | PowerPoint notes | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
-| next slide: notes jumped there after 547 ms | | | | | | | PASS |
+| next slide: notes jumped there after 391 ms | | | | | | | PASS |
 | jump to the last slide | | | | | | | PASS |
 | black end screen keeps the notes | | | | | | | PASS |
 | scrolling waits at the end of a slide's notes, at 14175 of 14175 px | | | | | | | PASS |
@@ -224,22 +226,24 @@ Screen 1024x768. Cells count changed pixels in the whole frame against a baselin
 | Ctrl+Alt+Down steps from point 0 to point 1, Up goes back | | | | | | | PASS |
 | stepping through points | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
 | points do not scroll by themselves until a talk length is set | | | | | | | PASS |
-| Word report opened directly: Windows on this machine has no reader for it, 4 words | | | | | | | PASS |
-| Word report | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
+| report.docx opened directly: Windows on this machine has no reader for it, 4 words | | | | | | | PASS |
+| report.docx | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
+| report.pdf opened directly: text loaded, 16 words | | | | | | | PASS |
+| report.pdf | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
 | window left on a missing monitor comes back | | | | | | | PASS |
 | moved back | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
 
-Slowest answer from the app's window during the run: 110 ms. PASS
+Slowest answer from the app's window during the run: 78 ms. PASS
 
-Continuous watch: 2820 full-screen frames grabbed while all of the above ran, 0 contained any change. PASS Frames taken while this test ran its own WGC session are left out, because Windows draws a yellow border then.
+Continuous watch: 2782 full-screen frames grabbed while all of the above ran, 0 contained any change. PASS Frames taken while this test ran its own WGC session are left out, because Windows draws a yellow border then.
 
-Outside the editor the deck lost the keyboard 0 times. It received 28 of 28 keystrokes. PASS
+Outside the editor the deck lost the keyboard 0 times. It received 29 of 29 keystrokes. PASS
 
 ## Protection dropped on purpose
 
-Protection was removed while the app showed a script (own check said 1). Exposure first captured at 48 ms, capture clean again at 812 ms, app reports 1 afterwards. PASS
+Protection was removed while the app showed a script (own check said 1). Exposure first captured at 32 ms, capture clean again at 797 ms, app reports 1 afterwards. PASS
 
-Idle CPU: 2.1% of one core on this virtual machine.
+Idle CPU: 0.5% of one core on this virtual machine.
 
 Voice pacing with this machine's own audio: no microphone, so the app went back to steady scrolling. PASS
 
@@ -283,7 +287,7 @@ Screen 1024x768. Cells count changed pixels in the whole frame against a baselin
 | script file edited on disk | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
 | edited file reloaded by itself, 150 of 150 words | | | | | | | PASS |
 | pasted from clipboard | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
-| paste button used the clipboard, 5 of 5 words after 0 ms | | | | | | | PASS |
+| paste button used the clipboard, 5 of 5 words after 297 ms | | | | | | | PASS |
 | play and pause by shortcut | | | | | | | PASS |
 | text panel: margins and centre | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
 | centre alignment applied | | | | | | | PASS |
@@ -294,11 +298,11 @@ Screen 1024x768. Cells count changed pixels in the whole frame against a baselin
 | pace panel: talk length | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
 | a 4 minute talk of 600 words set the speed from 130 to 150 wpm | | | | | | | PASS |
 | voice pacing on | | | | | | | PASS |
-| voice: silent 0 px, speaking 678 px, silent again 0 px | | | | | | | PASS |
+| voice: silent 0 px, speaking 620 px, silent again 0 px | | | | | | | PASS |
 | voice pacing while playing | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
 | notes of 4 slides loaded through COM (0x00000000), 4 sections, on slide 1 | | | | | | | PASS |
 | PowerPoint notes | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
-| next slide: notes jumped there after 625 ms | | | | | | | PASS |
+| next slide: notes jumped there after 578 ms | | | | | | | PASS |
 | jump to the last slide | | | | | | | PASS |
 | black end screen keeps the notes | | | | | | | PASS |
 | scrolling waits at the end of a slide's notes, at 14175 of 14175 px | | | | | | | PASS |
@@ -313,7 +317,6 @@ Screen 1024x768. Cells count changed pixels in the whole frame against a baselin
 | deck: the points show under their slide | | | | | | | PASS |
 | deck: PowerPoint's own notes are unchanged | | | | | | | PASS |
 | reading own points for a slide | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
-STALL 750 ms after stage: reading own points for a slide
 | deck: points are kept, and move with their slide | | | | | | | PASS |
 | a click right after Esc counts | | | | | | | PASS |
 | PowerPoint closed: the notes stay | | | | | | | PASS |
@@ -337,29 +340,30 @@ STALL 750 ms after stage: reading own points for a slide
 | reading what was typed | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
 | the file that was open is untouched | | | | | | | PASS |
 | typed text is back after a restart | | | | | | | PASS |
-STALL 703 ms after stage: reading what was typed
 | a script replaced by paste comes back with undo | | | | | | | PASS |
 | report outline: typing fills the first blank, Tab selects the next | | | | | | | PASS |
 | report outline | 0 | 0 | 0 | 1, unprotected 0 | not sent | app, on purpose | PASS |
 | Ctrl+Alt+Down steps from point 0 to point 1, Up goes back | | | | | | | PASS |
 | stepping through points | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
 | points do not scroll by themselves until a talk length is set | | | | | | | PASS |
-| Word report opened directly: Windows on this machine has no reader for it, 4 words | | | | | | | PASS |
-| Word report | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
+| report.docx opened directly: Windows on this machine has no reader for it, 4 words | | | | | | | PASS |
+| report.docx | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
+| report.pdf opened directly: text loaded, 16 words | | | | | | | PASS |
+| report.pdf | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
 | window left on a missing monitor comes back | | | | | | | PASS |
 | moved back | 0 | 0 | 0 | 1, unprotected 0 | yes | deck | PASS |
 
-Slowest answer from the app's window during the run: 750 ms. PASS
+Slowest answer from the app's window during the run: 156 ms. PASS
 
-Continuous watch: 2879 full-screen frames grabbed while all of the above ran, 0 contained any change. PASS Frames taken while this test ran its own WGC session are left out, because Windows draws a yellow border then.
+Continuous watch: 2946 full-screen frames grabbed while all of the above ran, 0 contained any change. PASS Frames taken while this test ran its own WGC session are left out, because Windows draws a yellow border then.
 
-Outside the editor the deck lost the keyboard 0 times. It received 28 of 28 keystrokes. PASS
+Outside the editor the deck lost the keyboard 0 times. It received 29 of 29 keystrokes. PASS
 
 ## Protection dropped on purpose
 
-Protection was removed while the app showed a script (own check said 1). Exposure first captured at 32 ms, capture clean again at 844 ms, app reports 1 afterwards. PASS
+Protection was removed while the app showed a script (own check said 1). Exposure first captured at 48 ms, capture clean again at 704 ms, app reports 1 afterwards. PASS
 
-Idle CPU: 1.6% of one core on this virtual machine.
+Idle CPU: 1.0% of one core on this virtual machine.
 
 Voice pacing with this machine's own audio: no microphone, so the app went back to steady scrolling. PASS
 
@@ -377,16 +381,16 @@ Shared surface: monitor, 4096x4096. Screen: 1024x768.
 
 | state | captured: changed pixels (worst channel difference) | received: pixels off by more than 96 (worst) | frames captured / received | stream live | result |
 | --- | --- | --- | --- | --- | --- |
-| no app, noise floor | 0 (0) | 0 (58) | 30 / 30 | yes | PASS |
-| **positive control**, protection off | 249688 (255) | 237150 (255) | 30 / 30 | yes | PASS |
-| app closed, back to baseline | 0 (0) | 0 (66) | 30 / 29 | yes | PASS |
+| no app, noise floor | 0 (0) | 0 (62) | 30 / 30 | yes | PASS |
+| **positive control**, protection off | 249688 (255) | 237144 (255) | 30 / 30 | yes | PASS |
+| app closed, back to baseline | 0 (0) | 0 (68) | 29 / 30 | yes | PASS |
 | shown | 0 (0) | 0 (68) | 30 / 30 | yes | PASS |
 | playing | 0 (0) | 0 (70) | 39 / 39 | yes | PASS |
-| font panel open | 0 (0) | 0 (68) | 30 / 29 | yes | PASS |
-| opacity panel open | 0 (0) | 0 (68) | 30 / 30 | yes | PASS |
-| speed panel open | 0 (0) | 0 (72) | 30 / 30 | yes | PASS |
+| font panel open | 0 (0) | 0 (68) | 30 / 30 | yes | PASS |
+| opacity panel open | 0 (0) | 0 (70) | 29 / 30 | yes | PASS |
+| speed panel open | 0 (0) | 0 (68) | 30 / 30 | yes | PASS |
 | locked | 0 (0) | 0 (68) | 30 / 30 | yes | PASS |
-| hidden | 0 (0) | 0 (66) | 30 / 30 | yes | PASS |
+| hidden | 0 (0) | 0 (70) | 30 / 30 | yes | PASS |
 | shown again | 0 (0) | 0 (68) | 30 / 30 | yes | PASS |
 
 The app's own check while shared: not in capture. PASS
@@ -397,17 +401,17 @@ Shared surface: window, 4096x4096. Screen: 1024x768.
 
 | state | captured: changed pixels (worst channel difference) | received: pixels off by more than 96 (worst) | frames captured / received | stream live | result |
 | --- | --- | --- | --- | --- | --- |
-| no app, noise floor | 0 (0) | 0 (52) | 12 / 12 | yes | PASS |
-| protection off: a window share holds only that window | 0 (0) | 0 (54) | 12 / 12 | yes | PASS |
-| app closed, back to baseline | 0 (0) | 0 (50) | 12 / 11 | yes | PASS |
+| no app, noise floor | 0 (0) | 0 (50) | 12 / 12 | yes | PASS |
+| protection off: a window share holds only that window | 0 (0) | 0 (48) | 11 / 12 | yes | PASS |
+| app closed, back to baseline | 0 (0) | 0 (54) | 12 / 12 | yes | PASS |
 | shown | 0 (0) | 0 (60) | 12 / 12 | yes | PASS |
-| playing | 0 (0) | 0 (58) | 16 / 16 | yes | PASS |
-| font panel open | 0 (0) | 0 (52) | 11 / 12 | yes | PASS |
-| opacity panel open | 0 (0) | 0 (54) | 12 / 12 | yes | PASS |
-| speed panel open | 0 (0) | 0 (52) | 12 / 12 | yes | PASS |
+| playing | 0 (0) | 0 (52) | 16 / 16 | yes | PASS |
+| font panel open | 0 (0) | 0 (50) | 12 / 12 | yes | PASS |
+| opacity panel open | 0 (0) | 0 (48) | 12 / 12 | yes | PASS |
+| speed panel open | 0 (0) | 0 (50) | 12 / 12 | yes | PASS |
 | locked | 0 (0) | 0 (52) | 12 / 12 | yes | PASS |
-| hidden | 0 (0) | 0 (50) | 12 / 12 | yes | PASS |
-| shown again | 0 (0) | 0 (52) | 12 / 12 | yes | PASS |
+| hidden | 0 (0) | 0 (48) | 12 / 12 | yes | PASS |
+| shown again | 0 (0) | 0 (50) | 12 / 12 | yes | PASS |
 
 The app's own check while shared: not in capture. PASS
 
@@ -417,17 +421,17 @@ Shared surface: monitor, 4096x4096. Screen: 1024x768.
 
 | state | captured: changed pixels (worst channel difference) | received: pixels off by more than 96 (worst) | frames captured / received | stream live | result |
 | --- | --- | --- | --- | --- | --- |
-| no app, noise floor | 0 (0) | 0 (58) | 30 / 30 | yes | PASS |
-| **positive control**, protection off | 249688 (255) | 237147 (255) | 29 / 30 | yes | PASS |
-| app closed, back to baseline | 0 (0) | 0 (68) | 30 / 30 | yes | PASS |
-| shown | 0 (0) | 0 (70) | 30 / 30 | yes | PASS |
+| no app, noise floor | 0 (0) | 0 (52) | 29 / 30 | yes | PASS |
+| **positive control**, protection off | 249688 (255) | 237149 (255) | 30 / 29 | yes | PASS |
+| app closed, back to baseline | 0 (0) | 0 (64) | 30 / 30 | yes | PASS |
+| shown | 0 (0) | 0 (70) | 29 / 30 | yes | PASS |
 | playing | 0 (0) | 0 (70) | 40 / 40 | yes | PASS |
-| font panel open | 0 (0) | 0 (68) | 30 / 30 | yes | PASS |
-| opacity panel open | 0 (0) | 0 (68) | 30 / 30 | yes | PASS |
-| speed panel open | 0 (0) | 0 (68) | 30 / 29 | yes | PASS |
-| locked | 0 (0) | 0 (68) | 29 / 30 | yes | PASS |
-| hidden | 0 (0) | 0 (68) | 30 / 30 | yes | PASS |
-| shown again | 0 (0) | 0 (68) | 30 / 30 | yes | PASS |
+| font panel open | 0 (0) | 0 (66) | 30 / 30 | yes | PASS |
+| opacity panel open | 0 (0) | 0 (66) | 30 / 30 | yes | PASS |
+| speed panel open | 0 (0) | 0 (66) | 30 / 30 | yes | PASS |
+| locked | 0 (0) | 0 (70) | 30 / 30 | yes | PASS |
+| hidden | 0 (0) | 0 (70) | 30 / 29 | yes | PASS |
+| shown again | 0 (0) | 0 (68) | 29 / 30 | yes | PASS |
 
 The app's own check while shared: not in capture. PASS
 
@@ -437,17 +441,17 @@ Shared surface: window, 4096x4096. Screen: 1024x768.
 
 | state | captured: changed pixels (worst channel difference) | received: pixels off by more than 96 (worst) | frames captured / received | stream live | result |
 | --- | --- | --- | --- | --- | --- |
-| no app, noise floor | 0 (0) | 0 (50) | 12 / 12 | yes | PASS |
-| protection off: a window share holds only that window | 0 (0) | 0 (52) | 12 / 12 | yes | PASS |
-| app closed, back to baseline | 0 (0) | 0 (54) | 12 / 12 | yes | PASS |
+| no app, noise floor | 0 (0) | 0 (50) | 11 / 12 | yes | PASS |
+| protection off: a window share holds only that window | 0 (0) | 0 (54) | 12 / 12 | yes | PASS |
+| app closed, back to baseline | 0 (0) | 0 (50) | 12 / 12 | yes | PASS |
 | shown | 0 (0) | 0 (60) | 12 / 12 | yes | PASS |
-| playing | 0 (0) | 0 (58) | 15 / 16 | yes | PASS |
-| font panel open | 0 (0) | 0 (50) | 12 / 12 | yes | PASS |
-| opacity panel open | 0 (0) | 0 (52) | 12 / 12 | yes | PASS |
-| speed panel open | 0 (0) | 0 (50) | 12 / 12 | yes | PASS |
+| playing | 0 (0) | 0 (58) | 17 / 16 | yes | PASS |
+| font panel open | 0 (0) | 0 (52) | 12 / 12 | yes | PASS |
+| opacity panel open | 0 (0) | 0 (54) | 12 / 12 | yes | PASS |
+| speed panel open | 0 (0) | 0 (52) | 12 / 12 | yes | PASS |
 | locked | 0 (0) | 0 (52) | 12 / 12 | yes | PASS |
-| hidden | 0 (0) | 0 (50) | 12 / 12 | yes | PASS |
-| shown again | 0 (0) | 0 (56) | 12 / 12 | yes | PASS |
+| hidden | 0 (0) | 0 (50) | 13 / 12 | yes | PASS |
+| shown again | 0 (0) | 0 (52) | 12 / 12 | yes | PASS |
 
 The app's own check while shared: not in capture. PASS
 
@@ -457,29 +461,29 @@ The app's own check while shared: not in capture. PASS
 
 | state | changed pixels, most in any of the pictures taken | pictures | stream live | result |
 | --- | --- | --- | --- | --- |
-| no app, noise floor | 0 | 18 | yes | PASS |
+| no app, noise floor | 0 | 17 | yes | PASS |
 | **positive control**, protection off | 248897 | 11 | yes | PASS |
-| app closed, back to baseline | 0 | 12 | yes | PASS |
-| shown | 0 | 12 | yes | PASS |
-| playing | 0 | 23 | yes | PASS |
+| app closed, back to baseline | 0 | 11 | yes | PASS |
+| shown | 0 | 11 | yes | PASS |
+| playing | 0 | 21 | yes | PASS |
 | font panel open | 0 | 7 | yes | PASS |
 | opacity panel open | 0 | 7 | yes | PASS |
 | speed panel open | 0 | 7 | yes | PASS |
 | locked | 0 | 7 | yes | PASS |
-| hidden | 0 | 7 | yes | PASS |
+| hidden | 0 | 6 | yes | PASS |
 | shown again | 0 | 7 | yes | PASS |
 
-The recording: 315 frames decoded. With protection on, 250 frames, at most 0 pixels off by more than 48. Protection off at the end, at most 242562. PASS
+The recording: 318 frames decoded. With protection on, 253 frames, at most 0 pixels off by more than 48. Protection off at the end, at most 242563. PASS
 
 ## OBS Studio 33.0.3, display capture by Windows.Graphics.Capture
 
 | state | changed pixels, most in any of the pictures taken | pictures | stream live | result |
 | --- | --- | --- | --- | --- |
-| no app, noise floor | 0 | 17 | yes | PASS |
-| **positive control**, protection off | 248897 | 11 | yes | PASS |
-| app closed, back to baseline | 0 | 12 | yes | PASS |
-| shown | 0 | 12 | yes | PASS |
-| playing | 0 | 23 | yes | PASS |
+| no app, noise floor | 0 | 16 | yes | PASS |
+| **positive control**, protection off | 248897 | 10 | yes | PASS |
+| app closed, back to baseline | 0 | 11 | yes | PASS |
+| shown | 0 | 11 | yes | PASS |
+| playing | 0 | 21 | yes | PASS |
 | font panel open | 0 | 7 | yes | PASS |
 | opacity panel open | 0 | 7 | yes | PASS |
 | speed panel open | 0 | 7 | yes | PASS |
@@ -497,17 +501,17 @@ Shared surface: monitor, 4096x4096. Screen: 1024x768.
 
 | state | captured: changed pixels (worst channel difference) | received: pixels off by more than 96 (worst) | frames captured / received | stream live | result |
 | --- | --- | --- | --- | --- | --- |
-| no app, noise floor | 0 (0) | 0 (50) | 12 / 12 | yes | PASS |
-| **positive control**, protection off | 249669 (255) | 237092 (255) | 18 / 18 | yes | PASS |
-| app closed, back to baseline | 0 (0) | 0 (70) | 12 / 12 | yes | PASS |
-| shown | 0 (0) | 0 (68) | 18 / 18 | yes | PASS |
-| playing | 0 (0) | 0 (54) | 39 / 39 | yes | PASS |
-| font panel open | 0 (0) | 0 (52) | 18 / 18 | yes | PASS |
-| opacity panel open | 0 (0) | 0 (54) | 19 / 19 | yes | PASS |
-| speed panel open | 0 (0) | 0 (56) | 18 / 18 | yes | PASS |
-| locked | 0 (0) | 0 (54) | 17 / 17 | yes | PASS |
-| hidden | 0 (0) | 0 (54) | 19 / 19 | yes | PASS |
-| shown again | 0 (0) | 0 (54) | 18 / 18 | yes | PASS |
+| no app, noise floor | 0 (0) | 0 (58) | 12 / 12 | yes | PASS |
+| **positive control**, protection off | 249669 (255) | 237091 (255) | 18 / 18 | yes | PASS |
+| app closed, back to baseline | 0 (0) | 0 (66) | 12 / 12 | yes | PASS |
+| shown | 0 (0) | 0 (64) | 19 / 19 | yes | PASS |
+| playing | 0 (0) | 0 (56) | 39 / 39 | yes | PASS |
+| font panel open | 0 (0) | 0 (56) | 18 / 18 | yes | PASS |
+| opacity panel open | 0 (0) | 0 (56) | 19 / 19 | yes | PASS |
+| speed panel open | 0 (0) | 0 (52) | 18 / 17 | yes | PASS |
+| locked | 0 (0) | 0 (56) | 17 / 18 | yes | PASS |
+| hidden | 0 (0) | 0 (52) | 13 / 13 | yes | PASS |
+| shown again | 0 (0) | 0 (60) | 18 / 18 | yes | PASS |
 
 The app's own check while shared: not in capture. PASS
 
@@ -517,15 +521,15 @@ Shared surface: window, 4096x4096. Screen: 1024x768.
 
 | state | captured: changed pixels (worst channel difference) | received: pixels off by more than 96 (worst) | frames captured / received | stream live | result |
 | --- | --- | --- | --- | --- | --- |
-| no app, noise floor | 0 (0) | 0 (52) | 12 / 12 | yes | PASS |
-| protection off: a window share holds only that window | 0 (0) | 0 (54) | 13 / 12 | yes | PASS |
+| no app, noise floor | 0 (0) | 0 (50) | 12 / 12 | yes | PASS |
+| protection off: a window share holds only that window | 0 (0) | 0 (54) | 12 / 12 | yes | PASS |
 | app closed, back to baseline | 0 (0) | 0 (54) | 12 / 12 | yes | PASS |
-| shown | 0 (0) | 0 (60) | 12 / 12 | yes | PASS |
-| playing | 0 (0) | 0 (58) | 16 / 16 | yes | PASS |
-| font panel open | 0 (0) | 0 (52) | 11 / 12 | yes | PASS |
-| opacity panel open | 0 (0) | 0 (54) | 12 / 12 | yes | PASS |
+| shown | 0 (0) | 0 (54) | 12 / 12 | yes | PASS |
+| playing | 0 (0) | 0 (54) | 17 / 17 | yes | PASS |
+| font panel open | 0 (0) | 0 (52) | 12 / 12 | yes | PASS |
+| opacity panel open | 0 (0) | 0 (50) | 12 / 11 | yes | PASS |
 | speed panel open | 0 (0) | 0 (52) | 12 / 12 | yes | PASS |
-| locked | 0 (0) | 0 (52) | 12 / 12 | yes | PASS |
+| locked | 0 (0) | 0 (54) | 12 / 12 | yes | PASS |
 | hidden | 0 (0) | 0 (50) | 12 / 12 | yes | PASS |
 | shown again | 0 (0) | 0 (52) | 12 / 12 | yes | PASS |
 
@@ -537,17 +541,17 @@ Shared surface: monitor, 4096x4096. Screen: 1024x768.
 
 | state | captured: changed pixels (worst channel difference) | received: pixels off by more than 96 (worst) | frames captured / received | stream live | result |
 | --- | --- | --- | --- | --- | --- |
-| no app, noise floor | 0 (0) | 0 (52) | 12 / 12 | yes | PASS |
-| **positive control**, protection off | 249669 (255) | 237102 (255) | 18 / 18 | yes | PASS |
-| app closed, back to baseline | 0 (0) | 0 (66) | 11 / 12 | yes | PASS |
-| shown | 0 (0) | 0 (54) | 18 / 18 | yes | PASS |
-| playing | 0 (0) | 0 (59) | 39 / 40 | yes | PASS |
-| font panel open | 0 (0) | 0 (55) | 18 / 18 | yes | PASS |
+| no app, noise floor | 0 (0) | 0 (50) | 12 / 12 | yes | PASS |
+| **positive control**, protection off | 249669 (255) | 237110 (255) | 18 / 18 | yes | PASS |
+| app closed, back to baseline | 0 (0) | 0 (62) | 12 / 12 | yes | PASS |
+| shown | 0 (0) | 0 (60) | 18 / 18 | yes | PASS |
+| playing | 0 (0) | 0 (60) | 40 / 39 | yes | PASS |
+| font panel open | 0 (0) | 0 (50) | 16 / 16 | yes | PASS |
 | opacity panel open | 0 (0) | 0 (56) | 18 / 18 | yes | PASS |
-| speed panel open | 0 (0) | 0 (50) | 17 / 17 | yes | PASS |
-| locked | 0 (0) | 0 (51) | 18 / 18 | yes | PASS |
-| hidden | 0 (0) | 0 (56) | 19 / 19 | yes | PASS |
-| shown again | 0 (0) | 0 (58) | 20 / 20 | yes | PASS |
+| speed panel open | 0 (0) | 0 (54) | 18 / 18 | yes | PASS |
+| locked | 0 (0) | 0 (52) | 19 / 19 | yes | PASS |
+| hidden | 0 (0) | 0 (52) | 17 / 17 | yes | PASS |
+| shown again | 0 (0) | 0 (50) | 18 / 18 | yes | PASS |
 
 The app's own check while shared: not in capture. PASS
 
@@ -557,15 +561,15 @@ Shared surface: window, 4096x4096. Screen: 1024x768.
 
 | state | captured: changed pixels (worst channel difference) | received: pixels off by more than 96 (worst) | frames captured / received | stream live | result |
 | --- | --- | --- | --- | --- | --- |
-| no app, noise floor | 0 (0) | 0 (52) | 12 / 12 | yes | PASS |
-| protection off: a window share holds only that window | 0 (0) | 0 (50) | 11 / 12 | yes | PASS |
-| app closed, back to baseline | 0 (0) | 0 (52) | 12 / 12 | yes | PASS |
-| shown | 0 (0) | 0 (60) | 12 / 12 | yes | PASS |
-| playing | 0 (0) | 0 (54) | 16 / 16 | yes | PASS |
-| font panel open | 0 (0) | 0 (48) | 13 / 13 | yes | PASS |
-| opacity panel open | 0 (0) | 0 (56) | 12 / 12 | yes | PASS |
-| speed panel open | 0 (0) | 0 (48) | 11 / 11 | yes | PASS |
-| locked | 0 (0) | 0 (52) | 12 / 12 | yes | PASS |
+| no app, noise floor | 0 (0) | 0 (54) | 12 / 12 | yes | PASS |
+| protection off: a window share holds only that window | 0 (0) | 0 (54) | 12 / 12 | yes | PASS |
+| app closed, back to baseline | 0 (0) | 0 (50) | 12 / 12 | yes | PASS |
+| shown | 0 (0) | 0 (52) | 11 / 11 | yes | PASS |
+| playing | 0 (0) | 0 (50) | 16 / 16 | yes | PASS |
+| font panel open | 0 (0) | 0 (50) | 12 / 12 | yes | PASS |
+| opacity panel open | 0 (0) | 0 (56) | 12 / 11 | yes | PASS |
+| speed panel open | 0 (0) | 0 (52) | 12 / 12 | yes | PASS |
+| locked | 0 (0) | 0 (56) | 12 / 12 | yes | PASS |
 | hidden | 0 (0) | 0 (50) | 12 / 12 | yes | PASS |
 | shown again | 0 (0) | 0 (50) | 12 / 12 | yes | PASS |
 
@@ -577,11 +581,11 @@ The app's own check while shared: not in capture. PASS
 
 | state | changed pixels, most in any of the pictures taken | pictures | stream live | result |
 | --- | --- | --- | --- | --- |
-| no app, noise floor | 0 | 16 | yes | PASS |
-| **positive control**, protection off | 248886 | 10 | yes | PASS |
-| app closed, back to baseline | 0 | 11 | yes | PASS |
-| shown | 0 | 11 | yes | PASS |
-| playing | 0 | 21 | yes | PASS |
+| no app, noise floor | 0 | 18 | yes | PASS |
+| **positive control**, protection off | 248886 | 11 | yes | PASS |
+| app closed, back to baseline | 0 | 12 | yes | PASS |
+| shown | 0 | 12 | yes | PASS |
+| playing | 0 | 23 | yes | PASS |
 | font panel open | 0 | 7 | yes | PASS |
 | opacity panel open | 0 | 7 | yes | PASS |
 | speed panel open | 0 | 7 | yes | PASS |
@@ -589,17 +593,17 @@ The app's own check while shared: not in capture. PASS
 | hidden | 0 | 7 | yes | PASS |
 | shown again | 0 | 7 | yes | PASS |
 
-The recording: 323 frames decoded. With protection on, 258 frames, at most 0 pixels off by more than 48. Protection off at the end, at most 242568. PASS
+The recording: 313 frames decoded. With protection on, 248 frames, at most 0 pixels off by more than 48. Protection off at the end, at most 242567. PASS
 
 ## OBS Studio 33.0.3, display capture by Windows.Graphics.Capture
 
 | state | changed pixels, most in any of the pictures taken | pictures | stream live | result |
 | --- | --- | --- | --- | --- |
-| no app, noise floor | 0 | 16 | yes | PASS |
-| **positive control**, protection off | 248886 | 10 | yes | PASS |
-| app closed, back to baseline | 0 | 11 | yes | PASS |
-| shown | 0 | 11 | yes | PASS |
-| playing | 0 | 21 | yes | PASS |
+| no app, noise floor | 0 | 18 | yes | PASS |
+| **positive control**, protection off | 248886 | 11 | yes | PASS |
+| app closed, back to baseline | 0 | 12 | yes | PASS |
+| shown | 0 | 12 | yes | PASS |
+| playing | 0 | 23 | yes | PASS |
 | font panel open | 0 | 7 | yes | PASS |
 | opacity panel open | 0 | 7 | yes | PASS |
 | speed panel open | 0 | 7 | yes | PASS |
@@ -607,7 +611,7 @@ The recording: 323 frames decoded. With protection on, 258 frames, at most 0 pix
 | hidden | 0 | 7 | yes | PASS |
 | shown again | 0 | 7 | yes | PASS |
 
-The recording: 322 frames decoded. With protection on, 257 frames, at most 0 pixels off by more than 48. Protection off at the end, at most 242568. PASS
+The recording: 315 frames decoded. With protection on, 250 frames, at most 0 pixels off by more than 48. Protection off at the end, at most 242568. PASS
 
 # Windows 11, build 26200, ARM64: browser screen share
 
@@ -617,17 +621,17 @@ Shared surface: monitor, 4096x4096. Screen: 1024x768.
 
 | state | captured: changed pixels (worst channel difference) | received: pixels off by more than 96 (worst) | frames captured / received | stream live | result |
 | --- | --- | --- | --- | --- | --- |
-| no app, noise floor | 0 (0) | 0 (52) | 11 / 11 | yes | PASS |
-| **positive control**, protection off | 249669 (255) | 237110 (255) | 16 / 17 | yes | PASS |
-| app closed, back to baseline | 0 (0) | 0 (66) | 11 / 12 | yes | PASS |
-| shown | 0 (0) | 0 (68) | 17 / 17 | yes | PASS |
-| playing | 0 (0) | 0 (70) | 39 / 39 | yes | PASS |
-| font panel open | 0 (0) | 0 (68) | 15 / 16 | yes | PASS |
-| opacity panel open | 0 (0) | 0 (70) | 18 / 18 | yes | PASS |
-| speed panel open | 0 (0) | 0 (68) | 18 / 18 | yes | PASS |
-| locked | 0 (0) | 0 (68) | 16 / 16 | yes | PASS |
-| hidden | 0 (0) | 0 (66) | 18 / 18 | yes | PASS |
-| shown again | 0 (0) | 0 (70) | 18 / 18 | yes | PASS |
+| no app, noise floor | 0 (0) | 0 (19) | 12 / 12 | yes | PASS |
+| **positive control**, protection off | 249669 (255) | 237148 (255) | 18 / 18 | yes | PASS |
+| app closed, back to baseline | 0 (0) | 0 (41) | 11 / 11 | yes | PASS |
+| shown | 0 (0) | 0 (24) | 18 / 18 | yes | PASS |
+| playing | 0 (0) | 0 (23) | 39 / 39 | yes | PASS |
+| font panel open | 0 (0) | 0 (23) | 18 / 17 | yes | PASS |
+| opacity panel open | 0 (0) | 0 (23) | 16 / 17 | yes | PASS |
+| speed panel open | 0 (0) | 0 (23) | 17 / 17 | yes | PASS |
+| locked | 0 (0) | 0 (40) | 17 / 17 | yes | PASS |
+| hidden | 0 (0) | 0 (38) | 19 / 19 | yes | PASS |
+| shown again | 0 (0) | 0 (38) | 18 / 18 | yes | PASS |
 
 The app's own check while shared: not in capture. PASS
 
@@ -637,17 +641,17 @@ Shared surface: window, 4096x4096. Screen: 1024x768.
 
 | state | captured: changed pixels (worst channel difference) | received: pixels off by more than 96 (worst) | frames captured / received | stream live | result |
 | --- | --- | --- | --- | --- | --- |
-| no app, noise floor | 0 (0) | 0 (56) | 11 / 11 | yes | PASS |
-| protection off: a window share holds only that window | 0 (0) | 0 (54) | 11 / 11 | yes | PASS |
-| app closed, back to baseline | 0 (0) | 0 (54) | 11 / 12 | yes | PASS |
-| shown | 0 (0) | 0 (52) | 11 / 11 | yes | PASS |
-| playing | 0 (0) | 0 (50) | 15 / 15 | yes | PASS |
-| font panel open | 0 (0) | 0 (54) | 11 / 11 | yes | PASS |
-| opacity panel open | 0 (0) | 0 (52) | 12 / 12 | yes | PASS |
-| speed panel open | 0 (0) | 0 (56) | 12 / 12 | yes | PASS |
-| locked | 0 (0) | 0 (54) | 12 / 12 | yes | PASS |
-| hidden | 0 (0) | 0 (52) | 12 / 12 | yes | PASS |
-| shown again | 0 (0) | 0 (56) | 12 / 12 | yes | PASS |
+| no app, noise floor | 0 (0) | 0 (50) | 12 / 12 | yes | PASS |
+| protection off: a window share holds only that window | 0 (0) | 0 (54) | 12 / 12 | yes | PASS |
+| app closed, back to baseline | 0 (0) | 0 (50) | 12 / 12 | yes | PASS |
+| shown | 0 (0) | 0 (60) | 12 / 12 | yes | PASS |
+| playing | 0 (0) | 0 (58) | 15 / 16 | yes | PASS |
+| font panel open | 0 (0) | 0 (52) | 11 / 12 | yes | PASS |
+| opacity panel open | 0 (0) | 0 (54) | 11 / 11 | yes | PASS |
+| speed panel open | 0 (0) | 0 (52) | 12 / 12 | yes | PASS |
+| locked | 0 (0) | 0 (48) | 12 / 12 | yes | PASS |
+| hidden | 0 (0) | 0 (50) | 12 / 11 | yes | PASS |
+| shown again | 0 (0) | 0 (48) | 12 / 12 | yes | PASS |
 
 The app's own check while shared: not in capture. PASS
 
@@ -657,17 +661,17 @@ Shared surface: monitor, 4096x4096. Screen: 1024x768.
 
 | state | captured: changed pixels (worst channel difference) | received: pixels off by more than 96 (worst) | frames captured / received | stream live | result |
 | --- | --- | --- | --- | --- | --- |
-| no app, noise floor | 0 (0) | 0 (50) | 12 / 12 | yes | PASS |
+| no app, noise floor | 0 (0) | 0 (56) | 13 / 13 | yes | PASS |
 | **positive control**, protection off | 249669 (255) | 237116 (255) | 18 / 18 | yes | PASS |
-| app closed, back to baseline | 0 (0) | 0 (70) | 12 / 12 | yes | PASS |
-| shown | 0 (0) | 0 (50) | 16 / 16 | yes | PASS |
-| playing | 0 (0) | 0 (66) | 39 / 40 | yes | PASS |
-| font panel open | 0 (0) | 0 (49) | 13 / 13 | yes | PASS |
-| opacity panel open | 0 (0) | 0 (51) | 17 / 17 | yes | PASS |
-| speed panel open | 0 (0) | 0 (66) | 17 / 17 | yes | PASS |
-| locked | 0 (0) | 0 (70) | 18 / 18 | yes | PASS |
-| hidden | 0 (0) | 0 (68) | 17 / 17 | yes | PASS |
-| shown again | 0 (0) | 0 (70) | 18 / 18 | yes | PASS |
+| app closed, back to baseline | 0 (0) | 0 (66) | 11 / 11 | yes | PASS |
+| shown | 0 (0) | 0 (61) | 18 / 18 | yes | PASS |
+| playing | 0 (0) | 0 (61) | 40 / 40 | yes | PASS |
+| font panel open | 0 (0) | 0 (55) | 18 / 18 | yes | PASS |
+| opacity panel open | 0 (0) | 0 (50) | 18 / 18 | yes | PASS |
+| speed panel open | 0 (0) | 0 (53) | 18 / 17 | yes | PASS |
+| locked | 0 (0) | 0 (68) | 16 / 17 | yes | PASS |
+| hidden | 0 (0) | 0 (66) | 17 / 17 | yes | PASS |
+| shown again | 0 (0) | 0 (66) | 15 / 15 | yes | PASS |
 
 The app's own check while shared: not in capture. PASS
 
@@ -677,17 +681,17 @@ Shared surface: window, 4096x4096. Screen: 1024x768.
 
 | state | captured: changed pixels (worst channel difference) | received: pixels off by more than 96 (worst) | frames captured / received | stream live | result |
 | --- | --- | --- | --- | --- | --- |
-| no app, noise floor | 0 (0) | 0 (50) | 12 / 12 | yes | PASS |
-| protection off: a window share holds only that window | 0 (0) | 0 (52) | 11 / 11 | yes | PASS |
-| app closed, back to baseline | 0 (0) | 0 (56) | 12 / 12 | yes | PASS |
-| shown | 0 (0) | 0 (60) | 11 / 11 | yes | PASS |
-| playing | 0 (0) | 0 (52) | 16 / 15 | yes | PASS |
-| font panel open | 0 (0) | 0 (50) | 11 / 11 | yes | PASS |
-| opacity panel open | 0 (0) | 0 (48) | 11 / 11 | yes | PASS |
-| speed panel open | 0 (0) | 0 (48) | 11 / 11 | yes | PASS |
-| locked | 0 (0) | 0 (50) | 12 / 12 | yes | PASS |
-| hidden | 0 (0) | 0 (50) | 11 / 11 | yes | PASS |
-| shown again | 0 (0) | 0 (54) | 12 / 12 | yes | PASS |
+| no app, noise floor | 0 (0) | 0 (52) | 12 / 12 | yes | PASS |
+| protection off: a window share holds only that window | 0 (0) | 0 (50) | 12 / 12 | yes | PASS |
+| app closed, back to baseline | 0 (0) | 0 (52) | 12 / 12 | yes | PASS |
+| shown | 0 (0) | 0 (60) | 11 / 12 | yes | PASS |
+| playing | 0 (0) | 0 (54) | 16 / 16 | yes | PASS |
+| font panel open | 0 (0) | 0 (46) | 12 / 12 | yes | PASS |
+| opacity panel open | 0 (0) | 0 (56) | 12 / 12 | yes | PASS |
+| speed panel open | 0 (0) | 0 (50) | 12 / 12 | yes | PASS |
+| locked | 0 (0) | 0 (50) | 11 / 11 | yes | PASS |
+| hidden | 0 (0) | 0 (52) | 12 / 12 | yes | PASS |
+| shown again | 0 (0) | 0 (50) | 11 / 11 | yes | PASS |
 
 The app's own check while shared: not in capture. PASS
 

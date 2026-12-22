@@ -17,7 +17,7 @@ Start `teleprompter.exe` and press **Write**. Type your speaking points, press *
 - Start a line with `-` for a speaking point and with `#` for a section title, or use the Point and Section buttons. Enter continues a list; Enter on an empty point ends it. Text in `[brackets]` is a cue and is not counted as spoken words.
 - **New** offers outlines for a presentation and for a report. Type over the amber text; Tab goes to the next blank.
 - **PowerPoint:** choose Pace, PowerPoint notes, then Write. Every slide gets its own place, and the editor opens on the slide you are on. A slide without points of yours shows its PowerPoint notes. Your points stay in this app: the deck is never changed. They follow a slide when you move it, and come back when you open the deck again. Clear a slide's points to get its PowerPoint notes back.
-- Drop a `.txt` or `.md` file on the window to use it; edits to that file show up while it is open. A `.docx`, `.pdf`, `.rtf` or `.odt` file loads as plain text if Windows has a reader for it. If not, copy the text and paste it. Editing in the app never changes your file.
+- Drop a `.txt` or `.md` file on the window to use it; edits to that file show up while it is open. A `.pdf` or `.docx` file loads as plain text; Word files need Office on the PC. `.rtf` and `.odt` files work if Windows has a reader for them. If a file does not load, copy its text and paste it. Editing in the app never changes your file.
 - While you write, this window has the keyboard, so a slide show behind it does not react to keys. Done gives the keyboard back.
 
 ### Present
