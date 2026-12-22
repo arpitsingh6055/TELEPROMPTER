@@ -15,13 +15,29 @@ SCRIPT = "\n".join(f"# Section {i}\n- the point number {i} in one sentence [paus
 NAMES = {"d": "build one frame", "p": "present (waits for the display)", "c": "capture self-check", "m": "display check"}
 
 
+def press(hud, button, done):
+    """clicks by message, so that another window in front cannot take the click, and makes sure that it worked"""
+    at = 0
+    end = time.time() + 5
+    while not at and time.time() < end:
+        at = hud.send(2, button) & 0xFFFFFFFF
+        time.sleep(.05)
+    p = wintypes.POINT(at & 0xFFFF, at >> 16)
+    u.ScreenToClient(wintypes.HWND(hud.h), ctypes.byref(p))
+    for m, k in ((0x201, 1), (0x202, 0)):
+        u.SendMessageW(hud.h, m, k, p.x | p.y << 16)
+    while not done() and time.time() < end + 2:
+        time.sleep(.05)
+    assert done(), f"button {button} did nothing"
+
+
 def play(hud):
-    hud.click(PLAY)
+    press(hud, PLAY, lambda: hud.send(1) >> 4 & 1)
     time.sleep(7)
 
 
 def write(hud):
-    hud.click(WRITE)
+    press(hud, WRITE, lambda: hud.ask(8) & 1)
     for i in range(150):
         hud.send_char("abcde "[i % 6])
         time.sleep(.02)
