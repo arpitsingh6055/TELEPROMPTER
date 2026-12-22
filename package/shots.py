@@ -17,7 +17,7 @@ u.SendMessageW.restype = ctypes.c_ssize_t
 u.FindWindowW.restype = wintypes.HWND
 u.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND] + [ctypes.c_int] * 4 + [wintypes.UINT]
 W, H = 1920, 1080
-OPACITY, SPEED, PLAY, BODY, VOICE, WRITE, FRESH = 3, 4, 5, 16, 23, 35, 40
+RESET, OPACITY, SPEED, PLAY, VOICE, WRITE, FRESH = 1, 3, 4, 5, 23, 35, 40
 OUT = Path(__file__).parent / "store"
 SCRIPT = """# Opening
 Good morning, and thank you for joining. Today I will show you how we cut the time a customer waits for an answer, and what we want to do next. [look at the camera]
@@ -25,7 +25,7 @@ Good morning, and thank you for joining. Today I will show you how we cut the ti
 We moved the most common questions to chat, and gave the phone team more time for the hard ones. The first two weeks were slow, and then it turned.
 # What we ask
 We would like to keep the pilot running until spring, and add one more team."""
-POINTS = "# Answers in minutes, not hours\n- Chat took the simple questions\n- Phone team has time for hard cases\n- First two weeks were slow, say so\n[pause for questions]\n"
+POINTS = "# Answers in minutes, not hours\n- Chat took the simple questions\nPhone team has time for hard cases\nFirst two weeks were slow, say so\nAsk for one more team"
 
 
 def resolution():
@@ -109,6 +109,8 @@ def main(exe):
         wait(15)
     shot("2-write")
     u.keybd_event(27, 0, 0, 0); u.keybd_event(27, 0, 2, 0)
+    wait(400)
+    click(RESET)
     shot("3-points")
     app.terminate()
 
