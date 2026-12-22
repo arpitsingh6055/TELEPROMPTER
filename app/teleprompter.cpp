@@ -574,7 +574,7 @@ static void draw() {
         }
         if (!A.writing) A.hits.push_back({BODY, D2D1::RectF(8, top, w - 8, bottom)});
         if (concealed()) {
-            std::wstring n = A.mirrored ? L"This display is duplicated, so the script is not shown. Press Windows+P and choose Extend to read it here." : A.remote ? L"This is a remote session, so the script is not shown. Whoever is at the other end could see it."
+            std::wstring n = A.mirrored ? L"This display is duplicated, so the script is not shown. Press Windows+P and choose Extend to read it here." : A.remote ? L"This is a remote session, so the script is not shown: the other end could see it. Sit at the PC itself to read it here."
                 : !A.flagOk ? L"This version of Windows cannot hide the window from screen capture, so the script is not shown." : L"This window is showing up in a screen capture, so the script is not shown.";
             float my = (top + bottom) / 2; label(n, fNotice.Get(), D2D1::RectF(PAD + 10, my - 64, w - PAD - 10, my + 12), white(1));
         } else if (A.writing) drawEditor(w, top, bottom);

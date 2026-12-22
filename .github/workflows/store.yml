@@ -41,7 +41,7 @@ jobs:
           - { os: windows-2025, arch: x64 }
           - { os: windows-11-arm, arch: arm64 }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -98,7 +98,7 @@ jobs:
           - { os: windows-2025, arch: x64 }
           - { os: windows-11-arm, arch: arm64 }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -149,3 +149,18 @@ jobs:
           %T% "plain program, rules on, second time" "%CD%\${{ matrix.arch }}\teleprompter.exe"
           %T% "package with a trusted signature, rules on" "%LOCALAPPDATA%\Microsoft\WindowsApps\teleprompter.exe"
           apptest.exe "%LOCALAPPDATA%\Microsoft\WindowsApps\teleprompter.exe" "%CD%\${{ matrix.arch }}\teleprompter.exe"
+  pictures:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the program that can be captured
+        shell: cmd
+        run: package\compile.cmd x64 /DCAPTURE_CONTROL
+      - name: Take the Store pictures
+        shell: pwsh
+        run: |
+          package\quiet.ps1
+          python -m pip install --quiet pillow
+          python package\shots.py x64\teleprompter.exe
+          foreach ($f in Get-ChildItem package\store\?-*.png) { $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes($f)); for ($i = 0; $i -lt $b.Length; $i += 8000) { "PIC $($f.Name) " + $b.Substring($i, [Math]::Min(8000, $b.Length - $i)) } }
