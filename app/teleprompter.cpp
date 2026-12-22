@@ -626,6 +626,7 @@ static bool typeKey(WPARAM k) {
     if (ctrl) switch (k) { case 'A': E.anchor = 0; move((UINT32)E.text.size(), true); return true; case 'C': case VK_INSERT: copyText(); return true; case 'X': if (a != b) { copyText(); replace(a, b, L""); } return true; case 'V': paste(); return true; case 'Z': if (shift) travel(E.redo, E.undo); else travel(E.undo, E.redo); return true; case 'Y': travel(E.redo, E.undo); return true; }
     return false;
 }
+static void stayOnTop() { SetWindowPos(A.h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }      // a slide show that gets the keyboard back also comes to the front
 static void takeFocus() { SetWindowLongPtrW(A.h, GWL_EXSTYLE, GetWindowLongPtrW(A.h, GWL_EXSTYLE) & ~(LONG_PTR)WS_EX_NOACTIVATE); HWND f = GetForegroundWindow(); if (f && f != A.h) A.before = f; SetForegroundWindow(A.h); SetFocus(A.h); }
 static void seedDeck(int slide) {
     if (E.stackOf != D.name || !E.deck) { E.undo.clear(); E.redo.clear(); E.stackOf = D.name; E.edited = false; } E.deck = true; E.unsaved = false; E.kind = 0; std::wstring was = std::move(E.text); E.text.clear(); E.heads.clear(); size_t at = 0; int i = 0;
@@ -646,7 +647,7 @@ static void finishWrite() {
     if (!A.writing) return; commit(); A.writing = false; A.hover = NONE; size_t line = std::count(E.text.begin(), E.text.begin() + E.caret, L'\n'); bool blank = E.text.find_first_not_of(L" \n\t") == std::wstring::npos;
     if (E.deck) { if (E.edited) { setScript(deckScript()); if (A.slide && A.slide <= (int)A.sections.size()) A.scroll = A.target = posY(A.sections[A.slide - 1].pos); } if (E.edited && !onDisk(D.name)) toast(L"Save your deck in PowerPoint to keep these points"); }
     else if (A.slides) leaveSlides(true); else if (E.edited) { setScript(blank ? SAMPLE : E.text); if (!blank && !E.fromTop && line < A.lines.size()) A.scroll = A.target = std::min(posY(A.lines[line]), A.layoutH); }
-    E.lay.Reset(); registerKeys(false); SetWindowLongPtrW(A.h, GWL_EXSTYLE, GetWindowLongPtrW(A.h, GWL_EXSTYLE) | WS_EX_NOACTIVATE); if (GetForegroundWindow() == A.h && IsWindow(A.before)) SetForegroundWindow(A.before); A.before = nullptr;
+    E.lay.Reset(); registerKeys(false); SetWindowLongPtrW(A.h, GWL_EXSTYLE, GetWindowLongPtrW(A.h, GWL_EXSTYLE) | WS_EX_NOACTIVATE); if (GetForegroundWindow() == A.h && IsWindow(A.before)) { SetForegroundWindow(A.before); stayOnTop(); SetTimer(A.h, 3, 60, nullptr); } A.before = nullptr;
     DWORD a = 0; if (!A.visibleMode && (!GetWindowDisplayAffinity(A.h, &a) || a != WDA_EXCLUDEFROMCAPTURE)) protect(); A.dirty = true;
 }
 static const wchar_t* OUTLINE_TALK = L"# Opening\n- [the one thing they should remember]\n- [why it matters to them today]\n\n# First point\n- [the point in one sentence]\n- [an example or a number]\n\n# Second point\n- [the point in one sentence]\n- [an example or a number]\n\n# Third point\n- [the point in one sentence]\n- [an example or a number]\n\n# Close\n- [the one thing again]\n- [what you want them to do]\n";
@@ -716,8 +717,8 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_HOTKEY: if (wp == 14) { if (A.writing && !A.focus) { takeFocus(); return 0; } if (A.hidden) setHidden(false); if (A.locked) setLock(false); beginWrite(); return 0; } finishWrite(); switch (wp) { case 1: play(); break; case 2: if (A.byPoint) step(-1); else scrollBy(-A.size * 1.42f); break; case 3: if (A.byPoint) step(1); else scrollBy(A.size * 1.42f); break; case 4: setLock(!A.locked); break; case 5: setHidden(!A.hidden); break; case 6: reset(); break; case 7: nudgeSize(2); break; case 8: nudgeSize(-2); break; case 9: jump(1); break; case 10: jump(-1); break; case 11: snap(); break; case 12: setVoice(!A.voice); break; case 13: setSlides(!A.slides); break; } return 0;
     case WM_DROPFILES: { wchar_t p[MAX_PATH]; if (DragQueryFileW((HDROP)wp, 0, p, MAX_PATH)) { finishWrite(); if (!isDocument(p)) remember(A.slides ? A.ownRaw : A.raw); openPath(p); } DragFinish((HDROP)wp); return 0; }
     case WM_TIMER:
-        if (wp == 1) checkCapture();
-        if (wp == 2) { checkDisplays(); SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); if (A.writing) commit(); else if (!A.path.empty()) { WIN32_FILE_ATTRIBUTE_DATA d; if (GetFileAttributesExW(A.path.c_str(), GetFileExInfoStandard, &d) && CompareFileTime(&d.ftLastWriteTime, &A.stamp) != 0) openPath(A.path, true); } }
+        if (wp == 1) checkCapture(); if (wp == 3) { KillTimer(h, 3); stayOnTop(); }
+        if (wp == 2) { checkDisplays(); stayOnTop(); if (A.writing) commit(); else if (!A.path.empty()) { WIN32_FILE_ATTRIBUTE_DATA d; if (GetFileAttributesExW(A.path.c_str(), GetFileExInfoStandard, &d) && CompareFileTime(&d.ftLastWriteTime, &A.stamp) != 0) openPath(A.path, true); } }
         return 0;
     case WM_DISPLAYCHANGE: checkDisplays(); rescue(); return 0;
     case WM_APP + 10: onDeck((Deck*)lp); return 0;
