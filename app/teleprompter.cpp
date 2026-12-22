@@ -35,10 +35,12 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -254,11 +256,23 @@ static void onPaste(bool open, std::wstring* p) {
 }
 
 // ---------- settings ----------
+// Every settings line is a write to the disk, and a busy disk can hold one up for a second or more. So a worker writes them, and the
+// window goes on. Only the newest set waits: older ones no longer matter.
+typedef std::vector<std::pair<std::wstring, std::wstring>> Settings;
+struct SettingsQueue { std::mutex m; std::condition_variable wake, idle; Settings next; bool waiting = false, busy = false, started = false; };
+static SettingsQueue& disk = *new SettingsQueue;      // never freed: the worker still waits on it when the app ends
+static void settingsThread(std::wstring f) {
+    std::map<std::wstring, std::wstring> saved;      // write only what changed; what failed is tried again with the next set
+    for (std::unique_lock<std::mutex> l(disk.m);;) {
+        disk.wake.wait(l, [] { return disk.waiting; }); Settings now = std::move(disk.next); disk.waiting = false; disk.busy = true; l.unlock();
+        for (auto& [k, v] : now) { auto it = saved.find(k); if (it != saved.end() && it->second == v) continue; if (WritePrivateProfileStringW(L"hud", k.c_str(), v.c_str(), f.c_str())) saved[k] = v; }
+        l.lock(); disk.busy = false; if (!disk.waiting) disk.idle.notify_all();
+    }
+}
+static void settingsWritten() { std::unique_lock<std::mutex> l(disk.m); disk.idle.wait(l, [] { return !disk.waiting && !disk.busy; }); }      // before the app ends
 static void save() {
     if (A.writing) commit();
-    std::wstring f = dataDir() + L"\\settings.ini"; RECT r; GetWindowRect(A.h, &r); wchar_t b[128];
-    static std::map<std::wstring, std::wstring> saved;      // each write goes to the disk, so write only what changed
-    auto put = [&](const wchar_t* k, const wchar_t* v) { auto it = saved.find(k); if (it != saved.end() && it->second == v) return; if (WritePrivateProfileStringW(L"hud", k, v, f.c_str())) saved[k] = v; };
+    RECT r; GetWindowRect(A.h, &r); wchar_t b[128]; Settings all; auto put = [&](const wchar_t* k, const wchar_t* v) { all.emplace_back(k, v); };
     swprintf(b, 128, L"%ld %ld %ld %ld", r.left, r.top, r.right - r.left, r.bottom - r.top); put(L"rect", b);
     swprintf(b, 128, L"%d", (int)A.size); put(L"size", b); swprintf(b, 128, L"%d", (int)std::lround(A.alpha * 100)); put(L"opacity", b); swprintf(b, 128, L"%d", (int)A.wpm); put(L"wpm", b);
     const struct { const wchar_t* k; int v; } more[] = {
@@ -268,7 +282,9 @@ static void save() {
         {L"hotkeys", A.globalHotkeys}, {L"pauseonblur", A.pauseOnFocusLoss}, {L"callapps", A.identifyCallApps}, {L"voiceallowed", A.allowSpeech}
     };
     for (auto& m : more) { swprintf(b, 128, L"%d", m.v); put(m.k, b); }
-    put(L"mic", A.micId.c_str()); put(L"file", (A.slides ? A.ownPath : A.path).c_str()); writeFile(dataDir() + L"\\script.txt", A.slides ? A.ownRaw : A.raw);
+    put(L"mic", A.micId.c_str()); put(L"file", (A.slides ? A.ownPath : A.path).c_str());
+    { std::lock_guard<std::mutex> l(disk.m); disk.next = std::move(all); disk.waiting = true; if (!disk.started) { disk.started = true; std::thread(settingsThread, dataDir() + L"\\settings.ini").detach(); } } disk.wake.notify_one();
+    writeFile(dataDir() + L"\\script.txt", A.slides ? A.ownRaw : A.raw);
 }
 
 // ---------- capture protection ----------
@@ -1349,10 +1365,10 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
 #endif
     case WM_APP + 2: if (!A.test) break; for (auto& t : A.hits) if (t.id == (Id)wp) { POINT p{(LONG)((t.r.left + t.r.right) / 2 / s), (LONG)((t.r.top + t.r.bottom) / 2 / s)}; ClientToScreen(h, &p); return MAKELRESULT(p.x, p.y); } return 0;
     case WM_CLOSE: DestroyWindow(h); return 0;
-    case WM_QUERYENDSESSION: save(); return TRUE;
-    case WM_ENDSESSION: if (wp) { save(); WritePrivateProfileStringW(L"hud", L"cleanExit", L"1", (dataDir() + L"\\settings.ini").c_str()); } return 0;
+    case WM_QUERYENDSESSION: save(); settingsWritten(); return TRUE;
+    case WM_ENDSESSION: if (wp) { save(); settingsWritten(); WritePrivateProfileStringW(L"hud", L"cleanExit", L"1", (dataDir() + L"\\settings.ini").c_str()); } return 0;
     case WM_DESTROY:
-        save();
+        save(); settingsWritten();
         A.globalHotkeys = false; registerKeys(false);
         if (dotBmp) { DeleteObject(dotBmp); dotBmp = nullptr; }
         if (dotMemDc) { DeleteDC(dotMemDc); dotMemDc = nullptr; }

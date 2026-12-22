@@ -2,7 +2,7 @@ name: pauses
 # Runs the full app test on 1.1 and on the current version in turns, on the same machine, to find what makes the window pause.
 on:
   push:
-    paths: ["probe/rc/watchdog.py", "probe/rc/cold.py", ".github/workflows/pauses.yml"]
+    paths: ["probe/rc/watchdog.py", "probe/rc/outside.py", "probe/rc/slowdisk.py", ".github/workflows/pauses.yml"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -52,9 +52,8 @@ jobs:
           # Windows' own function names, for the places where the app waits inside Windows
           $kit = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\${{ matrix.arch }}"
           if (Test-Path "$kit\symsrv.dll") { foreach ($v in 'before', 'after') { Copy-Item "$kit\dbghelp.dll", "$kit\symsrv.dll" $v }; $env:_NT_SYMBOL_PATH = 'srv*C:\symbols*https://msdl.microsoft.com/download/symbols' } else { "no symsrv.dll here" }
-          # Round 1 is the natural run on a fresh machine. In round 2 nothing stays in memory, so every read comes from the disk.
-          foreach ($i in 1..2) { $cold = if ($i -eq 2) { Start-Process python 'probe\rc\cold.py 4' -NoNewWindow -PassThru -RedirectStandardOutput cold.txt -RedirectStandardError cold-errors.txt }
-            foreach ($v in $order) {
+          $outside = Start-Process python 'probe\rc\outside.py' -NoNewWindow -PassThru -RedirectStandardOutput outside.txt -RedirectStandardError outside-errors.txt
+          foreach ($i in 1..2) { foreach ($v in $order) {
             Remove-Item "$env:LOCALAPPDATA\Teleprompter" -Recurse -Force -ErrorAction SilentlyContinue
             $env:TELEPROMPTER_STALLS = "$pwd\$v\stalls-$i.txt"
             Push-Location $v
@@ -65,5 +64,6 @@ jobs:
             Select-String -Path "$v\out-$i.txt" -Pattern 'STALL|FAIL|Slowest|PASSED' | ForEach-Object Line
             if (Test-Path "$v\stalls-$i.txt") { Get-Content "$v\stalls-$i.txt" }
           } }
-          "COLD ended early: $($cold.HasExited)"; Get-Content cold.txt, cold-errors.txt; if (!$cold.HasExited) { $cold.Kill() }
+          Get-Content outside.txt, outside-errors.txt; $outside.Kill()
+          foreach ($v in 'before', 'after') { "SLOW DISK $v"; python probe\rc\slowdisk.py "$v\teleprompter.exe" }
           exit 0

@@ -42,7 +42,7 @@ static int stallWait(DWORD id) {      // what Windows says the thread is waiting
 }
 struct StallShot { ULONGLONG ms; UINT message; double cpu; unsigned long faults; int wait, n; DWORD64 pcs[48]; };
 static void stallWrite(FILE* f, const StallShot& s) {
-    fprintf(f, "PAUSE %llu ms so far, message 0x%X, processor time %.0f ms, %lu page faults, wait reason %d\n", s.ms, s.message, s.cpu, s.faults, s.wait);
+    fprintf(f, "PAUSE %llu ms so far, message 0x%X, processor time %.0f ms, %lu page faults since the start, wait reason %d\n", s.ms, s.message, s.cpu, s.faults, s.wait);
     for (int i = 0; i < s.n; i++) {
         char b[sizeof(SYMBOL_INFO) + 256]{}; auto* y = (SYMBOL_INFO*)b; y->SizeOfStruct = sizeof *y; y->MaxNameLen = 255; DWORD64 d = 0; bool named = SymFromAddr(GetCurrentProcess(), s.pcs[i], &d, y); IMAGEHLP_MODULE64 m{}; m.SizeOfStruct = sizeof m; SymGetModuleInfo64(GetCurrentProcess(), s.pcs[i], &m);
         IMAGEHLP_LINE64 l{}; l.SizeOfStruct = sizeof l; DWORD e = 0; bool line = SymGetLineFromAddr64(GetCurrentProcess(), s.pcs[i], &e, &l); fprintf(f, "  %s!%s%s%lu\n", m.ModuleName, named ? y->Name : "?", line ? " line " : " +", line ? l.LineNumber : (DWORD)d);
@@ -51,18 +51,21 @@ static void stallWrite(FILE* f, const StallShot& s) {
 static void stallStart() {
     static wchar_t path[MAX_PATH]; if (!GetEnvironmentVariableW(L"TELEPROMPTER_STALLS", path, MAX_PATH)) return;
     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &stallThread, 0, FALSE, DUPLICATE_SAME_ACCESS); stallBeat(0);
+    std::thread([] {      // asks Windows for nothing but the time: if this stops too, the whole process stood still
+        for (ULONGLONG a = GetTickCount64();;) { Sleep(10); ULONGLONG b = GetTickCount64(); if (b - a > 200) if (FILE* f = _wfopen(path, L"a")) { SYSTEMTIME t; GetLocalTime(&t); fprintf(f, "PROCESS %02d:%02d:%02d the heartbeat in the app was held up for %llu ms, message 0x%X\n", t.wHour, t.wMinute, t.wSecond, b - a, stallMessage.load()); fclose(f); b = GetTickCount64(); } a = b; }
+    }).detach();
     std::thread([id = GetCurrentThreadId()] {
         SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS); SymInitialize(GetCurrentProcess(), nullptr, TRUE);
-        ULONGLONG seen = 0, before = GetTickCount64(); double cpu = 0; unsigned long faults = 0; static StallShot shots[4]; int taken = 0;
+        ULONGLONG seen = 0, before = GetTickCount64(); double cpu = 0; static StallShot shots[4]; int taken = 0;
         for (;;) {
             Sleep(10); ULONGLONG now = GetTickCount64(), last = stallLast; FILE* f = nullptr;
             if (now - before > 200) if ((f = _wfopen(path, L"a"))) { fprintf(f, "MACHINE the watchdog itself was held up for %llu ms\n", now - before); fclose(f); } before = now;
             if (last != seen) {      // names are looked up after the pause, because that can download symbols
-                if (taken) if ((f = _wfopen(path, L"a"))) { double used = stallCpu() - cpu; unsigned long got = stallFaults() - faults; SymRefreshModuleList(GetCurrentProcess()); for (int i = 0; i < taken; i++) stallWrite(f, shots[i]); fprintf(f, "END of the pause after about %llu ms, the thread used %.0f ms of processor time, %lu page faults\n", now - seen, used, got); fclose(f); before = GetTickCount64(); }
-                seen = last; taken = 0; cpu = stallCpu(); faults = stallFaults(); continue;
+                if (taken) if ((f = _wfopen(path, L"a"))) { double used = stallCpu() - cpu; SymRefreshModuleList(GetCurrentProcess()); for (int i = 0; i < taken; i++) stallWrite(f, shots[i]); fprintf(f, "END of the pause after about %llu ms, the thread used %.0f ms of processor time\n", now - seen, used); fclose(f); before = GetTickCount64(); }
+                seen = last; taken = 0; cpu = stallCpu(); continue;
             }
             if (taken == 4 || now - last < 250u + 300u * taken) continue;
-            auto& s = shots[taken++]; s.ms = now - last; s.message = stallMessage; s.cpu = stallCpu() - cpu; s.faults = stallFaults() - faults; s.wait = stallWait(id); s.n = stallStack(s.pcs, 48);
+            auto& s = shots[taken++]; s.ms = now - last; s.message = stallMessage; s.cpu = stallCpu() - cpu; s.faults = stallFaults(); s.wait = stallWait(id); s.n = stallStack(s.pcs, 48);
         }
     }).detach();
 }

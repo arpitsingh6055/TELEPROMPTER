@@ -15,6 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mic"))
 from hud import *
+from slowdisk import slow_save
 from PIL import ImageGrab
 
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -251,6 +252,10 @@ def core(exe):
             hud.click(OPACITY)
         if want == 2:
             check(a, "leaving Standard mode gives the keyboard back", until(lambda: u.GetForegroundWindow() != hud.h, 2))
+    held, worst = slow_save(hud)
+    check(a, "a disk that answers 1.5 seconds late does not hold up the window", held and worst < 300, f"settings file held up: {held}, longest answer {worst:.0f} ms")
+    check(a, "and the setting is saved", until(lambda: "mirror=1" in ini(), 3))
+    hud.click(MIRROR)
     hud.click(TOPMOST)
     off = not u.GetWindowLongPtrW(hud.h, -20) & 8
     time.sleep(1.3)
