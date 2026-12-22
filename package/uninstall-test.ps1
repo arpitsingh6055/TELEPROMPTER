@@ -26,7 +26,9 @@ $text = "# From before`nthis script was here first"
 Add-AppxPackage out\teleprompter.msixbundle
 $env:TELEPROMPTER_TEST = '1'
 Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t); [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);'
-$p = Start-Process $alias -PassThru
+$i = New-Object Diagnostics.ProcessStartInfo $alias      # not through the shell, which would not hand over TELEPROMPTER_TEST
+$i.UseShellExecute = $false
+$p = [Diagnostics.Process]::Start($i)
 Start-Sleep 3
 $h = [W.U]::FindWindow('TeleprompterHud', $null)
 $words = [int][W.U]::SendMessage($h, 0x8004, [IntPtr]0, [IntPtr]0)
