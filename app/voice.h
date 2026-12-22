@@ -116,18 +116,18 @@ public:
     std::vector<std::wstring> words; int at = 0, hits = 0;      // at: the next word to be said
     void reset(std::vector<std::wstring> w) { words = std::move(w); at = hits = 0; leap = -1; }
     bool hear(const Heard& h, int from, int to) {      // looks only at the words from..to, which is one slide when slides are followed
-        to = std::min(to, (int)words.size()); int best = -1, cost = 1 << 20; bool distant = false;
+        to = std::min(to, (int)words.size()); int best = -1, cost = 1 << 20; bool jump = false;
         for (int drop = 0; drop < 2; drop++) {      // the last word of a guess is often still changing
             int m = (int)h.words.size() - drop;
             for (int e = from; m > 0 && e < to; e++) {
                 int n = 0; while (n < m && n <= e - from && words[e - n] == h.words[m - 1 - n]) n++;
-                int d = e + 1 - at; bool sure = h.confidence >= .5f || n >= 5, close = sure && (d >= 0 && d <= 8 ? n >= 3 || (n == 2 && h.confidence >= .9f) : d >= -2 && d <= 25 && n >= 3), away = !close && n >= 6;
-                if (!close && !away) continue;
-                int c = std::abs(d) - 2 * n + drop + (away ? 1000 : 0); if (c < cost) { cost = c; best = e + 1; distant = away; }
+                int d = e + 1 - at; bool next = d >= 0 && d <= 8;
+                if (next ? n < 2 || (n == 2 && h.confidence < .9f) || (n < 5 && h.confidence < .5f) : n < (d > 0 && d <= 25 ? 4 : 5) || (n < 8 && h.confidence < .5f)) continue;
+                int c = std::abs(d) - 2 * n + drop + (next ? 0 : 1000); if (c < cost) { cost = c; best = e + 1; jump = !next; }
             }
         }
         if (best < 0) return false;
-        if (distant) { bool again = leap >= 0 && best >= leap && best <= leap + 6; leap = best; if (!again && !h.final) return false; }
+        if (jump) { bool again = leap >= 0 && best > leap && best <= leap + 6; leap = best; if (!again) return false; }      // heard twice, and moving on
         leap = -1; at = best; hits++; return true;
     }
 };
@@ -135,7 +135,7 @@ public:
 class Listener {
     ComPtr<ISpRecognizer> rec; ComPtr<ISpRecoContext> ctx; ComPtr<ISpRecoGrammar> grammar; ComPtr<ISpStream> stream;
 public:
-    float jump = 0; int pause = 0;      // how likely a jump is, and the silence in ms that ends a phrase
+    float jump = .005f; int pause = 200;      // how likely a jump is, and the silence in ms that ends a phrase; the best of six pairs tried
     ~Listener() { if (rec) rec->SetRecoState(SPRST_INACTIVE_WITH_PURGE); }      // close the pipe first, or this waits for it
     // Fails when this PC has no recognizer. The caller then goes by loudness alone.
     HRESULT start(Pipe* pipe) {
@@ -145,7 +145,10 @@ public:
         VOICE_STEP("created"); if (FAILED(hr = rec->SetRecognizer(nullptr))) return hr;
         VOICE_STEP("recognizer");
         if (FAILED(hr = CoCreateInstance(__uuidof(SpStream), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&stream)))) return hr;
-        ComPtr<ISpProperties> settings; if (SUCCEEDED(rec.As(&settings))) { settings->SetPropertyNum(L"AdaptationOn", 0); if (pause) { settings->SetPropertyNum(L"ResponseSpeed", pause); settings->SetPropertyNum(L"ComplexResponseSpeed", pause); } }      // or it would keep what it learns about the voice on disk
+        ComPtr<ISpProperties> settings; if (SUCCEEDED(rec.As(&settings))) {
+            settings->SetPropertyNum(L"AdaptationOn", 0);      // or it would keep what it learns about the voice on disk
+            settings->SetPropertyNum(L"ResponseSpeed", pause); settings->SetPropertyNum(L"ComplexResponseSpeed", pause);
+        }
         if (FAILED(hr = stream->SetBaseStream(pipe, waveFormat, &f))) return hr;
         VOICE_STEP("stream");
         if (FAILED(hr = rec->SetInput(stream.Get(), TRUE))) return hr;

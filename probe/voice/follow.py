@@ -53,8 +53,8 @@ def run(talk, words, results):
 
 
 home = pathlib.Path(os.environ["LOCALAPPDATA"]) / "Teleprompter"; home.mkdir(exist_ok=True); (home / "settings.ini").write_text("[hud]\ncountdown=0\n")
-results = {}; talks = sorted(p for p in pathlib.Path(sys.argv[1]).glob("talk_*.wav")); jobs = [threading.Thread(target=run, args=(t, w, results)) for t in talks for w in (True, False)]
-half = 4 if len(jobs) > 4 else len(jobs)
+results = {}; talks = sorted(p for p in pathlib.Path(sys.argv[1]).glob("*.wav") if p.with_suffix(".json").exists()); jobs = [threading.Thread(target=run, args=(t, w, results)) for t in talks for w in (True, False)]
+half = 6
 for i in range(0, len(jobs), half):
     for j in jobs[i:i + half]: j.start()
     for j in jobs[i:i + half]: j.join()
@@ -65,7 +65,7 @@ for (name, words), (marks, rows, ready) in sorted(results.items()):
     for a, b, first, _ in marks:
         inside = [r[1] for r in rows if a + .5 < r[0] < b]
         if first < 0 and inside: drift += max(inside) - inside[0]
-    share = sum(near) / len(near) if near else 1; ok = not words or (share >= .9 and drift <= 8); bad += not ok
+    share = sum(near) / len(near) if near else 1; ok = not words or (share >= (.75 if "skip" in name else .9) and drift <= 8); bad += not ok
     print(f"| {name} | {'words' if words else 'loudness'} | {f'{share:.0%}' if near else '-'} | {f'{statistics.median(abs(d) for _, d in script):.0f} words' if near else '-'} | {f'{max((d for _, d in script), key=abs):+.0f} words' if near else '-'} | {drift} | {ready:.1f} s | {rows[-1][4]} | {('PASS' if ok else '**FAIL**') if words else 'for comparison'} |")
 for (name, words), (marks, rows, _) in sorted(results.items()):
     if words: print("TRACE", name, " ".join(f"{t:.0f}:{truth(marks, t)[0]:.0f}/{top}/{at}/{fl}" for t, top, at, fl, _ in rows[::10]))

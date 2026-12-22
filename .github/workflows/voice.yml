@@ -20,9 +20,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-2022, arch: x64, tries: '0 200;0.05 200' }
-          - { os: windows-2025, arch: x64, tries: '0.5 200;0.005 200' }
-          - { os: windows-11-arm, arch: arm64, tries: '0.05 0;1 300' }
+          - { os: windows-2022, arch: x64 }
+          - { os: windows-2025, arch: x64 }
+          - { os: windows-11-arm, arch: arm64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -45,8 +45,9 @@ jobs:
         timeout-minutes: 5
         run: |
           Get-ChildItem speech/*.json | ForEach-Object { "TIMES $($_.BaseName) $(Get-Content $_)" }
-          foreach ($try in '${{ matrix.tries }}' -split ';') {
-            $jump, $pause = $try -split ' '
-            Get-ChildItem speech/talk*.wav | ForEach-Object -ThrottleLimit 6 -Parallel { & ./listen.exe $_.FullName ($_.FullName -replace 'wav$', 'txt') $using:jump $using:pause > "$($_.BaseName).log" }
-            "VARIANT $try"; Get-ChildItem *.log | ForEach-Object { Get-Content $_ }
-          }
+          Get-ChildItem speech/*.wav | ForEach-Object -ThrottleLimit 5 -Parallel { & ./listen.exe $_.FullName ($_.FullName -replace 'wav$', 'txt') > "$($_.BaseName).log" }
+          Get-ChildItem *.log | ForEach-Object { Get-Content $_ }
+      - name: Follow
+        shell: cmd
+        timeout-minutes: 8
+        run: python probe\voice\follow.py speech
