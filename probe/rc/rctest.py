@@ -127,6 +127,12 @@ def page():
     return u.FindWindowW(None, "rcpage")
 
 
+def front():
+    b = ctypes.create_unicode_buffer(96)
+    u.GetClassNameW(w.HWND(u.GetForegroundWindow()), b, 96)
+    return b.value
+
+
 def to_front(h):
     u.keybd_event(18, 0, 0, 0)
     u.keybd_event(18, 0, 2, 0)      # Windows lets a program that just got input choose the front window
@@ -226,7 +232,7 @@ def core(exe):
             to_front(hud.h)
             before = hud.send(1) >> 4 & 1
             keys(0x20)
-            check(a, "Standard mode: Space plays and pauses while the window has the keyboard", (hud.send(1) >> 4 & 1) != before)
+            check(a, "Standard mode: Space plays and pauses while the window has the keyboard", until(lambda: (hud.send(1) >> 4 & 1) != before, 1), "" if u.GetForegroundWindow() == hud.h else f"the window did not have the keyboard, {front()} had it")
             keys(0x20)
             hud.click(WRITE)
             keys(17, 18, ord("L"))
