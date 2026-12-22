@@ -833,6 +833,15 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(h, m, wp, lp);
 }
 
+// The first Hindi letter or emoji makes Windows look for a font that has it. On a PC that was just started that can take seconds,
+// so ask for them once in the background, before anyone types one.
+static void warmFonts() {
+    std::thread([f = dw, font = uiFont] {
+        const wchar_t t[] = L"\x0928\x092E \x4E2D \x0627 \xD83D\xDE00"; ComPtr<IDWriteTextFormat> n; ComPtr<IDWriteTextLayout> l; DWRITE_TEXT_METRICS m;
+        if (SUCCEEDED(f->CreateTextFormat(font.c_str(), nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 20, L"", &n)) && SUCCEEDED(f->CreateTextLayout(t, ARRAYSIZE(t) - 1, n.Get(), 1000, 100, &l))) l->GetMetrics(&m);
+    }).detach();
+}
+
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
     CreateMutexW(nullptr, FALSE, L"Local\\TeleprompterHud"); const bool twice = GetLastError() == ERROR_ALREADY_EXISTS;
 #ifdef CAPTURE_CONTROL
@@ -860,7 +869,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
     protect(); A.dpi = GetDpiForWindow(A.h); if (!initGraphics()) return 2; checkDisplays(); std::wstring t;
     if (file.empty()) { wchar_t p[MAX_PATH]; GetPrivateProfileStringW(L"hud", L"file", L"", p, MAX_PATH, ini.c_str()); file = p; }
     if (file.empty() || !openPath(file)) { if (readFile(dataDir() + L"\\script.txt", t, nullptr) && !t.empty()) setScript(t); else setScript(SAMPLE); }
-    if (!isDocument(file)) { A.toast.clear(); A.toastEnd = 0; } DragAcceptFiles(A.h, TRUE); registerKeys(); draw(); ShowWindow(A.h, SW_SHOWNOACTIVATE); SetTimer(A.h, 1, 500, nullptr); SetTimer(A.h, 2, 1000, nullptr);
+    if (!isDocument(file)) { A.toast.clear(); A.toastEnd = 0; } DragAcceptFiles(A.h, TRUE); registerKeys(); draw(); ShowWindow(A.h, SW_SHOWNOACTIVATE);
+    warmFonts(); SetTimer(A.h, 1, 500, nullptr); SetTimer(A.h, 2, 1000, nullptr);
     LARGE_INTEGER f, t0, t1; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0); MSG m; bool toastOn = false;
     for (;;) {
         while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { if (m.message == WM_QUIT) return 0; TranslateMessage(&m); DispatchMessageW(&m); }
