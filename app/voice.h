@@ -122,7 +122,7 @@ public:
             for (int e = from; m > 0 && e < to; e++) {
                 int n = 0; while (n < m && n <= e - from && words[e - n] == h.words[m - 1 - n]) n++;
                 int d = e + 1 - at; bool next = d >= 0 && d <= 8;
-                if (next ? n < 2 || (n == 2 && h.confidence < .9f) || (n < 5 && h.confidence < .5f) : n < (d > 0 && d <= 25 ? 4 : 5) || (n < 8 && h.confidence < .5f)) continue;
+                if (next ? n < 2 || (n == 2 && h.confidence < .9f) || (n < 4 && h.confidence < .5f) : n < (d > 0 && d <= 25 ? 4 : 5) || (n < 7 && h.confidence < .5f)) continue;
                 int c = std::abs(d) - 2 * n + drop + (next ? 0 : 1000); if (c < cost) { cost = c; best = e + 1; jump = !next; }
             }
         }
