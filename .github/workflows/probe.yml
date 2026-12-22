@@ -32,12 +32,13 @@ jobs:
       - name: Clear shell pop-ups that would land in the captures
         shell: pwsh
         run: |
-          Set-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\AutoplayHandlers DisableAutoplay 1 -Type DWord -ErrorAction SilentlyContinue
-          New-Item HKCU:\Software\Microsoft\Windows\CurrentVersion\PushNotifications -Force | Set-ItemProperty -Name ToastEnabled -Value 0 -Type DWord
+          reg add HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\AutoplayHandlers /v DisableAutoplay /t REG_DWORD /d 1 /f
+          reg add HKCU\Software\Microsoft\Windows\CurrentVersion\PushNotifications /v ToastEnabled /t REG_DWORD /d 0 /f
           Get-Process ShellExperienceHost -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           Get-Process | Where-Object MainWindowTitle | Select-Object ProcessName, Id, MainWindowTitle | Format-Table | Out-String | Write-Host
           Get-Process StartMenuExperienceHost, SearchHost, WWAHost, UserOOBEBroker, WebExperienceHostApp, CloudExperienceHostBroker, OOBENetworkConnectionFlow -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           Start-Sleep 2
+          exit 0
       - name: App test
         if: matrix.test == 'app'
         shell: cmd
