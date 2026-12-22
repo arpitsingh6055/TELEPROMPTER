@@ -67,12 +67,10 @@ jobs:
           $inside = (powershell -c "(Get-AppxPackage Teleprompter.Test).InstallLocation") + '\teleprompter.exe'
           .\apptest.exe "$env:LOCALAPPDATA\Microsoft\WindowsApps\teleprompter.exe" $inside
           exit $LASTEXITCODE
-      - name: Where the script is kept
+      - name: Save, uninstall, and see what is left
         if: always() && steps.apptest.outcome != 'skipped'
         shell: powershell
-        run: |
-          "Outside the package: $(Test-Path $env:LOCALAPPDATA\Teleprompter)"
-          Get-ChildItem "$env:LOCALAPPDATA\Packages\Teleprompter.Test_*\LocalCache" -Recurse -File | Format-Table Length, FullName -AutoSize
+        run: powershell -ExecutionPolicy Bypass -File package\uninstall-test.ps1
       - name: Windows App Certification Kit
         if: always() && steps.apptest.outcome != 'skipped'
         shell: pwsh
@@ -119,29 +117,32 @@ jobs:
         shell: powershell
         run: |
           'RULES BEGIN'; Get-Content $env:windir\schemas\CodeIntegrity\ExamplePolicies\SmartAppControl.xml; 'RULES END'
-          Get-AppxPackage | Where-Object SignatureKind -eq 'Store' | ForEach-Object { "STOREAPP $($_.Name) | $($_.Publisher) | $($_.InstallLocation)" }
+          Get-AppxPackage | Where-Object SignatureKind -eq 'Store' | ForEach-Object { "STOREAPP $($_.Name) | $($_.Publisher)" }
+          Get-AppxPackage | Where-Object { $_.SignatureKind -eq 'Store' -and $_.Publisher -notlike '*Microsoft*' } | ForEach-Object { "THIRDPARTY $($_.PackageFullName)" }
           powershell -ExecutionPolicy Bypass -File package\try.ps1 'plain program, rules off' "$pwd\${{ matrix.arch }}\teleprompter.exe"
           powershell -ExecutionPolicy Bypass -File package\try.ps1 'package, rules off' "$env:LOCALAPPDATA\Microsoft\WindowsApps\teleprompter.exe"
-      - name: Microsoft's rules on
+      - name: Write the rules
         shell: powershell
         run: |
           python probe\report.py report.docx
-          powershell -ExecutionPolicy Bypass -File package\smart-app-control.ps1 -Stage on
-      - name: What the rules allow
-        if: always()
+          powershell -ExecutionPolicy Bypass -File package\smart-app-control.ps1 -Stage prepare -Certificate test.cer -Tools apptest.exe,control.exe
+      - name: Microsoft's rules on
         shell: cmd
+        run: powershell -NonInteractive -ExecutionPolicy Bypass -File package\smart-app-control.ps1 -Stage on < NUL
+      - name: What the rules allow
+        shell: cmd
+        timeout-minutes: 3
         run: |
-          set T=powershell -ExecutionPolicy Bypass -File package\try.ps1
+          set T=powershell -NonInteractive -ExecutionPolicy Bypass -File package\try.ps1
           %T% "plain program, rules on" "%CD%\${{ matrix.arch }}\teleprompter.exe"
           %T% "package with a test signature, rules on" "%LOCALAPPDATA%\Microsoft\WindowsApps\teleprompter.exe"
-          powershell -Command "Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-CodeIntegrity/Operational';Id=3076,3077} -MaxEvents 12 | ForEach-Object { 'EVENT ' + $_.Id + ' ' + ($_.Message -replace '\s+',' ') }"
+          powershell -NonInteractive -Command "Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-CodeIntegrity/Operational';Id=3076,3077} -MaxEvents 12 | ForEach-Object { 'EVENT ' + $_.Id + ' ' + ($_.Message -replace '\s+',' ') }"
           exit /b 0
       - name: The test certificate stands in for the Store's signature
-        if: always()
-        shell: powershell
-        run: powershell -ExecutionPolicy Bypass -File package\smart-app-control.ps1 -Stage sign -Certificate test.cer -Tools apptest.exe,control.exe
+        shell: cmd
+        timeout-minutes: 3
+        run: powershell -NonInteractive -ExecutionPolicy Bypass -File package\smart-app-control.ps1 -Stage sign < NUL
       - name: The full app test with the rules on
-        if: always()
         shell: cmd
         timeout-minutes: 9
         run: |
