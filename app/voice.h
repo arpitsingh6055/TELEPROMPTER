@@ -9,6 +9,7 @@
 #include <wrl/client.h>
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <cwctype>
 #include <deque>
@@ -34,6 +35,32 @@ inline std::vector<std::wstring> split(const std::wstring& s) {
     }
     return v;
 }
+
+// Decides whether somebody is speaking. Speech is louder than the room and has a pitch; a fan has no pitch, a key press is too
+// short. The room level is the quietest moment of the last seconds, so a steady noise stops counting after a while.
+class SpeechGate {
+    static constexpr int BLOCK = RATE / 50, LOW = BLOCK / 2, KEEP = 3 * LOW; float past[KEEP] = {}, hp = 0, prev = 0, held = 0; float quiet[8], now = 0; int in = 0, slot = 0, heat = 0, tone = 0, calm = 1000; bool on = false;
+public:
+    float level = -100, room = -60;
+    SpeechGate() { std::fill(quiet, quiet + 8, 0.f); }
+    bool speaking() const { return on; }
+    bool feed(const short* s) {      // 20 ms
+        std::copy(past + LOW, past + KEEP, past); double e = 0; float* o = past + KEEP - LOW;
+        for (int i = 0; i < BLOCK; i++) { float x = s[i] / 32768.f; hp = .97f * (hp + x - prev); prev = x; e += hp * hp; if (i & 1) o[i / 2] = (held + hp) / 2; held = hp; }
+        level = (float)(10 * std::log10(e / BLOCK + 1e-10));
+        now = in ? std::min(now, level) : level; if (++in == 25) { quiet[slot] = now; slot = (slot + 1) % 8; in = 0; }
+        room = 0; for (float q : quiet) room = std::min(room, q); room = in ? std::min(room, now) : room; room = std::clamp(room, -75.f, -25.f);
+        bool loud = level > room + 9 && level > -62, pitch = false;
+        if (loud) {
+            float best = 0; for (int lag = RATE / 2 / 400; lag <= RATE / 2 / 75; lag++) { double a = 0, b = 1e-9, c = 1e-9; for (int i = lag; i < KEEP; i++) { a += past[i] * past[i - lag]; b += past[i] * past[i]; c += past[i - lag] * past[i - lag]; } best = std::max(best, (float)(a / std::sqrt(b * c))); }
+            pitch = best > .55f;
+        }
+        heat = (heat << 1 | (int)loud) & 0xFFFFF; tone = (tone << 1 | (int)pitch) & 0xFFFFF;
+        auto count = [](int v) { int n = 0; for (; v; v &= v - 1) n++; return n; };
+        if (count(tone & 0x3FF) >= 5) { on = true; calm = 0; } else if (on && loud && count(tone) >= 3) calm = 0; else if (++calm > 32) on = false;
+        return on;
+    }
+};
 
 // A stream that the recognizer reads while the microphone fills it. A read waits until there is enough audio.
 class Pipe : public IStream {
@@ -76,18 +103,42 @@ public:
 
 struct Heard { std::vector<std::wstring> words; bool final = false; float confidence = 0; };
 
+// Turns what was heard into a place in the script. The recognizer answers with a stretch of the script even when somebody says
+// something else, so a place counts only when enough words in a row agree, and the further away it is the more it takes.
+class Follower {
+    int leap = -1;
+public:
+    std::vector<std::wstring> words; int at = 0, hits = 0;      // at: the next word to be said
+    void reset(std::vector<std::wstring> w) { words = std::move(w); at = hits = 0; leap = -1; }
+    bool hear(const Heard& h, int from, int to) {      // looks only at the words from..to, which is one slide when slides are followed
+        to = std::min(to, (int)words.size()); int best = -1, cost = 1 << 20; bool distant = false;
+        for (int drop = 0; drop < 2; drop++) {      // the last word of a guess is often still changing
+            int m = (int)h.words.size() - drop;
+            for (int e = from; m > 0 && e < to; e++) {
+                int n = 0; while (n < m && n <= e - from && words[e - n] == h.words[m - 1 - n]) n++;
+                int d = e + 1 - at; bool close = d >= 0 && d <= 8 ? n >= 2 : d >= -2 && d <= 25 && n >= 3, away = !close && n >= 6;
+                if (!close && !away) continue;
+                int c = std::abs(d) - 2 * n + drop + (away ? 1000 : 0); if (c < cost) { cost = c; best = e + 1; distant = away; }
+            }
+        }
+        if (best < 0) return false;
+        if (distant) { bool again = leap >= 0 && best >= leap && best <= leap + 6; leap = best; if (!again && !h.final) return false; }
+        leap = -1; at = best; hits++; return true;
+    }
+};
+
 class Listener {
     ComPtr<ISpRecognizer> rec; ComPtr<ISpRecoContext> ctx; ComPtr<ISpRecoGrammar> grammar; ComPtr<ISpStream> stream;
 public:
-    Pipe* pipe = nullptr;
-    ~Listener() { stop(); }
+    ~Listener() { if (rec) rec->SetRecoState(SPRST_INACTIVE_WITH_PURGE); }      // close the pipe first, or this waits for it
     // Fails when this PC has no recognizer. The caller then goes by loudness alone.
-    HRESULT start() {
+    HRESULT start(Pipe* pipe) {
         static const GUID waveFormat = {0xC31ADBAE, 0x527F, 0x4FF5, {0xA2, 0x30, 0xF6, 0x2B, 0xB6, 0x1F, 0xF7, 0x0C}};
-        WAVEFORMATEX f{WAVE_FORMAT_PCM, 1, RATE, RATE * 2, 2, 16, 0}; HRESULT hr; pipe = new Pipe;
+        WAVEFORMATEX f{WAVE_FORMAT_PCM, 1, RATE, RATE * 2, 2, 16, 0}; HRESULT hr;
         if (FAILED(hr = CoCreateInstance(__uuidof(SpInprocRecognizer), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&rec)))) return hr;
         if (FAILED(hr = rec->SetRecognizer(nullptr))) return hr;
         if (FAILED(hr = CoCreateInstance(__uuidof(SpStream), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&stream)))) return hr;
+        ComPtr<ISpProperties> settings; if (SUCCEEDED(rec.As(&settings))) settings->SetPropertyNum(L"AdaptationOn", 0);      // or it would keep what it learns about the voice on disk
         if (FAILED(hr = stream->SetBaseStream(pipe, waveFormat, &f))) return hr;
         if (FAILED(hr = rec->SetInput(stream.Get(), TRUE))) return hr;
         if (FAILED(hr = rec->CreateRecoContext(&ctx))) return hr;
@@ -119,12 +170,6 @@ public:
             CoTaskMemFree(p); got(h);
         }
         return on;
-    }
-    void stop() {
-        if (pipe) pipe->close();
-        if (rec) rec->SetRecoState(SPRST_INACTIVE_WITH_PURGE);
-        grammar.Reset(); ctx.Reset(); rec.Reset(); stream.Reset();
-        if (pipe) { pipe->Release(); pipe = nullptr; }
     }
 };
 }
