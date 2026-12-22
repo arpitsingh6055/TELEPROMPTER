@@ -384,7 +384,7 @@ static Says micSays() {
     else if (spoke && now - spoke < 700) is(HEARS, L"The microphone hears you", L"");
     else if (spoke) { int t = (int)((now - spoke) / 1000); wchar_t b[48]; if (t < 60) swprintf(b, 48, L"Heard you %d s ago", std::max(1, t)); else swprintf(b, 48, L"Heard you %d min ago", t / 60); is(QUIET, b, L""); }
     else is(QUIET, L"Say something to test it", L"");
-    if (r.other) r.more = c->by + L" uses another one: " + c->name; else if (r.more.empty() && c) r.more = c->by + L" uses this one. Check its mute button too"; else if (r.more.empty() && s.missing) r.more = L"The one you picked is not connected"; else if (r.more.empty() && u) r.more = L"No call is using a microphone now";
+    if (r.other) r.more = c->by + L" uses another one: " + c->name; else if (r.more.empty() && s.missing) r.more = L"The one you picked is not connected"; else if (r.more.empty() && c) r.more = c->by + L" uses this one. Check its mute button too"; else if (r.more.empty() && u) r.more = L"No call is using a microphone now";
     return r;
 }
 static bool wrong(Verdict v) { return v >= BLOCKED && v <= FAINT; }
@@ -621,7 +621,7 @@ static float drawMicPanel(float w, float bottom) {      // returns where the pan
     int n = std::min((int)s.all.size() + 1, MIC9 - MIC0 + 1), fit = std::clamp((int)((bottom - BAR - 8 - MIC_HEAD) / MIC_ROW), 1, n); A.micTop = std::clamp(A.micTop, 0, n - fit); float y = BAR + 4 + MIC_HEAD;
     for (int i = A.micTop; i < A.micTop + fit; i++, y += MIC_ROW) {
         Id id = (Id)(MIC0 + i); auto r = D2D1::RectF(PAD - 8, y, w - PAD + 8, y + MIC_ROW); A.hits.push_back({id, r}); if (A.hover == id || A.press == id) dc->FillRoundedRectangle(D2D1::RoundedRect(r, 8, 8), white(A.press == id ? .20f : .12f));
-        const mic::Device* d = i ? &s.all[i - 1] : nullptr; bool on = d ? d->id == A.micId : A.micId.empty(); auto c = D2D1::Point2F(PAD + 7, y + MIC_ROW / 2); dc->DrawEllipse(D2D1::Ellipse(c, 6.5f, 6.5f), on ? ink(1, .78f, .38f) : white(.55f), 1.5f); if (on) dc->FillEllipse(D2D1::Ellipse(c, 3.5f, 3.5f), ink(1, .78f, .38f));
+        const mic::Device* d = i ? &s.all[i - 1] : nullptr; bool on = d ? d->id == A.micId : A.micId.empty() || s.missing; auto c = D2D1::Point2F(PAD + 7, y + MIC_ROW / 2); dc->DrawEllipse(D2D1::Ellipse(c, 6.5f, 6.5f), on ? ink(1, .78f, .38f) : white(.55f), 1.5f); if (on) dc->FillEllipse(D2D1::Ellipse(c, 3.5f, 3.5f), ink(1, .78f, .38f));
         std::wstring name = d ? d->name : L"Automatic", tag = !d ? (s.use >= 0 && on ? L"Now " + s.all[s.use].name : L"The one your call uses") : d->muted ? L"Muted in Windows" : !d->by.empty() ? L"Used by " + d->by : d->standard ? L"Windows default" : L"";
         float split = d ? w - PAD - 150 : PAD + 110; label(name, fUi.Get(), D2D1::RectF(PAD + 24, y, split - 8, y + MIC_ROW), white(on ? 1.f : .88f)); trailing(tag, D2D1::RectF(split, y, w - PAD, y + MIC_ROW), d && d->muted ? ink(1, .60f, .57f) : d && !d->by.empty() ? ink(.50f, .93f, .70f) : white(.70f));
     }
