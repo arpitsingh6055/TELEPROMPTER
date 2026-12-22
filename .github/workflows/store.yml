@@ -123,6 +123,8 @@ jobs:
         shell: powershell
         run: |
           python probe\report.py report.docx
+          [IO.File]::WriteAllBytes("$pwd\other.exe", [IO.File]::ReadAllBytes("$pwd\${{ matrix.arch }}\teleprompter.exe") + [byte[]](1..8))      # the same program, but no longer the file that the package vouches for
+          powershell -ExecutionPolicy Bypass -File package\try.ps1 'altered program, rules off' "$pwd\other.exe" other
           powershell -ExecutionPolicy Bypass -File package\store-app.ps1 look
           powershell -ExecutionPolicy Bypass -File package\smart-app-control.ps1 -Stage prepare -Certificate test.cer
       - name: Microsoft's rules on
@@ -147,7 +149,8 @@ jobs:
         timeout-minutes: 9
         run: |
           set T=powershell -ExecutionPolicy Bypass -File package\try.ps1
-          %T% "plain program, rules on, second time" "%CD%\${{ matrix.arch }}\teleprompter.exe"
+          %T% "altered program, rules on, test certificate trusted" "%CD%\other.exe" other
+          %T% "plain program, rules on, test certificate trusted" "%CD%\${{ matrix.arch }}\teleprompter.exe"
           %T% "package with a trusted signature, rules on" "%LOCALAPPDATA%\Microsoft\WindowsApps\teleprompter.exe"
           apptest.exe "%LOCALAPPDATA%\Microsoft\WindowsApps\teleprompter.exe" "%CD%\${{ matrix.arch }}\teleprompter.exe"
   pictures:
