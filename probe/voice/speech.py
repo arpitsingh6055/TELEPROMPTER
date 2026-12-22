@@ -1,0 +1,75 @@
+"""Makes the audio for the voice tests. Usage: python speech.py <folder>
+
+Real people: four short public recordings. Synthetic: longer talks read by Piper voices, two of them trained on Hindi speakers
+of English (L2-ARCTIC), because a synthetic talk comes with the exact time of every sentence. Each .wav gets the script as
+.txt and, for the talks, a .json with [start, end, first word, last word] for each sentence; -1 marks words that are not in
+the script."""
+import io, json, pathlib, sys, tarfile, urllib.request
+import numpy as np, soundfile as sf
+from piper_tts import PiperVoice, SynthesisConfig
+
+out = pathlib.Path(sys.argv[1]); out.mkdir(exist_ok=True); work = pathlib.Path("/tmp/voices"); work.mkdir(exist_ok=True); RATE = 16000
+fetch = lambda url: urllib.request.urlopen(url, timeout=120).read()
+
+def at16k(x, rate):
+    n = int(len(x) * RATE / rate); spec = np.fft.rfft(x); return np.fft.irfft(spec[:n // 2 + 1] if n < len(x) else spec, n) * n / len(x)
+
+def save(name, x, text, marks=None):
+    sf.write(out / f"{name}.wav", np.clip(x, -1, 1), RATE, subtype="PCM_16"); (out / f"{name}.txt").write_text(text)
+    if marks: (out / f"{name}.json").write_text(json.dumps(marks))
+
+SCRIPT = """Good morning everyone, and thank you for joining this call.
+Today I want to show you how our delivery times changed over the last year.
+We started with a simple question from a customer in Pune.
+She asked why her parcel took nine days to travel forty kilometres.
+Nobody in the room could answer her.
+So we followed one hundred parcels from the warehouse to the front door.
+Most of the time was not spent on the road at all.
+Parcels waited in the sorting centre because the labels were printed too late.
+We moved the printer next to the packing table and changed nothing else.
+Within three weeks the average delivery fell from six days to four.
+The second change was a daily message to every driver before seven in the morning.
+Drivers told us they finally knew what to expect.
+Complaints dropped by a third, and returns fell as well.
+There is one risk I want to be open about.
+Our largest warehouse still depends on a single supplier for its scanners.
+If that supplier stops, we lose two days of work.
+My proposal is to test a second supplier in January.
+It costs very little, and it protects everything we have gained.
+I would like your approval today.
+Thank you, and I am happy to take your questions.""".split("\n")
+ADLIB = ["By the way, somebody just asked me about the weather in Mumbai, and yes, it is raining again.", "Can everybody see my screen, or should I share it one more time?"]
+
+for name, url, text in (
+    ("human_jfk", "https://raw.githubusercontent.com/openai/whisper/main/tests/jfk.flac", "And so my fellow Americans ask not what your country can do for you ask what you can do for your country"),):
+    x, r = sf.read(io.BytesIO(fetch(url))); save(name, at16k(x if x.ndim == 1 else x.mean(1), r), text)
+tar = tarfile.open(fileobj=io.BytesIO(fetch("https://github.com/mozilla/DeepSpeech/releases/download/v0.9.3/audio-0.9.3.tar.gz")))
+LIBRI = {"2830-3980-0043": "experience proves this", "4507-16021-0012": "why should one halt on the way", "8455-210777-0068": "your power is sufficient i said"}
+for m in tar.getmembers():
+    stem = pathlib.Path(m.name).stem
+    if stem in LIBRI and m.name.endswith(".wav") and "._" not in m.name:
+        x, r = sf.read(io.BytesIO(tar.extractfile(m).read())); save("human_" + stem, at16k(x, r), LIBRI[stem] + "\n" + "\n".join(SCRIPT[:4]))
+
+def voice(kind):
+    d = work / kind
+    if not d.exists(): tarfile.open(fileobj=io.BytesIO(fetch(f"https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/{kind}.tar.bz2"))).extractall(work, filter="data")
+    return PiperVoice.load(next(d.glob("*.onnx")))
+
+def talk(tts, speaker, order, speed=1.0, gap=.6, seed=1):
+    """order: sentence numbers of SCRIPT, or a string to speak that is not in the script, or a pause in seconds as a float"""
+    rng = np.random.default_rng(seed); first = np.cumsum([0] + [len(s.split()) for s in SCRIPT]); parts = [np.zeros(RATE)]; t = 1.0; marks = []
+    for o in order:
+        if isinstance(o, float): parts.append(np.zeros(int(o * RATE))); t += o; continue
+        x = np.concatenate([c.audio_float_array for c in tts.synthesize(o if isinstance(o, str) else SCRIPT[o], SynthesisConfig(speaker_id=speaker, length_scale=1 / speed))]).astype(float); x = at16k(x, tts.config.sample_rate); loud = np.nonzero(np.abs(x) > .01)[0]; x = x[loud[0]:loud[-1] + 1]
+        marks.append([round(t, 2), round(t + len(x) / RATE, 2)] + ([-1, -1] if isinstance(o, str) else [int(first[o]), int(first[o + 1] - 1)]))
+        g = gap * rng.uniform(.5, 1.5); parts += [x, np.zeros(int(g * RATE))]; t += len(x) / RATE + g
+    x = np.concatenate(parts + [np.zeros(RATE)]); x = x / np.abs(x).max() * .35; return x + rng.normal(0, .0008, len(x)), marks
+
+l2 = voice("vits-piper-en_US-l2arctic-medium"); ids = l2.config.speaker_id_map; hindi = [ids["ASI"], ids["RRBI"], ids["SVBI"]]; whole = list(range(len(SCRIPT))); text = "\n".join(SCRIPT)
+save("talk_hindi_man", *(lambda r: (r[0], text, r[1]))(talk(l2, hindi[1], whole)))
+save("talk_hindi_woman", *(lambda r: (r[0], text, r[1]))(talk(l2, hindi[2], whole)))
+save("talk_adlib_and_pause", *(lambda r: (r[0], text, r[1]))(talk(l2, hindi[0], [0, 1, 2, 3, ADLIB[0], 4, 5, 4.0, 6, 7, ADLIB[1], 8, 9, 10])))
+save("talk_skip_and_back", *(lambda r: (r[0], text, r[1]))(talk(l2, hindi[0], [0, 1, 2, 7, 8, 9, 10, 13, 14, 15, 14, 15, 16])))
+save("talk_only_adlib", *(lambda r: (r[0], text, r[1]))(talk(l2, hindi[0], ADLIB + ["I had idli and coffee for breakfast, and the traffic was terrible.", "Let us wait two more minutes for the others to arrive."])))
+us = voice("vits-piper-en_US-lessac-medium"); save("talk_fast_american", *(lambda r: (r[0], text, r[1]))(talk(us, None, whole, speed=1.25, gap=.3)))
+print(sorted(p.name for p in out.iterdir()))

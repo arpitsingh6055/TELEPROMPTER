@@ -1,7 +1,7 @@
 name: windows-tests
 on:
   push:
-    paths: ["app/**", "probe/**", ".github/workflows/probe.yml"]
+    paths: ["app/**", "probe/**", "!probe/voice/**", ".github/workflows/probe.yml"]
   workflow_dispatch:
 permissions:
   contents: read
