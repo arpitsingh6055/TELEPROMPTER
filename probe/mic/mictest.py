@@ -1,8 +1,9 @@
 """Tests the real app on real Windows audio. A virtual cable is the microphone: what is played into one end arrives at the
 other as recorded sound, so the app's answer can be compared with what was really played. Usage: mictest.py teleprompter.exe"""
 import io
-import subprocess
 import sys
+sys.coinit_flags = 0      # the player and the volume control have to share one kind of COM thread
+import subprocess
 import time
 import urllib.request
 import numpy as np
@@ -50,7 +51,7 @@ def active(x):
 
 
 def play(x, out):
-    sd.play(np.column_stack([x, x]).astype(np.float32), R, device=out)
+    sd.play(np.column_stack([x, x]).astype(np.float32), R, device=out, extra_settings=sd.WasapiSettings(auto_convert=True))
 
 
 def watch(hud, seconds, until=None):
@@ -111,7 +112,7 @@ time.sleep(1)
 check("the picked microphone is the one in use", hud.devices()[1] == k)
 
 s = watch(hud, 5, "dead")
-check("nothing arrives at all: says so", s[-1][1] == "dead", f"after {s[-1][0]:.1f} s")
+check("nothing arrives at all: says so", s[-1][1] == "dead", f"after {s[-1][0]:.1f} s; {s[-1][1]}, loudest sample {hud.ask(23)}")
 for peak in (0, -12, -20):      # peak of the recording in dBFS
     y = x * 10 ** (peak / 20) * .98
     play(y, out)

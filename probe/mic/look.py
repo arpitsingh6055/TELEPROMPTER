@@ -75,7 +75,7 @@ def main(exe):
     hud.click(MIC); u.SetCursorPos(4, 4); time.sleep(5); shot(hud, "muted-footer")
     mics((A, "", "1"), (B, "Zoom"), (C,)); time.sleep(1.2)
     talk(hud, 3, -10, False); shot(hud, "loud"); check("too loud is called distorted", hud.says() == "distorted")
-    time.sleep(3); talk(hud, 3, 48, False); shot(hud, "faint"); check("faint speech is called too quiet", hud.says() == "too quiet")
+    talk(hud, 5, 75, False); talk(hud, 2, 44); shot(hud, "faint"); check("faint speech is called too quiet", hud.says() == "too quiet")
     talk(hud, 6); shot(hud, "footer"); hud.click(LOCK); u.SetCursorPos(4, 4); talk(hud, 6); shot(hud, "locked"); hotkey("L")
     hud.click(WRITE); time.sleep(.5); talk(hud, 2); shot(hud, "writing"); u.keybd_event(27, 0, 0, 0); u.keybd_event(27, 0, 2, 0); time.sleep(.5)
     mics(); time.sleep(1.2); hud.click(MIC); shot(hud, "none")
