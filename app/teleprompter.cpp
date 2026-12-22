@@ -1379,12 +1379,17 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(h, m, wp, lp);
 }
 
-// The first Hindi letter or emoji makes Windows look for a font that has it. On a PC that was just started that can take seconds,
-// so ask for them once in the background, before anyone types one.
+// The first Hindi letter or emoji makes Windows look for a font that has it, and then read that font from the disk. On a PC that was
+// just started that can take seconds. So draw them once in the background, into a picture nobody sees, before anyone types one.
 static void warmFonts() {
     std::thread([f = dw, font = uiFont] {
-        const wchar_t t[] = L"\x0928\x092E \x4E2D \x0627 \xD83D\xDE00"; ComPtr<IDWriteTextFormat> n; ComPtr<IDWriteTextLayout> l; DWRITE_TEXT_METRICS m;
-        if (SUCCEEDED(f->CreateTextFormat(font.c_str(), nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 20, L"", &n)) && SUCCEEDED(f->CreateTextLayout(t, ARRAYSIZE(t) - 1, n.Get(), 1000, 100, &l))) l->GetMetrics(&m);
+        const wchar_t t[] = L"\x0928\x092E\x0938\x094D\x0924\x0947 \x4E2D \x0627 \xD83D\xDE00"; ComPtr<IDWriteTextFormat> n; ComPtr<IDWriteTextLayout> l;
+        if (FAILED(f->CreateTextFormat(font.c_str(), nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 18, L"", &n)) || FAILED(f->CreateTextLayout(t, ARRAYSIZE(t) - 1, n.Get(), 400, 40, &l))) return;
+        ComPtr<ID2D1Factory> g; ComPtr<ID2D1DCRenderTarget> rt; ComPtr<ID2D1SolidColorBrush> b; BITMAPINFO bi{{sizeof(BITMAPINFOHEADER), 400, -40, 1, 32}}; void* bits; RECT r{0, 0, 400, 40};
+        HDC mem = CreateCompatibleDC(nullptr); HBITMAP bmp = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &bits, nullptr, 0); HGDIOBJ old = SelectObject(mem, bmp);
+        auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
+        if (bmp && SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, g.GetAddressOf())) && SUCCEEDED(g->CreateDCRenderTarget(&props, &rt)) && SUCCEEDED(rt->BindDC(mem, &r)) && SUCCEEDED(rt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1), &b))) { rt->BeginDraw(); rt->DrawTextLayout(D2D1::Point2F(0, 0), l.Get(), b.Get()); rt->EndDraw(); }
+        rt.Reset(); SelectObject(mem, old); if (bmp) DeleteObject(bmp); DeleteDC(mem);
     }).detach();
 }
 

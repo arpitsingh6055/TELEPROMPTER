@@ -1,13 +1,13 @@
 name: pauses
-# Runs the full app test on 1.1 and on the current version in turns, on the same machine, to find what makes the window pause.
+# Runs the full app test on an older version and on the current one in turns, on the same machine, to find what makes the window pause.
 on:
   push:
-    paths: ["probe/rc/watchdog.py", "probe/rc/outside.py", "probe/rc/slowdisk.py", ".github/workflows/pauses.yml"]
+    paths: ["probe/rc/watchdog.py", "probe/rc/cold.py", "probe/rc/names.py", "probe/rc/outside.py", "probe/rc/slowdisk.py", ".github/workflows/pauses.yml"]
   workflow_dispatch:
 permissions:
   contents: read
 env:
-  BEFORE: 91f495d0a38cd66c7168941076f511e6fede5cdb
+  BEFORE: 51d9806ff2b502d4042d30083395db13f3bf72dc
 jobs:
   test:
     name: ${{ matrix.os }}, machine ${{ matrix.n }}
@@ -21,7 +21,7 @@ jobs:
           - { os: windows-2025, arch: x64 }
           - { os: windows-11-arm, arch: arm64 }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 50
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
@@ -49,11 +49,10 @@ jobs:
           python probe\report.py report.docx
           foreach ($v in 'before', 'after') { Copy-Item report.docx, apptest.exe $v }
           $order = if (${{ matrix.n }} % 2) { 'before', 'after' } else { 'after', 'before' }
-          # Windows' own function names, for the places where the app waits inside Windows
-          $kit = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\${{ matrix.arch }}"
-          if (Test-Path "$kit\symsrv.dll") { foreach ($v in 'before', 'after') { Copy-Item "$kit\dbghelp.dll", "$kit\symsrv.dll" $v }; $env:_NT_SYMBOL_PATH = 'srv*C:\symbols*https://msdl.microsoft.com/download/symbols' } else { "no symsrv.dll here" }
           $outside = Start-Process python 'probe\rc\outside.py' -NoNewWindow -PassThru -RedirectStandardOutput outside.txt -RedirectStandardError outside-errors.txt
-          foreach ($i in 1..2) { foreach ($v in $order) {
+          foreach ($i in 1..3) { foreach ($v in $order) {
+            # Round 1 is the natural run on a fresh machine. The others start with nothing in memory, as after a restart.
+            if ($i -gt 1) { python probe\rc\cold.py }
             Remove-Item "$env:LOCALAPPDATA\Teleprompter" -Recurse -Force -ErrorAction SilentlyContinue
             $env:TELEPROMPTER_STALLS = "$pwd\$v\stalls-$i.txt"
             Push-Location $v
@@ -62,8 +61,11 @@ jobs:
             Pop-Location
             "ROUND $i $v"
             Select-String -Path "$v\out-$i.txt" -Pattern 'STALL|FAIL|Slowest|PASSED' | ForEach-Object Line
-            if (Test-Path "$v\stalls-$i.txt") { Get-Content "$v\stalls-$i.txt" }
+            Select-String -Path "$v\out-$i.txt" -Pattern 'CURSOR' | ForEach-Object Line
           } }
           Get-Content outside.txt, outside-errors.txt; $outside.Kill()
           foreach ($v in 'before', 'after') { "SLOW DISK $v"; python probe\rc\slowdisk.py "$v\teleprompter.exe" }
+          # Windows' own function names, for the places where the app waited inside Windows
+          $env:_NT_SYMBOL_PATH = 'srv*C:\symbols*https://msdl.microsoft.com/download/symbols'
+          foreach ($i in 1..3) { foreach ($v in $order) { if (Test-Path "$v\stalls-$i.txt") { "WHERE $i $v"; python probe\rc\names.py "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\${{ matrix.arch }}" "$v\stalls-$i.txt"; if ($LASTEXITCODE) { Get-Content "$v\stalls-$i.txt" } } } }
           exit 0
