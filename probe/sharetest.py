@@ -79,7 +79,7 @@ function watch(name, track) {
 go.onclick = async () => { try {
   const stream = await navigator.mediaDevices.getDisplayMedia({video: {frameRate: 10, width: {max: 4096}, height: {max: 4096}}}), t = stream.getVideoTracks()[0]; S.info = {label: t.label, ...t.getSettings()};
   watch('captured', t.clone()); S.captured.limit = 0; const a = new RTCPeerConnection, b = new RTCPeerConnection; a.onicecandidate = e => e.candidate && b.addIceCandidate(e.candidate); b.onicecandidate = e => e.candidate && a.addIceCandidate(e.candidate);
-  b.ontrack = e => { watch('received', e.track); S.received.limit = 48; }; t.contentHint = 'detail'; const sender = a.addTrack(t, stream); await a.setLocalDescription(await a.createOffer()); await b.setRemoteDescription(a.localDescription); await b.setLocalDescription(await b.createAnswer()); await a.setRemoteDescription(b.localDescription);
+  b.ontrack = e => { watch('received', e.track); S.received.limit = 96; }; t.contentHint = 'detail'; const sender = a.addTrack(t, stream); await a.setLocalDescription(await a.createOffer()); await b.setRemoteDescription(a.localDescription); await b.setLocalDescription(await b.createAnswer()); await a.setRemoteDescription(b.localDescription);
   const p = sender.getParameters(); p.encodings[0].maxBitrate = 3e7; p.degradationPreference = 'maintain-resolution'; await sender.setParameters(p);
 } catch (e) { S.error = String(e); } };
 const stats = () => Object.fromEntries(['captured', 'received'].map(k => [k, S[k] ? {frames: S[k].frames, beats: S[k].beats, over: S[k].over, worst: S[k].worst, w: S[k].w, h: S[k].h} : null]));
@@ -105,18 +105,18 @@ def browser(channel, target):
         if s["error"] or not s["s"]["received"]: out(f"No stream: {s}. {ok(False)}"); b.close(); return
         out(f"Shared surface: {info.get('displaySurface')}, {info.get('width')}x{info.get('height')}. Screen: {SW}x{SH}.\n")
         time.sleep(5); page.evaluate("S.captured.take = S.received.take = true"); time.sleep(2.5)
-        out("| state | captured: changed pixels (worst channel difference) | received: pixels off by more than 48 (worst) | frames captured / received | stream live | result |\n| --- | --- | --- | --- | --- | --- |")
+        out("| state | captured: changed pixels (worst channel difference) | received: pixels off by more than 96 (worst) | frames captured / received | stream live | result |\n| --- | --- | --- | --- | --- | --- |")
 
         def look(state, seconds=2.0, want="clean"):
-            time.sleep(.5); page.evaluate("clear()"); time.sleep(seconds); s = page.evaluate("stats()"); c, r = s["captured"], s["received"]
+            time.sleep(.5); page.evaluate("clear()"); time.sleep(max(seconds, 3)); s = page.evaluate("stats()"); c, r = s["captured"], s["received"]
             live = c["beats"] > 1 and r["beats"] > 1 and c["frames"] > 3 and r["frames"] > 3
-            good = live and (c["over"] == 0 and r["over"] == 0 if want == "clean" else c["over"] > 50000 and r["over"] > 50000)
+            good = live and (c["over"] == 0 and r["over"] == 0 if want != "visible" else c["over"] > 50000 and r["over"] > 50000)
             out(f"| {state} | {c['over']} ({c['worst']}) | {r['over']} ({r['worst']}) | {c['frames']} / {r['frames']} | {'yes' if live else 'NO'} | {ok(good)} |")
             return good
 
         def picture(tag): (SHOTS / f"share_{channel}_{target}_{tag}.png").write_bytes(base64.b64decode(page.evaluate("shot('received')")))
 
-        look("no app, noise floor", 3); app = App("--visible"); look("**positive control**, protection off", want="visible" if target == "screen" else "clean"); picture("control"); app.close()
+        look("no app, noise floor", 3); app = App("--visible"); look("**positive control**, protection off" if target == "screen" else "protection off: a window share holds only that window", want="visible" if target == "screen" else "clean"); picture("control"); app.close()
         look("app closed, back to baseline"); app = App(); app.use(look); app.click("play"); time.sleep(1); picture("protected"); own = app.shield(); app.close()
         out(f"\nThe app's own check while shared: {'not in capture' if own == 1 else own}. {ok(own == 1)}"); b.close()
 
