@@ -2,7 +2,7 @@
 # administrator on a machine that will be thrown away: it switches on a policy that blocks unsigned programs.
 #   Stage 'on'  : enforce Microsoft's rules as they are.
 #   Stage 'sign': also trust the test certificate, which stands in for the signature that the Store puts on the package.
-param([Parameter(Mandatory)][ValidateSet('on', 'sign')][string]$Stage, [string]$Certificate, [string[]]$Tools)
+param([Parameter(Mandatory)][ValidateSet('on', 'sign')][string]$Stage, [string]$Certificate, [string]$Tools)
 $ErrorActionPreference = 'Stop'
 $xml = "$env:TEMP\sac.xml"
 if ($Stage -eq 'on') {
@@ -19,7 +19,7 @@ if ($Stage -eq 'on') {
 }
 else {
     Add-SignerRule -FilePath $xml -CertificatePath $Certificate -User
-    $rules = foreach ($t in $Tools) { New-CIPolicyRule -DriverFilePath $t -Level Hash }      # the test programs are unsigned too
+    $rules = foreach ($t in $Tools.Split(",")) { New-CIPolicyRule -DriverFilePath $t -Level Hash }      # the test programs are unsigned too
     Merge-CIPolicy -PolicyPaths $xml -OutputFilePath $xml -Rules $rules | Out-Null
 }
 $guid = ([xml](Get-Content $xml -Raw)).SiPolicy.PolicyID
