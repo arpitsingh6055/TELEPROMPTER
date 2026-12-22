@@ -27,6 +27,8 @@ jobs:
           }
           $warnings = @(Select-String -Path rc\logs\*.log -Pattern 'warning [A-Z]+\d+')
           "$($warnings.Count) compiler warnings"; $warnings.Line
+      - name: Every colour can be read on every theme, over white and over black
+        run: python probe\rc\contrast.py
       - name: Build the test programs and the timed programs
         shell: cmd
         run: |

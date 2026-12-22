@@ -4,7 +4,15 @@ A floating script window for Windows. You can read it; screen shares, recordings
 
 ![The teleprompter over a test pattern](docs/images/app.png)
 
-Native Win32, Direct2D and DirectComposition in two source files. No runtime, no network access. [Privacy policy](PRIVACY.md).
+Native Win32, Direct2D and DirectComposition. The window is a sheet of tinted glass: on Windows 11 it blurs what is behind it, and on Windows 10, or when transparency effects are off, it is plain tinted glass. No runtime, no network access. [Privacy policy](PRIVACY.md).
+
+## The window
+
+- **Top left:** close, hide, and small or full size, as on a Mac. Hidden is not closed: Ctrl+Alt+H brings it back.
+- **Top:** Script, Write, Text, Look and Speed. Each opens its panel under the bar, and closes it again. On the right are the camera button (park under the webcam), the lock and the settings.
+- **Bottom:** the player. Back to the start, previous section, play, next section, and the microphone check. The line above it is the whole script, split at your section titles: press or drag it to go anywhere.
+- While the script runs and the pointer is elsewhere, the buttons fade back so that only the text stands out.
+- The movements stop when animation effects are off in Windows (Settings, Accessibility, Visual effects). Nothing you do ever waits for one.
 
 ## Use it
 
@@ -31,7 +39,7 @@ The list of documents is drawn inside this window, because the file window of Wi
 
 ### Check that you can be heard
 
-Press **Check mic** at the bottom left, or Ctrl+Alt+M. A wave moves with the sound that Windows gets from your microphone, and stays in view while you present, also when the window is locked.
+Press the microphone button next to play, or Ctrl+Alt+M. A wave moves with the sound that Windows gets from your microphone, and stays in view while you present, also when the window is locked.
 
 - The line next to it says what is going on: the microphone hears you, you are very quiet, too loud, muted in Windows, no sound at all, blocked by Windows, or in use by another app.
 - **Automatic** uses the microphone that your call uses, and otherwise the one Windows gives to calls. Or pick one from the list. The list shows which app is using which microphone, and you get a warning when your call uses a different one from the one you are looking at.
@@ -43,14 +51,14 @@ Press **Check mic** at the bottom left, or Ctrl+Alt+M. A wave moves with the sou
 When most of the script is points, it does not scroll by itself: Ctrl+Alt+Down goes to the next point. Set a talk length to have it scroll evenly over that time. Other scripts scroll at your reading speed.
 
 - **Text:** size up to 120, margins, left, centre or right.
-- **Look:** background strength, five text colours, four backgrounds, and mirror or flip for a glass teleprompter.
+- **Look:** background strength, five text colours, five themes (Graphite, Black, Ocean, Sakura and the light Frost), and mirror or flip for a glass teleprompter.
 - **Speed:** words per minute, a talk length that sets the speed for you, a 3-2-1 countdown, and:
   - **Follow my voice** follows the words you say. It waits when you pause or talk off the script, and finds the place again when you skip ahead or go back. It uses the English speech recognizer that ships with Windows, on this PC. If that is missing, or the script is in another language, it scrolls while you speak. Audio is never stored or sent. Use a headset if other people in the call come out of your speakers.
 - **Script, PowerPoint** loads the speaker notes of the open deck and jumps to the notes of the slide you are on. Scrolling waits at the end of each slide's notes. Edits to the notes show up by themselves.
 - **Settings:** float over your slides, a small strip, or a normal window with a taskbar button; always on top; shortcuts on or off; pause when you switch windows; and a log for a problem report, which holds none of your words and stays on this PC.
 - A locked or hidden window always keeps its own shortcut, also when shortcuts are off. If another app has taken that shortcut, the window does not lock or hide.
 - Click any line to continue from there.
-- The dot at the top left is live: green means the app looked for itself in a real screen capture and was not there. If it ever finds itself, it blanks the script and turns red.
+- The dot at the bottom left is live: green means the app looked for itself in a real screen capture and was not there. If it ever finds itself, it blanks the script and turns red.
 
 | Shortcut | Action |
 | --- | --- |

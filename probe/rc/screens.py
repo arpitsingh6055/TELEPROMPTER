@@ -141,7 +141,8 @@ if new:
     film(hud, "play", paced((lambda: c(PLAY), .1), (lambda: u.SetCursorPos(4, 900), 2.6), (lambda: c(PLAY), .5), (lambda: c(RESET), 1.0)), 5.4)
 hud.close()
 if new:
-    hud = go(TALK, PLACE.replace("360", "300") + "countdown=1\n")
+    hud = go(TALK, PLACE.replace("360", "300"))
+    hud.click(SPEED); hud.click(25); hud.click(SPEED)
     film(hud, "countdown", paced((lambda: hud.click(PLAY), 0), (lambda: u.SetCursorPos(4, 900), 3.4)), 4); hud.click(PLAY)
     hud.click(RESET)
     hud.click(WRITE); shot(hud, "a-write"); hud.click(FRESH); shot(hud, "b-outlines"); hud.close()
