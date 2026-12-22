@@ -44,15 +44,22 @@
 #include <vector>
 #include "voice.h"
 #include "mic.h"
+#include "compat.h"
+#include "diagnostics.h"
+#include "assistant_iface.h"
 using Microsoft::WRL::ComPtr;
 #ifndef WDA_EXCLUDEFROMCAPTURE
 #define WDA_EXCLUDEFROMCAPTURE 0x00000011
+#endif
+#ifndef WM_DWMCOMPOSITIONCHANGED
+#define WM_DWMCOMPOSITIONCHANGED 0x031E
 #endif
 
 // ---------- state ----------
 enum Id { NONE, RESET, FONT, OPACITY, SPEED, PLAY, PASTE, SNAP, LOCK, HIDE, CLOSE, SLIDER, DRAG, SIZE_R, SIZE_B, SIZE_RB, BODY,
     SLIDER2, LEFT_, CENTER_, RIGHT_, MIRROR, FLIP, VOICE, SLIDES, CDOWN, INK0, INK4 = INK0 + 4, PAPER0, PAPER3 = PAPER0 + 3,
-    WRITE, DONE, HEADING, BULLET, CUE, FRESH, UNDO, REDO, EDIT, TALK, REPORT, DECK, MIC, MICOFF, MIC0, MIC9 = MIC0 + 32 };      // MIC0 is Automatic, then one for each microphone
+    WRITE, DONE, HEADING, BULLET, CUE, FRESH, UNDO, REDO, EDIT, TALK, REPORT, DECK, MIC, MICOFF, MIC0, MIC9 = MIC0 + 32,
+    WINMODE, TOPMOST, HOTKEYS, FOCUSPAUSE, DIAGLOG, DIAGEXP, DIAGCLEAR };      // MIC0 is Automatic, then one for each microphone; append new IDs after MIC9 to preserve test-harness enum values
 enum Shield { UNKNOWN, HIDDEN, VISIBLE };
 struct Hit { Id id; D2D1_RECT_F r; };
 struct Section { UINT32 pos; std::wstring name; };
@@ -90,18 +97,36 @@ static struct {
     float margin = 0, length = 0, count = 0, pace = 1; int align = 0, inkId = 0, paperId = 0; bool mirror = false, flip = false, countdown = true;
     bool voice = false, slides = false, meter = false; std::wstring micId; int micTop = 0; int slide = 0; std::wstring ownRaw, ownPath; bool holding = false; bool writing = false, focus = false; HWND before = nullptr;
     D2D1_RECT_F area{}; float textX = 0, textY = 0;
+    compat::PresentationMode mode = compat::MODE_OVERLAY_HUD;
+    bool alwaysOnTop = true, globalHotkeys = true, pauseOnFocusLoss = false, identifyCallApps = true, allowSpeech = true, layeredFallback = false;
+    bool osSupported = true, dwmComposing = true; DWORD affinityVal = 0, affinityErr = 0;
+    int monitorCount = 1, hkOk = 0, hkFail = 0; DWORD lastHkErr = 0;
+    int gfxFailCount = 0; ULONGLONG lastGfxRetry = 0;
+    std::wstring osVersionStr, gfxBackend, dxgiAdapter, testId;
+    int dxgiAdapterCount = 0;
+    bool elevated = false, dxgiSoftwareAdapter = false;
+    double lastFrameRenderMs = 0.0, lastCaptureCheckMs = 0.0, lastDisplayPollMs = 0.0;
+    diag::Logger log;
+    assistant::AssistantModule assistant;
 } A;
 
 
 static ComPtr<ID3D11Device> d3d; static ComPtr<IDXGISwapChain1> chain; static ComPtr<ID2D1Factory1> d2f; static ComPtr<ID2D1Device> d2d; static ComPtr<ID2D1DeviceContext> dc;
 static ComPtr<IDCompositionDevice> comp; static ComPtr<IDCompositionTarget> compTarget; static ComPtr<IDCompositionVisual> visual;
-static ComPtr<IDWriteFactory> dw; static ComPtr<IDWriteTextFormat> fUi, fUiBold, fIcon, fTimer, fNotice, fBig; static ComPtr<IDWriteTextLayout> script; static ComPtr<ID2D1SolidColorBrush> br;
+static ComPtr<IDWriteFactory> dw; static ComPtr<IDWriteTextFormat> fUi, fUiBold, fIcon, fTimer, fNotice, fBig; static ComPtr<IDWriteTextLayout> script; static ComPtr<ID2D1SolidColorBrush> br, amberBr;
+static ComPtr<ID2D1LinearGradientBrush> scriptGrad, amberGrad;
+static int gradInkId = -1; static float gradSize = -1, gradTop = -1, gradBot = -1; static bool gradScriptDirty = true;
+#ifdef CAPTURE_CONTROL
+static int testLose = 0, testFailInit = 0; static HRESULT testFrame = S_OK;      // the tests lose the graphics device on purpose: 1 while drawing, 2 while resizing; the next testFailInit attempts to make a new one fail
+#endif
+static HDC dotMemDc = nullptr; static HBITMAP dotBmp = nullptr;
 static std::wstring uiFont, iconFont;
+static double qpcMs(LARGE_INTEGER t0, LARGE_INTEGER t1) { static LARGE_INTEGER freq{}; if (!freq.QuadPart) QueryPerformanceFrequency(&freq); return freq.QuadPart ? (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / freq.QuadPart : 0.0; }
 
 static float W() { RECT r; GetClientRect(A.h, &r); return r.right * 96.f / A.dpi; }
 static float H() { RECT r; GetClientRect(A.h, &r); return r.bottom * 96.f / A.dpi; }
 static void toast(const std::wstring& t) { A.toast = t; A.toastEnd = GetTickCount64() + 2600; A.dirty = true; }
-static bool concealed() { return A.mirrored || A.remote || (!showInCaptures && (!A.flagOk || A.shield == VISIBLE)); }
+static bool concealed() { return A.mirrored || A.remote || (!showInCaptures && (!A.osSupported || !A.dwmComposing || !A.flagOk || A.shield == VISIBLE)); }
 
 // ---------- script ----------
 static const wchar_t* SAMPLE =
@@ -118,6 +143,7 @@ static void buildLayout() {
     f->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, A.size * 1.42f, A.size * 1.08f); f->SetTextAlignment(A.align == 1 ? DWRITE_TEXT_ALIGNMENT_CENTER : A.align == 2 ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING);
     script.Reset(); dw->CreateTextLayout(A.text.c_str(), (UINT32)A.text.size(), f.Get(), w, 1e6f, &script); if (!script) return;
     for (auto& r : A.ranges) { DWRITE_TEXT_RANGE t{r.pos, r.len}; script->SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, t); if (r.kind != DOTS_) script->SetFontSize(A.size * (r.kind == HEADS ? 0.62f : 0.72f), t); }
+    gradScriptDirty = true;
     DWRITE_TEXT_METRICS m; script->GetMetrics(&m); A.layoutH = std::max(1.f, m.height); A.scroll = A.target = keep * A.layoutH; A.dirty = true; rowsChanged();
 }
 static size_t bulletAt(const std::wstring& l) { size_t k = l.find_first_not_of(L" \t"); return k != std::wstring::npos && wcschr(L"-*\u2022\u2013", l[k]) && (k + 1 == l.size() || l[k + 1] == L' ') ? k : std::wstring::npos; }      // "- text" is a speaking point
@@ -199,16 +225,29 @@ static bool openPath(const std::wstring& p, bool reload = false) {
     float keep = reload && A.layoutH > 1 ? A.scroll / A.layoutH : 0; setScript(t); A.scroll = A.target = keep * A.layoutH; A.path = p; A.stamp = ft; toast(reload ? L"Script updated from file" : L"Script loaded"); return true;
 }
 static std::atomic<bool> pasting{false};
+static std::atomic<DWORD> pasteErr{0};
 static void paste() {      // another program can hold the clipboard for seconds, so it is read on a worker thread
-    if (pasting.exchange(true)) return; toast(L"Reading the clipboard");
+    if (pasting.exchange(true)) return; toast(L"Reading the clipboard"); pasteErr = 0;
     std::thread([](HWND h) {
-        auto t = new std::wstring; bool open = false; for (int i = 0; i < 20 && !(open = OpenClipboard(nullptr) != 0); i++) Sleep(50);
+        auto t = new std::wstring; bool open = false; DWORD err = 0;
+        for (int i = 0; i < 20; i++) {
+            SetLastError(0);
+            if ((open = OpenClipboard(nullptr) != 0)) break;
+            err = GetLastError();
+            Sleep(50);
+        }
         if (open) { if (HANDLE m = GetClipboardData(CF_UNICODETEXT)) if (auto* p = (const wchar_t*)GlobalLock(m)) { *t = p; GlobalUnlock(m); } CloseClipboard(); }
+        else pasteErr = err;
         pasting = false; if (!PostMessageW(h, WM_APP + 12, open, (LPARAM)t)) delete t;
     }, A.h).detach();
 }
 static void onPaste(bool open, std::wstring* p) {
-    std::wstring t = std::move(*p); delete p; if (!open) return toast(L"The clipboard is busy, try again");
+    std::wstring t = std::move(*p); delete p;
+    if (!open) {
+        DWORD err = pasteErr.load();
+        A.log.record("warning", "clipboard", "OpenClipboard failed during paste", err);
+        return toast(err == ERROR_ACCESS_DENIED ? L"Clipboard access restricted by Windows policy" : L"The clipboard is busy, try again");
+    }
     if (t.find_first_not_of(L" \r\n\t") == std::wstring::npos) return toast(L"Copy some text first, then press paste");
     if (A.writing) return insertText(t);
     remember(A.slides ? A.ownRaw : A.raw); leaveSlides(false); A.path.clear(); setScript(t); writeFile(dataDir() + L"\\script.txt", A.raw); wchar_t b[64]; swprintf(b, 64, L"Pasted %d words", A.words); toast(b);
@@ -222,42 +261,111 @@ static void save() {
     auto put = [&](const wchar_t* k, const wchar_t* v) { auto it = saved.find(k); if (it != saved.end() && it->second == v) return; if (WritePrivateProfileStringW(L"hud", k, v, f.c_str())) saved[k] = v; };
     swprintf(b, 128, L"%ld %ld %ld %ld", r.left, r.top, r.right - r.left, r.bottom - r.top); put(L"rect", b);
     swprintf(b, 128, L"%d", (int)A.size); put(L"size", b); swprintf(b, 128, L"%d", (int)std::lround(A.alpha * 100)); put(L"opacity", b); swprintf(b, 128, L"%d", (int)A.wpm); put(L"wpm", b);
-    const struct { const wchar_t* k; int v; } more[] = {{L"margin", (int)A.margin}, {L"length", (int)A.length}, {L"align", A.align}, {L"ink", A.inkId}, {L"paper", A.paperId}, {L"mirror", A.mirror}, {L"flip", A.flip}, {L"countdown", A.countdown}, {L"meter", A.meter}};
+    const struct { const wchar_t* k; int v; } more[] = {
+        {L"margin", (int)A.margin}, {L"length", (int)A.length}, {L"align", A.align}, {L"ink", A.inkId},
+        {L"paper", A.paperId}, {L"mirror", A.mirror}, {L"flip", A.flip}, {L"countdown", A.countdown},
+        {L"meter", A.meter}, {L"mode", (int)A.mode}, {L"topmost", A.alwaysOnTop},
+        {L"hotkeys", A.globalHotkeys}, {L"pauseonblur", A.pauseOnFocusLoss}, {L"callapps", A.identifyCallApps}, {L"voiceallowed", A.allowSpeech}
+    };
     for (auto& m : more) { swprintf(b, 128, L"%d", m.v); put(m.k, b); }
     put(L"mic", A.micId.c_str()); put(L"file", (A.slides ? A.ownPath : A.path).c_str()); writeFile(dataDir() + L"\\script.txt", A.slides ? A.ownRaw : A.raw);
 }
 
 // ---------- capture protection ----------
+static void syncDiagSnapshot();
 static void protect() {
-#ifdef CAPTURE_CONTROL
-    if (showInCaptures) { SetWindowDisplayAffinity(A.h, WDA_NONE); A.flagOk = false; return; }
-#endif
-    DWORD a = 0; SetWindowDisplayAffinity(A.h, WDA_EXCLUDEFROMCAPTURE); A.flagOk = GetWindowDisplayAffinity(A.h, &a) && a == WDA_EXCLUDEFROMCAPTURE;
+    compat::AffinityResult r = compat::applyStrictCaptureExclusion(A.h, showInCaptures);
+    bool wasOk = A.flagOk;
+    A.osSupported = r.osSupported;
+    A.dwmComposing = r.dwmComposing;
+    A.affinityVal = r.actual;
+    A.affinityErr = r.lastError;
+    A.flagOk = r.verified;
+    if (!showInCaptures && !A.flagOk) {
+        A.playing = false;
+        A.log.record("error", "capture_affinity",
+            !r.osSupported ? "OS build < 19041 does not support WDA_EXCLUDEFROMCAPTURE"
+            : !r.dwmComposing ? "DWM composition disabled; capture exclusion unavailable"
+            : "SetWindowDisplayAffinity/GetWindowDisplayAffinity verification failed",
+            r.lastError);
+    } else if (!wasOk && A.flagOk) {
+        A.log.record("recovery", "capture_affinity", "WDA_EXCLUDEFROMCAPTURE established and verified");
+    }
+    syncDiagSnapshot();
 }
 static const D2D1_COLOR_F DOTS[3][2] = {{{.60f, .64f, .70f, 1}, {.52f, .56f, .62f, 1}}, {{.24f, .86f, .60f, 1}, {.20f, .76f, .52f, 1}}, {{1, .36f, .34f, 1}, {.88f, .28f, .26f, 1}}};
 static void checkCapture() {
+    LARGE_INTEGER tc0, tc1; QueryPerformanceCounter(&tc0);
+    // Re-verify affinity from OS on every poll in case DWM or external state reset it, even if the dot is covered.
+    if (!showInCaptures) {
+        DWORD cur = 0;
+        bool okAff = GetWindowDisplayAffinity(A.h, &cur) != FALSE;
+        bool compNow = compat::isDwmComposing();
+        if (!okAff || cur != WDA_EXCLUDEFROMCAPTURE || !compNow) {
+            A.affinityVal = cur;
+            A.dwmComposing = compNow;
+            A.flagOk = false;
+            A.playing = false;
+            A.log.record("warning", "capture_affinity", "Display affinity or DWM changed; re-applying exclusion", GetLastError());
+            protect();
+        }
+    }
     // The status dot alternates between two shades. Seeing the current shade in a screen capture twice running means this window is being captured.
     if (!A.hidden) {
         POINT p{(LONG)std::lround(A.dot.x * A.dpi / 96), (LONG)std::lround(A.dot.y * A.dpi / 96)}; ClientToScreen(A.h, &p);
-        HDC s = GetDC(nullptr), m = CreateCompatibleDC(s); HBITMAP b = CreateCompatibleBitmap(s, 1, 1); auto o = SelectObject(m, b); BOOL ok = BitBlt(m, 0, 0, 1, 1, s, p.x, p.y, SRCCOPY); COLORREF c = ok ? GetPixel(m, 0, 0) : CLR_INVALID;
-        SelectObject(m, o); DeleteObject(b); DeleteDC(m); ReleaseDC(nullptr, s);
-        if (c != CLR_INVALID) {
-            auto& d = DOTS[A.shield][A.phase]; auto near8 = [](float f, int v) { return std::abs((int)std::lround(f * 255) - v) <= 7; }; bool match = near8(d.r, GetRValue(c)) && near8(d.g, GetGValue(c)) && near8(d.b, GetBValue(c));
-            if (match) { A.seen++; A.unseen = 0; } else { A.unseen++; A.seen = 0; }
-            Shield was = A.shield; if (A.seen >= 2) A.shield = VISIBLE; else if (A.unseen >= 2) A.shield = HIDDEN;
-            if (was != A.shield) { A.seen = A.unseen = 0; if (A.shield == VISIBLE && !showInCaptures) { protect(); A.playing = false; } }
+        if (MonitorFromPoint(p, MONITOR_DEFAULTTONULL)) {
+            HDC s = GetDC(nullptr);
+            COLORREF c = CLR_INVALID;
+            if (s) {
+                if (!dotMemDc) dotMemDc = CreateCompatibleDC(s);
+                if (!dotBmp) dotBmp = CreateCompatibleBitmap(s, 1, 1);
+                if (dotMemDc && dotBmp) {
+                    auto o = SelectObject(dotMemDc, dotBmp);
+                    if (BitBlt(dotMemDc, 0, 0, 1, 1, s, p.x, p.y, SRCCOPY)) c = GetPixel(dotMemDc, 0, 0);
+                    SelectObject(dotMemDc, o);
+                }
+                ReleaseDC(nullptr, s);
+            }
+            if (c != CLR_INVALID) {
+                auto& d = DOTS[A.shield][A.phase]; auto near8 = [](float f, int v) { return std::abs((int)std::lround(f * 255) - v) <= 7; }; bool match = near8(d.r, GetRValue(c)) && near8(d.g, GetGValue(c)) && near8(d.b, GetBValue(c));
+                if (match) { A.seen++; A.unseen = 0; } else { A.unseen++; A.seen = 0; }
+                Shield was = A.shield; if (A.seen >= 2) A.shield = VISIBLE; else if (A.unseen >= 2) A.shield = HIDDEN;
+                if (was != A.shield) {
+                    A.seen = A.unseen = 0;
+                    if (A.shield == VISIBLE && !showInCaptures) {
+                        A.log.record("warning", "capture_self_check", "Status dot detected in screen capture; blanking script and re-applying affinity");
+                        protect(); A.playing = false;
+                    } else if (was == VISIBLE && A.shield == HIDDEN) {
+                        A.log.record("recovery", "capture_self_check", "Status dot no longer visible in screen capture");
+                    }
+                }
+            }
         }
     }
     A.phase ^= 1; A.dirty = true;
+    QueryPerformanceCounter(&tc1); A.lastCaptureCheckMs = qpcMs(tc0, tc1);
 }
 static void checkDisplays() {
-    UINT32 np = 0, nm = 0; bool mir = pretendDuplicated;
-    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) == ERROR_SUCCESS && np) {
-        std::vector<DISPLAYCONFIG_PATH_INFO> p(np); std::vector<DISPLAYCONFIG_MODE_INFO> m(nm);
-        if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, p.data(), &nm, m.data(), nullptr) == ERROR_SUCCESS)
-            for (UINT32 i = 0; i < np; i++) for (UINT32 j = i + 1; j < np; j++) { auto &a = p[i].sourceInfo, &b = p[j].sourceInfo; if (a.id == b.id && a.adapterId.LowPart == b.adapterId.LowPart && a.adapterId.HighPart == b.adapterId.HighPart) mir = true; }
+    LARGE_INTEGER td0, td1; QueryPerformanceCounter(&td0);
+    compat::DisplayTopology topo = compat::inspectDisplays(pretendDuplicated);
+    int monCnt = std::max(1, (int)topo.monitors.size());
+    if (topo.displayConfigStatus != ERROR_SUCCESS) {
+        A.log.record("warning", "display", "QueryDisplayConfig returned non-success status", (DWORD)topo.displayConfigStatus);
     }
-    bool rem = GetSystemMetrics(SM_REMOTESESSION) != 0; if (mir != A.mirrored || rem != A.remote) { A.mirrored = mir; A.remote = rem; if (mir || rem) A.playing = false; A.dirty = true; }
+    if (topo.duplicated != A.mirrored || topo.remoteSession != A.remote || monCnt != A.monitorCount) {
+        A.mirrored = topo.duplicated;
+        A.remote = topo.remoteSession;
+        A.monitorCount = monCnt;
+        if (A.mirrored || A.remote) {
+            A.playing = false;
+            A.log.record("warning", "display", A.mirrored ? "Duplicated display detected; script concealed" : "Remote session detected; script concealed");
+        } else {
+            A.log.record("info", "display", "Display topology updated cleanly");
+        }
+        A.dirty = true;
+    }
+    QueryPerformanceCounter(&td1); A.lastDisplayPollMs = qpcMs(td0, td1);
+    syncDiagSnapshot();
 }
 
 // ---------- following the voice ----------
@@ -285,8 +393,11 @@ static void listenThread(int run, HWND h, ComPtr<voice::Pipe> pipe) {
 #ifdef CAPTURE_CONTROL
     if (GetEnvironmentVariableW(L"TELEPROMPTER_NOWORDS", nullptr, 0)) return;      // to compare with following by loudness alone
 #endif
+    if (!A.allowSpeech) { A.log.record("info", "speech", "On-device SAPI speech recognition disabled by configuration; using loudness gate"); return; }
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    { voice::Listener l; int seen = -1; if (SUCCEEDED(l.start(pipe.Get()))) for (bool on = true; on && micRun == run;) {
+    { voice::Listener l; int seen = -1; HRESULT startHr = l.start(pipe.Get());
+      if (FAILED(startHr)) { A.log.record("warning", "speech", "SAPI recognizer unavailable; falling back to loudness gate", 0, startHr); }
+      else for (bool on = true; on && micRun == run;) {
         if (int now = scriptRun; now != seen) { std::vector<std::wstring> w; { std::lock_guard<std::mutex> g(wordLock); w = wordList; } bool ok = !w.empty() && SUCCEEDED(l.listenFor(w)); seen = now; if (micRun == run) listening = ok; }
         on = l.poll(50, [&](const voice::Heard& x) { auto m = new voice::Heard(x); if (!PostMessageW(h, WM_APP + 14, MAKEWPARAM(run, seen), (LPARAM)m)) delete m; }); if (on && listening && micRun == run) l.wake(speaking);
     } if (micRun == run) listening = false; }
@@ -308,7 +419,8 @@ static void watchMics(int run) {
             mic::choose(s, chosen);
         } else
 #endif
-        if (en) s = mic::scan(en.Get(), chosen);
+        if (en) s = mic::scan(en.Get(), chosen, A.identifyCallApps);
+        if (s.accessDenied > 0) A.log.record("warning", "mic", "OpenProcess denied for one or more audio session processes", ERROR_ACCESS_DENIED);
         { std::lock_guard<std::mutex> l(micLock); if (micRun == run && chosen == micChosen) { mics = std::move(s); micReady = run; } } A.dirty = true;
         for (int i = 0; i < 25 && micRun == run && !micNudge; i++) Sleep(20);
         micNudge = false;
@@ -388,6 +500,41 @@ static Says micSays() {
     return r;
 }
 static bool wrong(Verdict v) { return v >= BLOCKED && v <= FAINT; }
+static void syncDiagSnapshot() {
+    diag::Snapshot s;
+    s.osVersion = diag::Logger::narrow(A.osVersionStr);
+    s.testId = diag::Logger::narrow(A.testId);
+    s.elevated = A.elevated;
+    s.dwmComposing = A.dwmComposing;
+    s.remoteSession = A.remote;
+    s.displayDuplicated = A.mirrored;
+    s.monitorCount = A.monitorCount;
+    s.dpi = A.dpi;
+    s.graphicsBackend = diag::Logger::narrow(A.gfxBackend);
+    s.dxgiAdapter = diag::Logger::narrow(A.dxgiAdapter);
+    s.dxgiAdapterCount = A.dxgiAdapterCount;
+    s.dxgiSoftwareAdapter = A.dxgiSoftwareAdapter;
+    s.presentationMode = diag::Logger::narrow(compat::modeName(A.mode));
+    s.alwaysOnTop = A.alwaysOnTop;
+    s.displayAffinity = A.affinityVal;
+    s.captureFlagVerified = A.flagOk;
+    s.captureSelfCheckVisible = (A.shield == VISIBLE);
+    s.globalHotkeysEnabled = A.globalHotkeys;
+    s.hotkeysRegistered = A.hkOk;
+    s.hotkeysFailed = A.hkFail;
+    s.lastHotkeyError = A.lastHkErr;
+    s.micActive = A.meter || A.voice;
+    if (s.micActive) {
+        Says q = micSays();
+        s.micVerdict = diag::Logger::narrow(q.head);
+    } else {
+        s.micVerdict = "off";
+    }
+    s.lastFrameRenderMs = A.lastFrameRenderMs;
+    s.lastCaptureCheckMs = A.lastCaptureCheckMs;
+    s.lastDisplayPollMs = A.lastDisplayPollMs;
+    A.log.updateSnapshot(s);
+}
 
 // Words lead once they have been recognized a few times. Until then a short silence of matches is taken for a voice or a
 // language that the recognizer does not get, and loudness leads.
@@ -507,10 +654,27 @@ static void setSlides(bool on) { if (!on) { leaveSlides(true); toast(L"Back to y
 static float slideEnd() { return A.slides && A.slide && A.slide < (int)A.sections.size() ? std::max(posY(A.sections[A.slide - 1].pos), posY(A.sections[A.slide].pos) - A.size * 2.2f) : A.layoutH; }
 
 // ---------- modes ----------
+static void registerKeys(bool typing = false);
+static void applyModeStyles() {
+    DWORD err = 0;
+    bool fallback = false;
+    compat::applyWindowStyles(A.h, A.mode, A.writing, A.alwaysOnTop, A.locked || A.hidden, fallback, err);
+    if (fallback && !A.layeredFallback) {
+        A.log.record("recovery", "window_style", "WS_EX_LAYERED+WS_EX_TRANSPARENT rejected by OS/DComp; fell back to WM_NCHITTEST HTTRANSPARENT", err);
+    }
+    A.layeredFallback = fallback;
+    if (!showInCaptures) protect();
+}
 static void clickThrough(bool on) {
-    LONG_PTR ex = GetWindowLongPtrW(A.h, GWL_EXSTYLE); const LONG_PTR bits = WS_EX_LAYERED | WS_EX_TRANSPARENT;
-    SetWindowLongPtrW(A.h, GWL_EXSTYLE, on ? ex | bits : ex & ~bits); if (on) SetLayeredWindowAttributes(A.h, 0, 255, LWA_ALPHA);
-    DWORD a = 0; if (!showInCaptures && (!GetWindowDisplayAffinity(A.h, &a) || a != WDA_EXCLUDEFROMCAPTURE)) protect();
+    DWORD err = 0;
+    bool fallback = false;
+    compat::applyWindowStyles(A.h, A.mode, A.writing, A.alwaysOnTop, on, fallback, err);
+    if (fallback && !A.layeredFallback) {
+        A.log.record("recovery", "click_through", "SetLayeredWindowAttributes failed; using HTTRANSPARENT fallback", err);
+    }
+    A.layeredFallback = fallback;
+    DWORD a = 0;
+    if (!showInCaptures && (!GetWindowDisplayAffinity(A.h, &a) || a != WDA_EXCLUDEFROMCAPTURE)) protect();
 }
 static void setLock(bool on) { finishWrite(); A.locked = on; A.panel = A.hover = A.press = NONE; clickThrough(on || A.hidden); if (!on) toast(L"Unlocked"); A.dirty = true; }
 static void setHidden(bool on) { finishWrite(); A.hidden = on; A.panel = A.hover = A.press = NONE; clickThrough(on || A.locked); A.seen = A.unseen = 0; A.dirty = true; }
@@ -527,17 +691,45 @@ static void step(int dir) {      // to the next or previous point or heading
 }
 static int pointNow() { int n = 0; for (auto& r : A.ranges) if (r.kind == DOTS_ && posY(r.pos) <= A.target + 2) n++; return n; }
 static void snap() {
-    MONITORINFO mi{sizeof mi}; GetMonitorInfoW(MonitorFromWindow(A.h, MONITOR_DEFAULTTONEAREST), &mi); RECT r; GetWindowRect(A.h, &r); int w = r.right - r.left;
-    SetWindowPos(A.h, HWND_TOPMOST, (mi.rcMonitor.left + mi.rcMonitor.right - w) / 2, mi.rcMonitor.top + MulDiv(4, A.dpi, 96), 0, 0, SWP_NOSIZE | SWP_NOACTIVATE); toast(L"Parked under the camera");
+    MONITORINFO mi{sizeof mi}; GetMonitorInfoW(MonitorFromWindow(A.h, MONITOR_DEFAULTTONEAREST), &mi);
+    RECT r; GetWindowRect(A.h, &r); int w = r.right - r.left;
+    int dpiNow = (int)GetDpiForWindow(A.h); if (dpiNow > 0) A.dpi = (UINT)dpiNow;
+    HWND insertAfter = A.alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST;
+    int x = (mi.rcWork.left + mi.rcWork.right - w) / 2;
+    int y = mi.rcWork.top + MulDiv(4, A.dpi, 96);
+    SetWindowPos(A.h, insertAfter, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+    toast(L"Parked under the camera");
+}
+static void cyclePresentationMode() {
+    A.mode = (compat::PresentationMode)(((int)A.mode + 1) % 3);
+    if (A.mode == compat::MODE_STANDARD_WIN) {
+        A.alwaysOnTop = false;
+    } else if (A.mode == compat::MODE_COMPACT_BAR) {
+        A.alwaysOnTop = true;
+        RECT r; GetWindowRect(A.h, &r);
+        int targetH = MulDiv(260, A.dpi, 96);
+        SetWindowPos(A.h, HWND_TOPMOST, r.left, r.top, r.right - r.left, targetH, SWP_NOACTIVATE);
+    } else {
+        A.alwaysOnTop = true;
+    }
+    applyModeStyles();
+    if (A.mode == compat::MODE_STANDARD_WIN) {
+        SetForegroundWindow(A.h);
+        SetFocus(A.h);
+    }
+    A.log.record("info", "presentation_mode", std::string("Switched mode to ") + diag::Logger::narrow(compat::modeName(A.mode)));
+    syncDiagSnapshot();
+    save();
+    toast(std::wstring(L"Mode: ") + compat::modeName(A.mode));
 }
 struct Slide { const wchar_t* name; float* v; float lo, hi; };
-static Slide sliderAt(int row) {      // each panel has one or two sliders, then a row of buttons
+static Slide sliderAt(int row) {      // each panel has one or two sliders, then rows of buttons
     if (A.panel == FONT) return row ? Slide{L"Margins", &A.margin, 0, MARGIN_MAX} : Slide{L"Text size", &A.size, TEXT_MIN, TEXT_MAX};
     if (A.panel == OPACITY && !row) return {L"Background", &A.alpha, ALPHA_MIN, 1};
     if (A.panel == SPEED) return row ? Slide{L"Talk length", &A.length, 0, LENGTH_MAX} : Slide{L"Speed", &A.wpm, WPM_MIN, WPM_MAX};
     return {nullptr, nullptr, 0, 1};
 }
-static int panelRows() { return A.panel == NONE || A.panel == MIC ? 0 : A.panel == OPACITY ? 2 : 3; }
+static int panelRows() { return A.panel == NONE || A.panel == MIC ? 0 : A.panel == OPACITY ? 3 : A.panel == SPEED ? 4 : 3; }
 static D2D1_RECT_F track(int row) { float cy = BAR + 4 + ROW * row + ROW / 2; return D2D1::RectF(PAD + 108, cy - 2, W() - PAD - 84, cy + 2); }
 static void fitLength() {
     if (A.length < 1 || !A.words) return; if (A.byPoint) { wchar_t b[64]; swprintf(b, 64, L"%d points spread over %d min", A.points, (int)A.length); return toast(b); } float need = A.words / A.length; A.wpm = std::clamp(std::round(need), WPM_MIN, WPM_MAX); wchar_t b[96];
@@ -553,8 +745,35 @@ static void act(Id id) {
     switch (id) {
     case RESET: reset(); break; case PLAY: play(); break; case PASTE: paste(); break; case SNAP: snap(); break; case LOCK: setLock(true); break; case HIDE: setHidden(true); break;
     case CLOSE: DestroyWindow(A.h); break; case FONT: case OPACITY: case SPEED: A.panel = A.panel == id ? NONE : id; break;
-    case LEFT_: case CENTER_: case RIGHT_: A.align = id - LEFT_; buildLayout(); break; case MIRROR: A.mirror = !A.mirror; break; case FLIP: A.flip = !A.flip; break;
-    case VOICE: setVoice(!A.voice); break; case SLIDES: setSlides(!A.slides); break; case CDOWN: A.countdown = !A.countdown; break; default: if (id >= WRITE) writeAct(id); break;
+    case LEFT_: case CENTER_: case RIGHT_: A.align = id - LEFT_; buildLayout(); A.log.record("info", "config", "Text alignment changed"); break;
+    case MIRROR: A.mirror = !A.mirror; A.log.record("info", "config", A.mirror ? "Mirror enabled" : "Mirror disabled"); break;
+    case FLIP: A.flip = !A.flip; A.log.record("info", "config", A.flip ? "Flip enabled" : "Flip disabled"); break;
+    case VOICE: setVoice(!A.voice); A.log.record("info", "config", A.voice ? "Follow my voice enabled" : "Follow my voice disabled"); break;
+    case SLIDES: setSlides(!A.slides); A.log.record("info", "config", A.slides ? "PowerPoint notes enabled" : "PowerPoint notes disabled"); break;
+    case CDOWN: A.countdown = !A.countdown; A.log.record("info", "config", A.countdown ? "Countdown enabled" : "Countdown disabled"); break;
+    case WINMODE: cyclePresentationMode(); break;
+    case TOPMOST: A.alwaysOnTop = !A.alwaysOnTop; applyModeStyles(); save(); A.log.record("info", "config", A.alwaysOnTop ? "Always on top enabled" : "Always on top disabled"); toast(A.alwaysOnTop ? L"Always on top: On" : L"Always on top: Off"); break;
+    case HOTKEYS: A.globalHotkeys = !A.globalHotkeys; registerKeys(A.focus && A.writing); save(); A.log.record("info", "config", A.globalHotkeys ? "Global hotkeys enabled" : "Global hotkeys disabled"); toast(A.globalHotkeys ? L"Global hotkeys: On" : L"Global hotkeys: Off (local keys active)"); break;
+    case FOCUSPAUSE: A.pauseOnFocusLoss = !A.pauseOnFocusLoss; save(); A.log.record("info", "config", A.pauseOnFocusLoss ? "Pause on focus loss enabled" : "Pause on focus loss disabled"); toast(A.pauseOnFocusLoss ? L"Pause on focus loss: On" : L"Pause on focus loss: Off"); break;
+    case DIAGLOG: A.log.setEnabled(!A.log.isEnabled()); A.log.record("info", "config", "Diagnostics logging enabled"); syncDiagSnapshot(); toast(A.log.isEnabled() ? L"Diagnostics logging: On (local only)" : L"Diagnostics logging: Off"); break;
+    case DIAGEXP: {
+        bool was = A.log.isEnabled();
+        if (!was) A.log.setEnabled(true);
+        syncDiagSnapshot();
+        std::wstring d = dataDir();
+        bool okJson = A.log.exportJsonFile(d + L"\\diagnostics.json");
+        bool okCsv = A.log.exportCsvFile(d + L"\\diagnostics.csv");
+        if (!was) A.log.setEnabled(false);
+        toast(okJson && okCsv ? L"Exported diagnostics.json + .csv + .sha256" : L"Could not export diagnostics");
+        break;
+    }
+    case DIAGCLEAR: {
+        A.log.clearEvents();
+        bool ok = diag::Logger::deleteDiagnosticsFiles(dataDir());
+        toast(ok ? L"Cleared local diagnostics and exports" : L"Some diagnostic files could not be deleted");
+        break;
+    }
+    default: if (id >= WRITE) writeAct(id); break;
     }
     if (id >= INK0 && id <= INK4) A.inkId = id - INK0; if (id >= PAPER0 && id <= PAPER3) A.paperId = id - PAPER0; if (id >= LEFT_ && id <= PAPER3) save();
     A.dirty = true;
@@ -563,14 +782,20 @@ static void goTo(float x, float y) {      // continue from the clicked line
     if (concealed() || !script) return; if (A.mirror) x = W() - x; if (A.flip) y = A.area.top + A.area.bottom - y; BOOL in, tr; DWRITE_HIT_TEST_METRICS m; if (SUCCEEDED(script->HitTestPoint(x - A.textX, y - A.textY + A.scroll, &tr, &in, &m))) { A.target = std::clamp(m.top, 0.f, A.layoutH); A.dirty = true; }
 }
 static void rescue() {      // a monitor that was unplugged must not take the window with it
-    RECT r; GetWindowRect(A.h, &r); POINT c{(r.left + r.right) / 2, r.top + 20}; if (MonitorFromPoint(c, MONITOR_DEFAULTTONULL)) return; snap(); toast(L"Moved back onto this display");
+    bool moved = false;
+    compat::clampWindowToWorkArea(A.h, MulDiv((int)MIN_W, A.dpi, 96), MulDiv((int)MIN_H, A.dpi, 96), moved);
+    if (moved) {
+        A.log.record("recovery", "display", "Window clamped back onto active monitor work area");
+        toast(L"Moved back onto this display");
+    }
 }
 static const wchar_t* hintFor(Id id) {
     switch (id) {
     case RESET: return L"Back to the start and clear the timer   Ctrl+Alt+R"; case WRITE: return L"Type your speaking points   Ctrl+Alt+W"; case DONE: return L"Back to reading   Esc"; case HEADING: return L"Make this line a section title"; case BULLET: return L"Make this line a speaking point"; case CUE: return L"Add a note to yourself. It is not counted as spoken"; case FRESH: return L"Start a new script. Undo brings this one back";
     case UNDO: return L"Undo   Ctrl+Z"; case REDO: return L"Redo   Ctrl+Y"; case TALK: return L"Opening, three points, close"; case REPORT: return L"Question, finding, evidence, recommendation, next step"; case DECK: return L"One place to write for each slide of the open deck"; case MIC: return micOn() ? L"Choose the microphone   Ctrl+Alt+M turns this on and off" : L"See if your microphone hears you   Ctrl+Alt+M"; case MICOFF: return L"Stop listening to the microphone";
-    case FONT: return L"Size, margins and alignment"; case OPACITY: return L"Colours, background, mirror and flip"; case SPEED: return L"Speed, talk length, voice and PowerPoint";
+    case FONT: return L"Size, margins and alignment"; case OPACITY: return L"Colours, background, mirror, flip and window mode"; case SPEED: return L"Speed, talk length, voice, PowerPoint and diagnostics";
     case MIRROR: return L"Left to right, for a glass teleprompter"; case FLIP: return L"Upside down, for a glass teleprompter"; case VOICE: return L"Follow the words you say. Audio stays on this PC and is never stored"; case SLIDES: return L"Show the notes of the slide you are on"; case CDOWN: return L"Count 3, 2, 1 before the script starts";
+    case WINMODE: return L"Switch between Overlay HUD, Standard Window, and Compact Bar"; case TOPMOST: return L"Toggle always-on-top window placement"; case HOTKEYS: return L"Enable or disable system-wide Ctrl+Alt shortcuts"; case FOCUSPAUSE: return L"Pause scrolling automatically when another window takes focus"; case DIAGLOG: return L"Local-only runtime diagnostics (OFF by default, no script text)"; case DIAGEXP: return L"Export verified JSON + CSV diagnostics with SHA-256 checksums"; case DIAGCLEAR: return L"Clear diagnostic buffer and delete exported log files";
     case PLAY: return L"Play or pause   Ctrl+Alt+Space"; case BODY: return A.playing ? nullptr : L"Click a line to continue from there"; case PASTE: return A.writing ? L"Paste here   Ctrl+V" : L"Use the copied text as the script"; case SNAP: return L"Park under the camera   Ctrl+Alt+C"; case LOCK: return L"Let clicks pass through   Ctrl+Alt+L";
     case HIDE: return L"Hide or show this window   Ctrl+Alt+H"; case CLOSE: return L"Close the teleprompter"; default: return id >= INK0 && id <= INK4 ? INKS[id - INK0].name : id >= PAPER0 && id <= PAPER3 ? PAPERS[id - PAPER0].name : nullptr;
     }
@@ -579,13 +804,30 @@ static const wchar_t* hintFor(Id id) {
 // ---------- drawing ----------
 static bool hasFont(const wchar_t* n) { ComPtr<IDWriteFontCollection> c; dw->GetSystemFontCollection(&c); UINT32 i; BOOL e = FALSE; c->FindFamilyName(n, &i, &e); return e; }
 static bool initGraphics() {
-    UINT fl = D3D11_CREATE_DEVICE_BGRA_SUPPORT; if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, fl, nullptr, 0, D3D11_SDK_VERSION, &d3d, nullptr, nullptr)) && FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, fl, nullptr, 0, D3D11_SDK_VERSION, &d3d, nullptr, nullptr))) return false;
+#ifdef CAPTURE_CONTROL
+    if (testFailInit > 0) { testFailInit--; return false; }
+#endif
+    compat::DxgiAdapterSummary dxSum = compat::inspectDxgiAdapters();
+    A.dxgiAdapter = dxSum.primaryDescription;
+    A.dxgiAdapterCount = dxSum.adapterCount;
+    A.dxgiSoftwareAdapter = dxSum.primaryIsSoftware;
+    UINT fl = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, fl, nullptr, 0, D3D11_SDK_VERSION, &d3d, nullptr, nullptr);
+    if (SUCCEEDED(hr)) {
+        A.gfxBackend = L"D3D11_HARDWARE";
+    } else {
+        A.log.record("warning", "graphics", "Hardware D3D11 device failed; trying WARP software adapter", 0, hr);
+        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, fl, nullptr, 0, D3D11_SDK_VERSION, &d3d, nullptr, nullptr);
+        if (FAILED(hr)) { A.log.record("error", "graphics", "WARP D3D11 device creation failed", 0, hr); return false; }
+        A.gfxBackend = L"D3D11_WARP";
+    }
     ComPtr<IDXGIDevice> xd; d3d.As(&xd); ComPtr<IDXGIAdapter> ad; xd->GetAdapter(&ad); ComPtr<IDXGIFactory2> xf; ad->GetParent(IID_PPV_ARGS(&xf)); RECT r; GetClientRect(A.h, &r);
-    DXGI_SWAP_CHAIN_DESC1 d{}; d.Width = r.right; d.Height = r.bottom; d.Format = DXGI_FORMAT_B8G8R8A8_UNORM; d.SampleDesc.Count = 1; d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; d.BufferCount = 2; d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL; d.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
-    if (FAILED(xf->CreateSwapChainForComposition(d3d.Get(), &d, nullptr, &chain))) return false;
-    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), nullptr, (void**)d2f.ReleaseAndGetAddressOf()))) return false;
-    d2f->CreateDevice(xd.Get(), &d2d); d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc); dc->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1), &br);
-    if (FAILED(DCompositionCreateDevice(xd.Get(), __uuidof(IDCompositionDevice), (void**)comp.ReleaseAndGetAddressOf()))) return false;
+    DXGI_SWAP_CHAIN_DESC1 d{}; d.Width = std::max(1L, r.right); d.Height = std::max(1L, r.bottom); d.Format = DXGI_FORMAT_B8G8R8A8_UNORM; d.SampleDesc.Count = 1; d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; d.BufferCount = 2; d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL; d.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+    if (FAILED(hr = xf->CreateSwapChainForComposition(d3d.Get(), &d, nullptr, &chain))) { A.log.record("error", "graphics", "CreateSwapChainForComposition failed", 0, hr); return false; }
+    if (FAILED(hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), nullptr, (void**)d2f.ReleaseAndGetAddressOf()))) { A.log.record("error", "graphics", "D2D1CreateFactory failed", 0, hr); return false; }
+    d2f->CreateDevice(xd.Get(), &d2d); d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc); dc->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1), &br); dc->CreateSolidColorBrush(D2D1::ColorF(1, .78f, .38f), &amberBr);
+    gradInkId = -1; scriptGrad.Reset(); amberGrad.Reset(); gradScriptDirty = true;
+    if (FAILED(hr = DCompositionCreateDevice(xd.Get(), __uuidof(IDCompositionDevice), (void**)comp.ReleaseAndGetAddressOf()))) { A.log.record("error", "graphics", "DCompositionCreateDevice failed", 0, hr); return false; }
     comp->CreateTargetForHwnd(A.h, TRUE, &compTarget); comp->CreateVisual(&visual); visual->SetContent(chain.Get()); compTarget->SetRoot(visual.Get()); comp->Commit();
     if (!dw) DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)dw.ReleaseAndGetAddressOf());
     uiFont = hasFont(L"Segoe UI Variable Text") ? L"Segoe UI Variable Text" : L"Segoe UI"; iconFont = hasFont(L"Segoe Fluent Icons") ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets";
@@ -631,8 +873,9 @@ static float drawMicPanel(float w, float bottom) {      // returns where the pan
 static std::wstring clock(double s) { wchar_t b[24]; int t = (int)s; if (t >= 3600) swprintf(b, 24, L"%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60); else swprintf(b, 24, L"%02d:%02d", t / 60, t % 60); return b; }
 static void drawWriteBar(float w); static void drawEditor(float w, float top, float bottom); static std::wstring writeStatus(); static std::wstring writeCount();
 static void draw() {
+    LARGE_INTEGER tf0, tf1; QueryPerformanceCounter(&tf0);
     ComPtr<IDXGISurface> s; if (FAILED(chain->GetBuffer(0, IID_PPV_ARGS(&s)))) return; ComPtr<ID2D1Bitmap1> bm; auto bp = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), (float)A.dpi, (float)A.dpi);
-    if (FAILED(dc->CreateBitmapFromDxgiSurface(s.Get(), &bp, &bm))) return; dc->SetTarget(bm.Get()); dc->SetDpi((float)A.dpi, (float)A.dpi); dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE); dc->BeginDraw(); dc->Clear(D2D1::ColorF(0, 0, 0, 0)); A.hits.clear();
+    if (FAILED(dc->CreateBitmapFromDxgiSurface(s.Get(), &bp, &bm))) return; dc->SetTarget(bm.Get()); dc->SetDpi((float)A.dpi, (float)A.dpi); dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE); dc->BeginDraw(); dc->Clear(D2D1::ColorF(0, 0, 0, 0)); A.hits.clear(); if (A.hits.capacity() < 64) A.hits.reserve(64);
     if (!A.hidden) {
         float w = W(), h = H(); bool bar = !A.locked; auto full = D2D1::RoundedRect(D2D1::RectF(.5f, .5f, w - .5f, h - .5f), 16, 16);
         dc->FillRoundedRectangle(full, ink(PAPERS[A.paperId].r, PAPERS[A.paperId].g, PAPERS[A.paperId].b, A.alpha)); dc->DrawRoundedRectangle(full, white(.16f), 1);
@@ -661,23 +904,57 @@ static void draw() {
         if (A.panel) {
             float cy = BAR + 4 + ROW * (panelRows() - 1) + ROW / 2, x = PAD;
             if (A.panel == FONT) { x = chip(LEFT_, L"Left", x, cy, 64, A.align == 0); x = chip(CENTER_, L"Centre", x, cy, 72, A.align == 1); chip(RIGHT_, L"Right", x, cy, 64, A.align == 2); }
-            if (A.panel == OPACITY) { label(L"Text", fUi.Get(), D2D1::RectF(x, cy - 14, x + 34, cy + 14), white(.85f)); x += 36; for (int i = 0; i < 5; i++) x = swatch(INK0 + i, INKS[i], x, cy, A.inkId == i); x += 14; label(L"Behind", fUi.Get(), D2D1::RectF(x, cy - 14, x + 48, cy + 14), white(.85f)); x += 50; for (int i = 0; i < 4; i++) x = swatch(PAPER0 + i, PAPERS[i], x, cy, A.paperId == i); x += 12; x = chip(MIRROR, L"Mirror", x, cy, 70, A.mirror); chip(FLIP, L"Flip", x, cy, 56, A.flip); }
-            if (A.panel == SPEED) { x = chip(VOICE, L"Follow my voice", x, cy, 132, A.voice); x = chip(SLIDES, L"PowerPoint notes", x, cy, 138, A.slides); chip(CDOWN, L"Countdown", x, cy, 96, A.countdown); }
+            if (A.panel == OPACITY) {
+                float cy1 = BAR + 4 + ROW + ROW / 2;
+                float x1 = PAD;
+                label(L"Text", fUi.Get(), D2D1::RectF(x1, cy1 - 14, x1 + 34, cy1 + 14), white(.85f)); x1 += 36;
+                for (int i = 0; i < 5; i++) x1 = swatch(INK0 + i, INKS[i], x1, cy1, A.inkId == i);
+                x1 += 14; label(L"Behind", fUi.Get(), D2D1::RectF(x1, cy1 - 14, x1 + 48, cy1 + 14), white(.85f)); x1 += 50;
+                for (int i = 0; i < 4; i++) x1 = swatch(PAPER0 + i, PAPERS[i], x1, cy1, A.paperId == i);
+                x1 += 12; x1 = chip(MIRROR, L"Mirror", x1, cy1, 70, A.mirror); chip(FLIP, L"Flip", x1, cy1, 56, A.flip);
+                x = chip(WINMODE, compat::modeName(A.mode), x, cy, 136, A.mode != compat::MODE_OVERLAY_HUD);
+                chip(TOPMOST, A.alwaysOnTop ? L"On top: On" : L"On top: Off", x, cy, 108, A.alwaysOnTop);
+            }
+            if (A.panel == SPEED) {
+                float cy2 = BAR + 4 + ROW * 2 + ROW / 2;
+                float x2 = PAD;
+                x2 = chip(VOICE, L"Follow my voice", x2, cy2, 132, A.voice);
+                x2 = chip(SLIDES, L"PowerPoint notes", x2, cy2, 138, A.slides);
+                chip(CDOWN, L"Countdown", x2, cy2, 96, A.countdown);
+                x = chip(HOTKEYS, A.globalHotkeys ? L"Hotkeys: On" : L"Hotkeys: Off", x, cy, 108, A.globalHotkeys);
+                x = chip(FOCUSPAUSE, L"Focus pause", x, cy, 104, A.pauseOnFocusLoss);
+                x = chip(DIAGLOG, A.log.isEnabled() ? L"Diag: On" : L"Diag: Off", x, cy, 84, A.log.isEnabled());
+                x = chip(DIAGEXP, L"Export", x, cy, 74, false);
+                chip(DIAGCLEAR, L"Clear log", x, cy, 82, false);
+            }
             top = A.panel == MIC ? drawMicPanel(w, bottom) : BAR + 8 + ROW * panelRows();
         }
         if (!A.writing) A.hits.push_back({BODY, D2D1::RectF(8, top, w - 8, bottom)});
         if (concealed()) {
-            std::wstring n = A.mirrored ? L"This display is duplicated, so the script is not shown. Press Windows+P and choose Extend to read it here." : A.remote ? L"This is a remote session, so the script is not shown: the other end could see it. Sit at the PC itself to read it here."
-                : !A.flagOk ? L"This version of Windows cannot hide the window from screen capture, so the script is not shown." : L"This window is showing up in a screen capture, so the script is not shown.";
+            std::wstring n = A.mirrored ? L"This display is duplicated, so the script is not shown. Press Windows+P and choose Extend to read it here."
+                : A.remote ? L"This is a remote session, so the script is not shown: the other end could see it. Sit at the PC itself to read it here."
+                : !A.osSupported ? L"Windows 10 version 2004 (build 19041) or later is required to exclude this window from capture, so the script is not shown."
+                : !A.dwmComposing ? L"Desktop Window Manager composition is off, so capture exclusion cannot be established and the script is not shown."
+                : !A.flagOk ? L"Capture protection could not be verified on this display configuration, so the script is not shown."
+                : L"This window is showing up in a screen capture, so the script is not shown.";
             float my = (top + bottom) / 2; label(n, fNotice.Get(), D2D1::RectF(PAD + 10, my - 64, w - PAD - 10, my + 12), white(1));
         } else if (A.writing) drawEditor(w, top, bottom);
         else if (script && bottom - top > 40) {
             float lh = A.size * 1.42f, ry = top + 12 + (bottom - top) * .10f; dc->PushAxisAlignedClip(D2D1::RectF(0, top + 1, w, bottom), D2D1_ANTIALIAS_MODE_ALIASED); const Tint& tc = INKS[A.inkId]; float dim = A.inkId ? .96f : .74f;
             A.area = D2D1::RectF(0, top, w, bottom); A.textX = PAD + w * A.margin / 100; A.textY = ry; dc->SetTransform(D2D1::Matrix3x2F(A.mirror ? -1.f : 1.f, 0, 0, A.flip ? -1.f : 1.f, A.mirror ? w : 0, A.flip ? top + bottom : 0));
-            float fade = 1 - std::min(.3f, A.size * .9f / (bottom - top)); D2D1_GRADIENT_STOP st[6] = {{0, {1, 1, 1, .0f}}, {std::max(.01f, (ry - top - 4) / (bottom - top)), {1, 1, 1, dim}}, {std::min(.98f, (ry - top + 2) / (bottom - top)), {1, 1, 1, 1}}, {std::min(fade - .01f, (ry - top + 2 * lh) / (bottom - top)), {1, 1, 1, 1}}, {fade, {1, 1, 1, dim}}, {1, {1, 1, 1, .0f}}};
-            for (auto& q : st) { q.color.r = tc.r; q.color.g = tc.g; q.color.b = tc.b; } ComPtr<ID2D1GradientStopCollection> sc; ComPtr<ID2D1LinearGradientBrush> gb; dc->CreateGradientStopCollection(st, 6, &sc); dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, top), D2D1::Point2F(0, bottom)), sc.Get(), &gb);
-            for (auto& q : st) { q.color = {1, .78f, .38f, q.color.a > 0 ? 1.f : 0.f}; } ComPtr<ID2D1GradientStopCollection> ac; ComPtr<ID2D1LinearGradientBrush> ab; dc->CreateGradientStopCollection(st, 6, &ac); dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, top), D2D1::Point2F(0, bottom)), ac.Get(), &ab); auto amber = ink(1, .78f, .38f); for (auto& r : A.ranges) script->SetDrawingEffect(ab.Get(), DWRITE_TEXT_RANGE{r.pos, r.len});
-            dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(13, ry + 5, 16, ry + lh - 5), 1.5f, 1.5f), amber); dc->DrawTextLayout(D2D1::Point2F(A.textX, ry - A.scroll), script.Get(), gb.Get()); dc->SetTransform(D2D1::Matrix3x2F::Identity()); dc->PopAxisAlignedClip();
+            if (!scriptGrad || !amberGrad || gradInkId != A.inkId || gradSize != A.size || gradTop != top || gradBot != bottom) {
+                float fade = 1 - std::min(.3f, A.size * .9f / (bottom - top));
+                D2D1_GRADIENT_STOP st[6] = {{0, {1, 1, 1, .0f}}, {std::max(.01f, (ry - top - 4) / (bottom - top)), {1, 1, 1, dim}}, {std::min(.98f, (ry - top + 2) / (bottom - top)), {1, 1, 1, 1}}, {std::min(fade - .01f, (ry - top + 2 * lh) / (bottom - top)), {1, 1, 1, 1}}, {fade, {1, 1, 1, dim}}, {1, {1, 1, 1, .0f}}};
+                for (auto& q : st) { q.color.r = tc.r; q.color.g = tc.g; q.color.b = tc.b; }
+                ComPtr<ID2D1GradientStopCollection> sc; dc->CreateGradientStopCollection(st, 6, &sc);
+                scriptGrad.Reset(); dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, top), D2D1::Point2F(0, bottom)), sc.Get(), &scriptGrad);
+                for (auto& q : st) { q.color = {1, .78f, .38f, q.color.a > 0 ? 1.f : 0.f}; }
+                ComPtr<ID2D1GradientStopCollection> ac; dc->CreateGradientStopCollection(st, 6, &ac);
+                amberGrad.Reset(); dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, top), D2D1::Point2F(0, bottom)), ac.Get(), &amberGrad);
+                gradInkId = A.inkId; gradSize = A.size; gradTop = top; gradBot = bottom; gradScriptDirty = true;
+            }
+            if (gradScriptDirty && amberGrad) { for (auto& r : A.ranges) script->SetDrawingEffect(amberGrad.Get(), DWRITE_TEXT_RANGE{r.pos, r.len}); gradScriptDirty = false; }
+            dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(13, ry + 5, 16, ry + lh - 5), 1.5f, 1.5f), amberBr.Get()); dc->DrawTextLayout(D2D1::Point2F(A.textX, ry - A.scroll), script.Get(), scriptGrad.Get()); dc->SetTransform(D2D1::Matrix3x2F::Identity()); dc->PopAxisAlignedClip();
             if (A.count > 0) { float cx = w / 2, cy = (top + bottom) / 2; dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 30, 30), ink(1, .78f, .38f)); label(std::to_wstring((int)std::ceil(A.count)), fBig.Get(), D2D1::RectF(cx - 30, cy - 30, cx + 30, cy + 30), ink(.08f, .07f, .05f)); }
         }
         // footer
@@ -688,13 +965,36 @@ static void draw() {
         else if (A.playing && A.holding) left = L"End of this slide's notes. Next slide continues"; else if (A.playing && A.voice && !speaking) left = L"Waiting for your voice"; else if (A.playing && A.voice && !byWords()) left = L"Moving while you speak"; else if (A.playing && A.voice) left = !V.f.hits ? L"Listening for the first words" : V.since > 3 ? L"Paused until you are back in the script" : L"Following your words";
         else if (A.writing) left = writeStatus();
         else left = showInCaptures && !listing ? L"Test build: this window can be captured" : listing || A.shield == HIDDEN ? L"Not in screen capture" : A.shield == VISIBLE ? L"Visible in screen capture" : L"Checking screen capture";
+        if (!A.writing && GetTickCount64() >= A.toastEnd && !hintFor(A.hover)) {
+            if (A.mode == compat::MODE_OVERLAY_HUD) left += A.alwaysOnTop ? L"   [Overlay]" : L"   [Floating]";
+            else left += std::wstring(L"   (") + compat::modeName(A.mode) + L")";
+            if (A.log.isEnabled()) left += L"   [Diag: ON]";
+        }
         if (micOn() && !alarm && (listing || A.shield == HIDDEN) && left == L"Not in screen capture") left += L"    " + heard.head;      // both answers in words, not by colour alone
         label(left, fUi.Get(), D2D1::RectF(fx, h - FOOT - 2, w - 176, h - 4), alarm && (left == heard.head || left == heard.more) ? ink(1, .82f, .50f) : white(.82f));
         double leftS = talkSeconds() * (1 - std::clamp(A.scroll / A.layoutH, 0.f, 1.f)); wchar_t lb[40]; double behind = A.elapsed - std::clamp(A.scroll / A.layoutH, 0.f, 1.f) * A.length * 60; if (A.length >= 1 && A.started && std::fabs(behind) >= 5) swprintf(lb, 40, L"%ls %ls   %ls left", clock(std::fabs(behind)).c_str(), behind > 0 ? L"behind" : L"ahead", clock(leftS).c_str()); else swprintf(lb, 40, L"%ls left", clock(leftS).c_str()); if (A.writing) swprintf(lb, 40, L"%ls", writeCount().c_str()); else if (A.byPoint && A.length < 1) swprintf(lb, 40, L"Point %d of %d", pointNow(), A.points); fUi->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING); label(lb, fUi.Get(), D2D1::RectF(w - 172, h - FOOT - 2, w - 24, h - 4), white(.82f)); fUi->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         float pw = A.writing ? 0 : (w - 40) * std::clamp(A.scroll / A.layoutH, 0.f, 1.f); dc->FillRectangle(D2D1::RectF(20, bottom, w - 20, bottom + 1), white(.10f)); if (pw > 1) dc->FillRectangle(D2D1::RectF(20, bottom, 20 + pw, bottom + 1.5f), ink(1, .78f, .38f));
     }
     HRESULT hr = dc->EndDraw(); dc->SetTarget(nullptr); if (SUCCEEDED(hr)) hr = chain->Present(1, 0);
-    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == (HRESULT)D2DERR_RECREATE_TARGET) { br.Reset(); dc.Reset(); d2d.Reset(); d2f.Reset(); visual.Reset(); compTarget.Reset(); comp.Reset(); chain.Reset(); d3d.Reset(); if (!initGraphics()) DestroyWindow(A.h); A.dirty = true; }
+#ifdef CAPTURE_CONTROL
+    if (testLose == 1) { testLose = 0; hr = DXGI_ERROR_DEVICE_REMOVED; }
+    testFrame = hr;
+#endif
+    QueryPerformanceCounter(&tf1); A.lastFrameRenderMs = qpcMs(tf0, tf1);
+    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == (HRESULT)D2DERR_RECREATE_TARGET) {
+        A.log.record("warning", "graphics", "D3D11/D2D target lost; resetting graphics pipeline", 0, hr);
+        scriptGrad.Reset(); amberGrad.Reset(); amberBr.Reset(); br.Reset(); dc.Reset(); d2d.Reset(); d2f.Reset(); visual.Reset(); compTarget.Reset(); comp.Reset(); chain.Reset(); d3d.Reset();
+        if (initGraphics()) {
+            A.gfxFailCount = 0;
+            A.log.record("recovery", "graphics", "D3D11/D2D graphics pipeline recovered");
+        } else {
+            A.gfxFailCount++;
+            A.lastGfxRetry = GetTickCount64();
+            A.log.record("error", "graphics", "initGraphics failed during device reset recovery", 0, hr);
+            if (A.gfxFailCount >= 5) DestroyWindow(A.h);
+        }
+        A.dirty = true;
+    }
 }
 
 // ---------- input ----------
@@ -702,10 +1002,28 @@ static Id hitTest(float x, float y) {
     float w = W(), h = H(); if (x > w - 16 && y > h - 16) return SIZE_RB; if (x > w - 6) return SIZE_R; if (y > h - 6) return SIZE_B;
     for (auto& t : A.hits) if (x >= t.r.left && x < t.r.right && y >= t.r.top && y < t.r.bottom) return t.id; return DRAG;
 }
-static void registerKeys(bool typing = false) {      // while you type, only hide stays: Ctrl+Alt is also AltGr, which types letters on many keyboards
+static void registerKeys(bool typing) {      // while you type, unregister Ctrl+Alt hotkeys so AltGr works cleanly on all keyboard layouts
     const UINT m = MOD_CONTROL | MOD_ALT; struct { int id; UINT mod, vk; } k[] = {{1, m | MOD_NOREPEAT, VK_SPACE}, {2, m, VK_UP}, {3, m, VK_DOWN}, {4, m | MOD_NOREPEAT, 'L'}, {5, m | MOD_NOREPEAT, 'H'}, {6, m | MOD_NOREPEAT, 'R'}, {7, m, VK_OEM_PLUS}, {8, m, VK_OEM_MINUS}, {9, m, VK_NEXT}, {10, m, VK_PRIOR}, {11, m | MOD_NOREPEAT, 'C'}, {12, m | MOD_NOREPEAT, 'V'}, {13, m | MOD_NOREPEAT, 'N'}, {14, m | MOD_NOREPEAT, 'W'}, {15, m | MOD_NOREPEAT, 'M'}};
-    static bool have[16]; static bool told; int bad = 0; std::wstring which; static const wchar_t* names[] = {L"", L"Space", L"Up", L"Down", L"L", L"H", L"R", L"Plus", L"Minus", L"Page Down", L"Page Up", L"C", L"V", L"N", L"W", L"M"}; for (auto& x : k) { bool want = !typing || x.id == 5; if (want && !have[x.id]) { have[x.id] = RegisterHotKey(A.h, x.id, x.mod, x.vk) != 0; if (!have[x.id]) { bad++; which = names[x.id]; } } if (!want && have[x.id]) { UnregisterHotKey(A.h, x.id); have[x.id] = false; } }
-    if (bad && !told) { told = true; toast(bad == 1 ? L"Another app already uses Ctrl+Alt+" + which : std::to_wstring(bad) + L" shortcuts are already used by other apps"); }
+    static bool have[16]; static bool told; int okCount = 0, bad = 0; DWORD lastErr = 0; std::wstring which; static const wchar_t* names[] = {L"", L"Space", L"Up", L"Down", L"L", L"H", L"R", L"Plus", L"Minus", L"Page Down", L"Page Up", L"C", L"V", L"N", L"W", L"M"};
+    for (auto& x : k) {
+        bool want = A.globalHotkeys && !typing;
+        if (want && !have[x.id]) {
+            SetLastError(0);
+            have[x.id] = RegisterHotKey(A.h, x.id, x.mod, x.vk) != 0;
+            if (!have[x.id]) { bad++; lastErr = GetLastError(); which = names[x.id]; }
+        }
+        if (!want && have[x.id]) { UnregisterHotKey(A.h, x.id); have[x.id] = false; }
+        if (have[x.id]) okCount++;
+    }
+    A.hkOk = okCount; A.hkFail = bad;
+    if (lastErr) A.lastHkErr = lastErr;
+    if (bad) A.log.record("warning", "hotkeys", "One or more global Ctrl+Alt hotkeys could not be registered; local keys & UI buttons remain active", lastErr);
+    if (bad && !told) {
+        told = true;
+        toast(lastErr == ERROR_ACCESS_DENIED ? L"Global hotkeys restricted by Windows policy; use window controls or local keys"
+            : bad == 1 ? L"Another app already uses Ctrl+Alt+" + which : std::to_wstring(bad) + L" shortcuts unavailable; on-screen controls work");
+    }
+    syncDiagSnapshot();
 }
 
 // ---------- writing ----------
@@ -724,9 +1042,22 @@ static UINT32 hi() { return std::max(E.caret, E.anchor); }
 static D2D1_POINT_2F spot(UINT32 pos) { FLOAT x = 0, y = 0; DWRITE_HIT_TEST_METRICS m; if (E.lay) E.lay->HitTestTextPosition(pos, FALSE, &x, &y, &m); return D2D1::Point2F(x, y); }
 static void scrollText(float d) { DWRITE_TEXT_METRICS m{}; if (E.lay) E.lay->GetMetrics(&m); E.scroll = std::clamp(E.scroll + d, 0.f, std::max(0.f, m.height + WRITE_LINE - writeView())); A.dirty = true; }
 static void showCaret() { float y = spot(E.caret).y, v = writeView(); if (y < E.scroll) E.scroll = y; if (y + WRITE_LINE > E.scroll + v) E.scroll = y + WRITE_LINE - v; E.blink = GetTickCount64(); A.dirty = true; }
+static size_t lineStart(size_t p);
+static size_t lineEnd(size_t p);
 static void layoutText() {
     if (!A.writing || !dw) return; E.count = parse(E.text); ComPtr<IDWriteTextFormat> f; dw->CreateTextFormat(uiFont.c_str(), nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, WRITE_SIZE, L"", &f); f->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, WRITE_LINE, WRITE_LINE * .74f);
-    E.lay.Reset(); dw->CreateTextLayout(E.text.c_str(), (UINT32)E.text.size(), f.Get(), std::max(120.f, W() - 2 * PAD), 1e6f, &E.lay); showCaret();
+    E.lay.Reset(); dw->CreateTextLayout(E.text.c_str(), (UINT32)E.text.size(), f.Get(), std::max(120.f, W() - 2 * PAD), 1e6f, &E.lay);
+    if (E.lay && amberBr) {
+        size_t a = 0;
+        while (a <= E.text.size()) {
+            size_t e = lineEnd(a); std::wstring l = E.text.substr(a, e - a);
+            auto paint = [&](size_t p, size_t n, bool bold) { DWRITE_TEXT_RANGE t{(UINT32)p, (UINT32)n}; E.lay->SetDrawingEffect(amberBr.Get(), t); if (bold) E.lay->SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, t); };
+            if (!l.empty() && l[0] == L'#') paint(a, l.size(), true);
+            else { size_t d = bulletAt(l); if (d != std::wstring::npos) paint(a + d, 1, true); for (size_t c = l.find(L'['); c != std::wstring::npos;) { size_t q = l.find(L']', c); if (q == std::wstring::npos) break; paint(a + c, q - c + 1, false); c = l.find(L'[', q); } }
+            a = e + 1;
+        }
+    }
+    showCaret();
 }
 static size_t lineStart(size_t p) { return p ? E.text.rfind(L'\n', p - 1) + 1 : 0; }      // npos + 1 is 0
 static size_t lineEnd(size_t p) { return std::min(E.text.find(L'\n', p), E.text.size()); }
@@ -795,7 +1126,21 @@ static void typeKeyEnter() {
 }
 static void typeChar(wchar_t c) { if (concealed() || (c < 32 && c != L'\r') || c == 127) return; if (c == L'\r') return typeKeyEnter(); if (!iswspace(c) && lo() && iswspace(E.text[lo() - 1])) E.kind = 0; replace(lo(), hi(), std::wstring(1, c), 1); }      // undo goes back a word at a time
 static void copyText() {
-    if (lo() == hi() || !OpenClipboard(A.h)) return; EmptyClipboard(); std::wstring t; for (auto c : E.text.substr(lo(), hi() - lo())) { if (c == L'\n') t += L'\r'; t += c; } if (HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, (t.size() + 1) * 2)) { memcpy(GlobalLock(g), t.c_str(), (t.size() + 1) * 2); GlobalUnlock(g); if (!SetClipboardData(CF_UNICODETEXT, g)) GlobalFree(g); } CloseClipboard();
+    if (lo() == hi()) return;
+    bool open = false;
+    for (int i = 0; i < 5 && !(open = OpenClipboard(A.h) != 0); i++) Sleep(20);
+    if (!open) { A.log.record("warning", "clipboard", "OpenClipboard failed during copy", GetLastError()); toast(L"The clipboard is busy, try again"); return; }
+    EmptyClipboard(); std::wstring t; for (auto c : E.text.substr(lo(), hi() - lo())) { if (c == L'\n') t += L'\r'; t += c; }
+    if (HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, (t.size() + 1) * 2)) {
+        memcpy(GlobalLock(g), t.c_str(), (t.size() + 1) * 2); GlobalUnlock(g);
+        if (!SetClipboardData(CF_UNICODETEXT, g)) {
+            DWORD err = GetLastError();
+            GlobalFree(g);
+            A.log.record("warning", "clipboard", "SetClipboardData failed during copy", err);
+            toast(L"Clipboard write blocked by Windows policy");
+        }
+    }
+    CloseClipboard();
 }
 static bool typeKey(WPARAM k) {
     bool ctrl = GetKeyState(VK_CONTROL) < 0, shift = GetKeyState(VK_SHIFT) < 0, alt = GetKeyState(VK_MENU) < 0; if (k == VK_ESCAPE) { finishWrite(); return true; } if (concealed() || !E.lay || alt) return false; float page = writeView() - WRITE_LINE; UINT32 a = lo(), b = hi();
@@ -809,8 +1154,18 @@ static bool typeKey(WPARAM k) {
     if (ctrl) switch (k) { case 'A': E.anchor = 0; move((UINT32)E.text.size(), true); return true; case 'C': case VK_INSERT: copyText(); return true; case 'X': if (a != b) { copyText(); replace(a, b, L""); } return true; case 'V': paste(); return true; case 'Z': if (shift) travel(E.redo, E.undo); else travel(E.undo, E.redo); return true; case 'Y': travel(E.redo, E.undo); return true; }
     return false;
 }
-static void stayOnTop() { SetWindowPos(A.h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }      // a slide show that gets the keyboard back also comes to the front
-static void takeFocus() { SetWindowLongPtrW(A.h, GWL_EXSTYLE, GetWindowLongPtrW(A.h, GWL_EXSTYLE) & ~(LONG_PTR)WS_EX_NOACTIVATE); HWND f = GetForegroundWindow(); if (f && f != A.h) A.before = f; SetForegroundWindow(A.h); SetFocus(A.h); }
+static void stayOnTop() {
+    if (!A.alwaysOnTop) return;
+    SetWindowPos(A.h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}      // a slide show that gets the keyboard back also comes to the front
+static void takeFocus() {
+    LONG_PTR ex = GetWindowLongPtrW(A.h, GWL_EXSTYLE);
+    if (ex & WS_EX_NOACTIVATE) {
+        SetWindowLongPtrW(A.h, GWL_EXSTYLE, ex & ~(LONG_PTR)WS_EX_NOACTIVATE);
+        SetWindowPos(A.h, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+    HWND f = GetForegroundWindow(); if (f && f != A.h) A.before = f; SetForegroundWindow(A.h); SetFocus(A.h);
+}
 static void seedDeck(int slide) {
     if (E.stackOf != D.name || !E.deck) { E.undo.clear(); E.redo.clear(); E.stackOf = D.name; E.edited = false; } E.deck = true; E.unsaved = false; E.kind = 0; std::wstring was = std::move(E.text); E.text.clear(); E.heads.clear(); size_t at = 0; int i = 0;
     for (auto& c : D.cards) { std::wstring h = asScript(++i, c.title, L"x"); h = h.substr(0, h.find(L'\n')); E.heads.push_back(h); std::wstring p = pointsOf(c); E.text += h + L"\n" + p; if (i == std::max(1, slide)) at = E.text.size(); E.text += L"\n\n"; }
@@ -830,7 +1185,12 @@ static void finishWrite() {
     if (!A.writing) return; commit(); A.writing = false; A.hover = NONE; size_t line = std::count(E.text.begin(), E.text.begin() + E.caret, L'\n'); bool blank = E.text.find_first_not_of(L" \n\t") == std::wstring::npos;
     if (E.deck) { if (E.edited) { setScript(deckScript()); if (A.slide && A.slide <= (int)A.sections.size()) A.scroll = A.target = posY(A.sections[A.slide - 1].pos); } if (E.edited && !onDisk(D.name)) toast(L"Save your deck in PowerPoint to keep these points"); }
     else if (A.slides) leaveSlides(true); else if (E.edited) { setScript(blank ? SAMPLE : E.text); if (!blank && !E.fromTop && line < A.lines.size()) A.scroll = A.target = std::min(posY(A.lines[line]), A.layoutH); }
-    E.lay.Reset(); registerKeys(false); SetWindowLongPtrW(A.h, GWL_EXSTYLE, GetWindowLongPtrW(A.h, GWL_EXSTYLE) | WS_EX_NOACTIVATE); if (GetForegroundWindow() == A.h && IsWindow(A.before)) { SetForegroundWindow(A.before); stayOnTop(); SetTimer(A.h, 3, 60, nullptr); } A.before = nullptr;
+    E.lay.Reset(); registerKeys(false);
+    if (A.mode != compat::MODE_STANDARD_WIN) {
+        SetWindowLongPtrW(A.h, GWL_EXSTYLE, GetWindowLongPtrW(A.h, GWL_EXSTYLE) | WS_EX_NOACTIVATE);
+        SetWindowPos(A.h, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+    if (GetForegroundWindow() == A.h && IsWindow(A.before) && IsWindowVisible(A.before) && !IsIconic(A.before)) { SetForegroundWindow(A.before); stayOnTop(); SetTimer(A.h, 3, 60, nullptr); } A.before = nullptr;
     DWORD a = 0; if (!showInCaptures && (!GetWindowDisplayAffinity(A.h, &a) || a != WDA_EXCLUDEFROMCAPTURE)) protect(); A.dirty = true;
 }
 static const wchar_t* OUTLINE_TALK = L"# Opening\n- [the one thing they should remember]\n- [why it matters to them today]\n\n# First point\n- [the point in one sentence]\n- [an example or a number]\n\n# Second point\n- [the point in one sentence]\n- [an example or a number]\n\n# Third point\n- [the point in one sentence]\n- [an example or a number]\n\n# Close\n- [the one thing again]\n- [what you want them to do]\n";
@@ -850,17 +1210,13 @@ static void drawWriteBar(float w) {
     const D2D1_COLOR_F on{1, 1, 1, .92f}, off{1, 1, 1, .35f}; rx -= 4 * 36 + 8; button(UNDO, L"\uE7A7", true, rx, 34, false, E.undo.empty() ? off : on); button(REDO, L"\uE7A6", true, rx + 36, 34, false, E.redo.empty() ? off : on); button(PASTE, L"\uE77F", true, rx + 72, 34); button(HIDE, L"\uED1A", true, rx + 108, 34);
 }
 static void drawEditor(float w, float top, float bottom) {
-    if (!E.lay) return; bool blank = E.text.empty(); float oy = writeTop() - E.scroll; ComPtr<ID2D1SolidColorBrush> amber; dc->CreateSolidColorBrush(D2D1::ColorF(1, .78f, .38f), &amber);
+    if (!E.lay) return; bool blank = E.text.empty(); float oy = writeTop() - E.scroll;
     if (blank && !E.deck) {
         label(L"Type your speaking points here, or start with an outline.", fUi.Get(), D2D1::RectF(PAD + 8, top + 10, w - PAD, top + 36), white(.82f)); float cy = top + 62, x = PAD; x = chip(TALK, L"Presentation", x, cy, 112, false); x = chip(REPORT, L"Report", x, cy, 76, false); chip(DECK, L"My PowerPoint slides", x, cy, 160, A.slides);
         label(L"Each line that starts with - is a point. Each line that starts with # is a section title.", fUi.Get(), D2D1::RectF(PAD, top + 88, w - PAD, top + 114), white(.70f));
     }
     dc->PushAxisAlignedClip(D2D1::RectF(0, top + 1, w, bottom), D2D1_ANTIALIAS_MODE_ALIASED);
     if (lo() != hi()) { UINT32 n = 0; E.lay->HitTestTextRange(lo(), hi() - lo(), PAD, oy, nullptr, 0, &n); std::vector<DWRITE_HIT_TEST_METRICS> v(n); if (n && SUCCEEDED(E.lay->HitTestTextRange(lo(), hi() - lo(), PAD, oy, v.data(), n, &n))) for (auto& m : v) dc->FillRectangle(D2D1::RectF(m.left, m.top, m.left + std::max(m.width, 5.f), m.top + m.height), ink(.36f, .52f, .86f, .75f)); }
-    size_t a = 0; while (a <= E.text.size()) {      // titles, dots and cues are amber here too
-        size_t e = lineEnd(a); std::wstring l = E.text.substr(a, e - a); auto paint = [&](size_t p, size_t n, bool bold) { DWRITE_TEXT_RANGE t{(UINT32)p, (UINT32)n}; E.lay->SetDrawingEffect(amber.Get(), t); if (bold) E.lay->SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, t); };
-        if (!l.empty() && l[0] == L'#') paint(a, l.size(), true); else { size_t d = bulletAt(l); if (d != std::wstring::npos) paint(a + d, 1, true); for (size_t c = l.find(L'['); c != std::wstring::npos;) { size_t q = l.find(L']', c); if (q == std::wstring::npos) break; paint(a + c, q - c + 1, false); c = l.find(L'[', q); } } a = e + 1;
-    }
     dc->DrawTextLayout(D2D1::Point2F(PAD, oy), E.lay.Get(), white(1)); if (A.focus && caretOn()) { auto p = spot(E.caret); dc->FillRectangle(D2D1::RectF(PAD + p.x - .5f, oy + p.y + 3, PAD + p.x + 1.5f, oy + p.y + WRITE_LINE - 3), ink(1, .78f, .38f)); }
     dc->PopAxisAlignedClip(); A.hits.push_back({EDIT, D2D1::RectF(8, top, w - 8, bottom)});
 }
@@ -871,13 +1227,46 @@ static std::wstring writeCount() { wchar_t b[64]; if (E.count.points) swprintf(b
 static int editorState(int what) { return what == 8 ? A.writing | A.focus << 1 | E.deck << 2 | E.unsaved << 3 : what == 9 ? (int)E.text.size() : what == 10 ? (int)E.caret : what == 11 ? A.points | A.byPoint << 16 : what == 12 ? pointNow() : what == 13 ? (int)(hi() - lo()) : what == 14 ? V.f.at : what == 15 ? V.f.hits : what == 16 ? speaking | listening << 1 | byWords() << 2 | A.playing << 3 : what == 17 ? wordAtTop() : what == 18 ? (int)(-10 * micLevel) : what == 19 ? (micOn() ? (int)micSays().v | micSays().other << 4 | A.meter << 5 | A.voice << 6 : -1) : what == 20 ? (int)(-10 * meter.voiceLevel()) : what == 21 ? [] { std::lock_guard<std::mutex> l(micLock); return (int)mics.all.size() | (mics.use + 1) << 8 | (mics.call + 1) << 16; }() : what == 22 ? (int)(1000 * meter.bar(0)) : what == 23 ? meter.peak() : 0; }
 static int editorChar(UINT i) { const std::wstring& t = A.writing ? E.text : A.raw; return i < t.size() ? t[i] : 0; }
 
+static bool localReadKey(WPARAM k) {
+    if (concealed()) return false;
+    bool ctrl = GetKeyState(VK_CONTROL) < 0, alt = GetKeyState(VK_MENU) < 0;
+    if (alt) return false;
+    switch (k) {
+    case VK_SPACE: play(); return true;
+    case VK_UP: if (A.byPoint) step(-1); else scrollBy(-A.size * 1.42f); return true;
+    case VK_DOWN: if (A.byPoint) step(1); else scrollBy(A.size * 1.42f); return true;
+    case VK_PRIOR: jump(-1); return true;
+    case VK_NEXT: jump(1); return true;
+    case 'R': if (!ctrl) { reset(); return true; } break;
+    case 'L': if (!ctrl) { setLock(!A.locked); return true; } break;
+    case 'V': if (ctrl) { paste(); return true; } break;
+    }
+    return false;
+}
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     float s = 96.f / A.dpi, x = GET_X_LPARAM(lp) * s, y = GET_Y_LPARAM(lp) * s;
     switch (m) {
-    case WM_MOUSEACTIVATE: return A.writing ? MA_ACTIVATE : MA_NOACTIVATE;
-    case WM_ACTIVATE: A.focus = LOWORD(wp) != WA_INACTIVE; registerKeys(A.focus && A.writing); if (A.focus) SetFocus(h); else if (A.writing) commit(); A.dirty = true; return 0;
+    case WM_MOUSEACTIVATE: return (A.writing || A.mode == compat::MODE_STANDARD_WIN) ? MA_ACTIVATE : MA_NOACTIVATE;
+    case WM_ACTIVATE:
+        A.focus = LOWORD(wp) != WA_INACTIVE;
+        registerKeys(A.focus && A.writing);
+        A.log.record("info", "focus", A.focus ? "Window activated" : "Window deactivated");
+        if (A.focus) SetFocus(h);
+        else {
+            if (A.writing) commit();
+            if (A.pauseOnFocusLoss && A.playing) { A.playing = false; A.log.record("info", "focus", "Paused playback on focus loss"); }
+        }
+        A.dirty = true; return 0;
+    case WM_SETFOCUS:
+        A.focus = true; A.log.record("info", "focus", "WM_SETFOCUS received"); A.dirty = true; return 0;
+    case WM_KILLFOCUS:
+        A.focus = false; A.log.record("info", "focus", "WM_KILLFOCUS received");
+        if (A.writing) commit();
+        if (A.pauseOnFocusLoss && A.playing) { A.playing = false; A.log.record("info", "focus", "Paused playback on WM_KILLFOCUS"); }
+        A.dirty = true; return 0;
+    case WM_NCHITTEST: if ((A.locked || A.hidden) && A.layeredFallback) return HTTRANSPARENT; break;
     case WM_CHAR: if (A.writing) typeChar((wchar_t)wp); return 0;
-    case WM_KEYDOWN: if (A.writing && typeKey(wp)) return 0; break;
+    case WM_KEYDOWN: if (A.writing ? typeKey(wp) : localReadKey(wp)) return 0; break;
     case WM_NCCALCSIZE: if (wp) return 0; break;
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: ValidateRect(h, nullptr); A.dirty = true; return 0;
@@ -896,15 +1285,25 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         SetCursor(LoadCursor(nullptr, id == SIZE_RB ? IDC_SIZENWSE : id == SIZE_R ? IDC_SIZEWE : id == SIZE_B ? IDC_SIZENS : IDC_ARROW)); return 0; }
     case WM_MOUSELEAVE: A.hover = NONE; A.dirty = true; return 0;
     case WM_LBUTTONDOWN: A.press = hitTest(x, y); SetCapture(h); A.grab = POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ClientToScreen(h, &A.grab); GetWindowRect(h, &A.grabRect); if (A.press == EDIT) clickText(x, y); if (A.press == SLIDER || A.press == SLIDER2) slideTo(A.press == SLIDER2, x); A.dirty = true; return 0;
-    case WM_LBUTTONUP: { Id p = A.press; A.press = NONE; ReleaseCapture(); if (p == hitTest(x, y)) { if (p == BODY) goTo(x, y); else act(p); } if (p == DRAG || p == SLIDER || p == SLIDER2 || (p >= SIZE_R && p <= SIZE_RB)) save(); A.dirty = true; return 0; }
+    case WM_LBUTTONUP: { Id p = A.press; A.press = NONE; ReleaseCapture(); if (p == hitTest(x, y)) { if (p == BODY) goTo(x, y); else act(p); } if (p == DRAG) rescue(); if (p == DRAG || p == SLIDER || p == SLIDER2 || (p >= SIZE_R && p <= SIZE_RB)) save(); A.dirty = true; return 0; }
     case WM_MOUSEWHEEL: if (A.writing) { scrollText(-GET_WHEEL_DELTA_WPARAM(wp) / 120.f * 80); return 0; } { POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ScreenToClient(h, &p); Id over = hitTest(p.x * s, p.y * s); if (A.panel == MIC && over >= MIC0) { A.micTop -= GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1; A.dirty = true; return 0; } } scrollBy(-GET_WHEEL_DELTA_WPARAM(wp) / 120.f * A.size * 1.42f * 1.5f); return 0;
     case WM_HOTKEY: if (wp == 14) { if (A.writing && !A.focus) { takeFocus(); return 0; } if (A.hidden) setHidden(false); if (A.locked) setLock(false); beginWrite(); return 0; } finishWrite(); switch (wp) { case 1: play(); break; case 2: if (A.byPoint) step(-1); else scrollBy(-A.size * 1.42f); break; case 3: if (A.byPoint) step(1); else scrollBy(A.size * 1.42f); break; case 4: setLock(!A.locked); break; case 5: setHidden(!A.hidden); break; case 6: reset(); break; case 7: nudgeSize(2); break; case 8: nudgeSize(-2); break; case 9: jump(1); break; case 10: jump(-1); break; case 11: snap(); break; case 12: setVoice(!A.voice); break; case 13: setSlides(!A.slides); break; case 15: if (A.voice && A.meter) act(MICOFF); else { setMeter(!A.meter); toast(A.meter ? L"Listening to your microphone" : L"Microphone off"); } break; } return 0;
     case WM_DROPFILES: { wchar_t p[MAX_PATH]; if (DragQueryFileW((HDROP)wp, 0, p, MAX_PATH)) { finishWrite(); if (!isDocument(p)) remember(A.slides ? A.ownRaw : A.raw); openPath(p); } DragFinish((HDROP)wp); return 0; }
     case WM_TIMER:
         if (wp == 1) checkCapture(); if (wp == 3) { KillTimer(h, 3); stayOnTop(); }
-        if (wp == 2) { checkDisplays(); stayOnTop(); if (A.writing) commit(); else if (!A.path.empty()) { WIN32_FILE_ATTRIBUTE_DATA d; if (GetFileAttributesExW(A.path.c_str(), GetFileExInfoStandard, &d) && CompareFileTime(&d.ftLastWriteTime, &A.stamp) != 0) openPath(A.path, true); } }
+        if (wp == 2) {
+            checkDisplays(); stayOnTop();
+            if (A.gfxFailCount > 0 && A.gfxFailCount < 5 && GetTickCount64() - A.lastGfxRetry >= 1500) {
+                A.lastGfxRetry = GetTickCount64();
+                if (initGraphics()) { A.gfxFailCount = 0; A.log.record("recovery", "graphics", "Delayed graphics recovery succeeded"); A.dirty = true; }
+                else { A.gfxFailCount++; if (A.gfxFailCount >= 5) DestroyWindow(A.h); }
+            }
+            if (A.writing) commit(); else if (!A.path.empty()) { WIN32_FILE_ATTRIBUTE_DATA d; if (GetFileAttributesExW(A.path.c_str(), GetFileExInfoStandard, &d) && CompareFileTime(&d.ftLastWriteTime, &A.stamp) != 0) openPath(A.path, true); }
+        }
         return 0;
-    case WM_DISPLAYCHANGE: checkDisplays(); rescue(); return 0;
+    case WM_DISPLAYCHANGE: checkDisplays(); rescue(); if (!showInCaptures) protect(); return 0;
+    case WM_SETTINGCHANGE: if (wp == SPI_SETWORKAREA) { checkDisplays(); rescue(); } return 0;
+    case WM_DWMCOMPOSITIONCHANGED: if (!showInCaptures) protect(); A.dirty = true; return 0;
     case WM_APP + 10: onDeck((Deck*)lp); return 0;
     case WM_APP + 14: { auto h = (voice::Heard*)lp; if (LOWORD(wp) == (WORD)micRun && HIWORD(wp) == (WORD)scriptRun) onHeard(*h); delete h; return 0; }
     case WM_APP + 16: if (A.hidden) setHidden(false); if (A.locked) setLock(false); checkDisplays(); toast(L"Teleprompter is already open"); return 0;
@@ -912,20 +1311,43 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_APP + 12: onPaste(wp != 0, (std::wstring*)lp); return 0;
     case WM_APP + 11: if ((int)wp == micRun && A.voice) { A.voice = false; startMic(); toast((HRESULT)lp == E_ACCESSDENIED ? L"Windows is blocking the microphone. Steady scrolling" : L"No microphone available. Steady scrolling"); } return 0;
     case WM_DPICHANGED: { A.dpi = HIWORD(wp); RECT* r = (RECT*)lp; SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE); buildLayout(); layoutText(); return 0; }
-    case WM_SIZE: if (chain && LOWORD(lp)) { dc->SetTarget(nullptr); chain->ResizeBuffers(0, LOWORD(lp), HIWORD(lp), DXGI_FORMAT_UNKNOWN, 0); buildLayout(); layoutText(); draw(); } return 0;
+    case WM_SIZE:
+        if (chain && LOWORD(lp) > 0 && HIWORD(lp) > 0) {
+            dc->SetTarget(nullptr);
+            HRESULT rhr = chain->ResizeBuffers(0, LOWORD(lp), HIWORD(lp), DXGI_FORMAT_UNKNOWN, 0);
+#ifdef CAPTURE_CONTROL
+            if (testLose == 2) { testLose = 0; rhr = DXGI_ERROR_DEVICE_REMOVED; }
+#endif
+            if (rhr == DXGI_ERROR_DEVICE_REMOVED || rhr == DXGI_ERROR_DEVICE_RESET) {
+                br.Reset(); dc.Reset(); d2d.Reset(); d2f.Reset(); visual.Reset(); compTarget.Reset(); comp.Reset(); chain.Reset(); d3d.Reset();
+                initGraphics();
+            }
+            buildLayout(); layoutText(); draw();
+        }
+        return 0;
     case WM_APP + 1: if (!A.test) break; return A.shield | (A.playing << 4) | (A.locked << 5) | (A.hidden << 6) | (concealed() << 7) | ((int)A.scroll << 8);      // read by the test harness
     case WM_APP + 5: if (!A.test) break; { static int at = 0; short b[voice::RATE / 50]; for (short& v : b) v = (short)std::clamp(std::pow(10.f, -(float)(int)wp / 20) * 46000 * ((at++ % 107) / 107.f - .5f) * 1.2f, -32768.f, 32767.f); speaking = heardBlock(testGate, b); return speaking; }      // feeds 20 ms of a hum at this loudness to the speech detector
     case WM_APP + 6: if (!A.test) break; return wp == 0 ? A.slide : wp == 1 ? (int)A.wpm : wp == 2 ? A.voice | A.slides << 1 | A.mirror << 2 | A.flip << 3 | A.align << 4 | A.inkId << 8 | A.paperId << 12 : wp == 3 ? (int)A.sections.size() : wp == 4 ? (int)posY(A.slide ? A.sections[A.slide - 1].pos : 0) : wp == 5 ? (int)slideEnd() : wp == 6 ? A.holding : wp == 7 ? (int)A.target : editorState((int)wp);
     case WM_APP + 4: return A.test ? A.words : 0;
-    case WM_APP + 7: return A.test ? editorChar((UINT)wp) : 0;      // the test reads the typed text back one character at a time
+    case WM_APP + 7: return A.test ? editorChar((UINT)wp) : 0;      // active only when TELEPROMPTER_TEST is set for probe/apptest.cpp
 #ifdef CAPTURE_CONTROL
     case WM_APP + 15: testGo = true; return testStart ? (LRESULT)(GetTickCount64() - testStart) : -1;      // starts the recording, and tells how far it is
+    case WM_APP + 20: testFailInit = (int)lp; testLose = (int)wp; A.dirty = true; return 0;
+    case WM_APP + 21: return wp ? (LRESULT)testFrame : A.gfxFailCount;      // how the last frame ended, or how many recoveries have failed in a row
     case WM_APP + 3: SetWindowDisplayAffinity(h, WDA_NONE); return 0;      // simulates Windows dropping the protection
 #endif
     case WM_APP + 2: if (!A.test) break; for (auto& t : A.hits) if (t.id == (Id)wp) { POINT p{(LONG)((t.r.left + t.r.right) / 2 / s), (LONG)((t.r.top + t.r.bottom) / 2 / s)}; ClientToScreen(h, &p); return MAKELRESULT(p.x, p.y); } return 0;
     case WM_CLOSE: DestroyWindow(h); return 0;
     case WM_QUERYENDSESSION: save(); return TRUE;
-    case WM_DESTROY: save(); PostQuitMessage(0); return 0;
+    case WM_ENDSESSION: if (wp) { save(); WritePrivateProfileStringW(L"hud", L"cleanExit", L"1", (dataDir() + L"\\settings.ini").c_str()); } return 0;
+    case WM_DESTROY:
+        save();
+        A.globalHotkeys = false; registerKeys(false);
+        if (dotBmp) { DeleteObject(dotBmp); dotBmp = nullptr; }
+        if (dotMemDc) { DeleteDC(dotMemDc); dotMemDc = nullptr; }
+        WritePrivateProfileStringW(L"hud", L"cleanExit", L"1", (dataDir() + L"\\settings.ini").c_str());
+        A.log.record("info", "lifecycle", "Graceful window shutdown completed");
+        PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(h, m, wp, lp);
 }
@@ -944,29 +1366,60 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
 #ifdef CAPTURE_CONTROL
     if (!GetEnvironmentVariableW(L"TELEPROMPTER_WAV", nullptr, 0))      // the voice tests run side by side
 #endif
-    if (twice) { if (HWND h = FindWindowW(L"TeleprompterHud", nullptr)) PostMessageW(h, WM_APP + 16, 0, 0); return 0; }      // opened again from the Start menu: bring back the one that is running
-    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); std::wstring file; int n; LPWSTR* av = CommandLineToArgvW(GetCommandLineW(), &n); for (int i = 1; i < n; i++) {
+    if (twice) { if (HWND h = FindWindowW(L"TeleprompterHud", nullptr)) SendMessageTimeoutW(h, WM_APP + 16, 0, 0, SMTO_ABORTIFHUNG, 500, nullptr); return 0; }      // opened again from the Start menu: bring back the one that is running
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    A.elevated = compat::isProcessElevated();
+    {
+        compat::OsBuildInfo os = compat::queryOsBuild();
+        wchar_t ob[48];
+        swprintf(ob, 48, L"%lu.%lu.%lu", os.major, os.minor, os.build);
+        A.osVersionStr = ob;
+    }
+    std::wstring file, exportDiagPath; bool clearDiag = false; int n; LPWSTR* av = CommandLineToArgvW(GetCommandLineW(), &n); for (int i = 1; i < n; i++) {
 #ifdef CAPTURE_CONTROL
         if (!wcscmp(av[i], L"--visible")) { showInCaptures = true; continue; }
         if (!wcscmp(av[i], L"--listing")) { showInCaptures = listing = true; continue; }      // for pictures of the window as its user sees it
         if (!wcscmp(av[i], L"--duplicated")) { pretendDuplicated = true; continue; }
 #endif
+        if (!wcscmp(av[i], L"--diagnostics")) { A.log.setEnabled(true); continue; }
+        if (!wcscmp(av[i], L"--no-speech")) { A.allowSpeech = false; continue; }
+        if (!wcscmp(av[i], L"--clear-diagnostics")) { clearDiag = true; continue; }
+        if (!wcscmp(av[i], L"--export-diagnostics") && i + 1 < n) { A.log.setEnabled(true); exportDiagPath = av[++i]; continue; }
         file = av[i];
     }
     LocalFree(av);
+    if (clearDiag) diag::Logger::deleteDiagnosticsFiles(dataDir());
     A.test = GetEnvironmentVariableW(L"TELEPROMPTER_TEST", nullptr, 0) != 0;
+    { wchar_t tid[128] = L""; GetEnvironmentVariableW(L"TELEPROMPTER_TEST_ID", tid, 128); A.testId = tid; }
     std::wstring ini = dataDir() + L"\\settings.ini"; auto num = [&](const wchar_t* k, int d) { return (float)GetPrivateProfileIntW(L"hud", k, d, ini.c_str()); };
+    int prevClean = GetPrivateProfileIntW(L"hud", L"cleanExit", 1, ini.c_str());
+    WritePrivateProfileStringW(L"hud", L"cleanExit", L"0", ini.c_str());
+    if (prevClean == 0) A.log.record("recovery", "lifecycle", "Previous session did not exit cleanly; recovered persisted script/settings");
     A.size = std::clamp(num(L"size", 30), TEXT_MIN, TEXT_MAX); A.alpha = std::clamp(num(L"opacity", 82) / 100, ALPHA_MIN, 1.f); A.wpm = std::clamp(num(L"wpm", 130), WPM_MIN, WPM_MAX);
-    A.margin = std::clamp(num(L"margin", 0), 0.f, MARGIN_MAX); A.length = std::clamp(num(L"length", 0), 0.f, LENGTH_MAX); A.align = std::clamp((int)num(L"align", 0), 0, 2); A.inkId = std::clamp((int)num(L"ink", 0), 0, 4); A.paperId = std::clamp((int)num(L"paper", 0), 0, 3); A.mirror = num(L"mirror", 0) != 0; A.flip = num(L"flip", 0) != 0; A.countdown = num(L"countdown", 1) != 0; A.meter = num(L"meter", 0) != 0; { wchar_t b[256]; GetPrivateProfileStringW(L"hud", L"mic", L"", b, 256, ini.c_str()); A.micId = b; }
-    MONITORINFO mi{sizeof mi}; HMONITOR mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY); GetMonitorInfoW(mon, &mi); UINT sys = GetDpiForSystem(); int w = MulDiv(760, sys, 96), h = MulDiv(330, sys, 96), x = (mi.rcMonitor.left + mi.rcMonitor.right - w) / 2, y = mi.rcMonitor.top + MulDiv(4, sys, 96);
+    A.margin = std::clamp(num(L"margin", 0), 0.f, MARGIN_MAX); A.length = std::clamp(num(L"length", 0), 0.f, LENGTH_MAX); A.align = std::clamp((int)num(L"align", 0), 0, 2); A.inkId = std::clamp((int)num(L"ink", 0), 0, 4); A.paperId = std::clamp((int)num(L"paper", 0), 0, 3); A.mirror = num(L"mirror", 0) != 0; A.flip = num(L"flip", 0) != 0; A.countdown = num(L"countdown", 1) != 0; A.meter = num(L"meter", 0) != 0;
+    A.mode = (compat::PresentationMode)std::clamp((int)num(L"mode", 0), 0, 2);
+    A.alwaysOnTop = num(L"topmost", A.mode == compat::MODE_STANDARD_WIN ? 0 : 1) != 0;
+    A.globalHotkeys = num(L"hotkeys", 1) != 0;
+    A.pauseOnFocusLoss = num(L"pauseonblur", 0) != 0;
+    A.identifyCallApps = num(L"callapps", 1) != 0;
+    if (A.allowSpeech) A.allowSpeech = num(L"voiceallowed", 1) != 0;
+    { wchar_t b[256]; GetPrivateProfileStringW(L"hud", L"mic", L"", b, 256, ini.c_str()); A.micId = b; }
+    MONITORINFO mi{sizeof mi}; HMONITOR mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY); GetMonitorInfoW(mon, &mi); UINT sys = GetDpiForSystem(); int w = MulDiv(760, sys, 96), h = MulDiv(330, sys, 96), x = (mi.rcWork.left + mi.rcWork.right - w) / 2, y = mi.rcWork.top + MulDiv(4, sys, 96);
     wchar_t rb[128]; GetPrivateProfileStringW(L"hud", L"rect", L"", rb, 128, ini.c_str()); int a, b, c, d; if (swscanf(rb, L"%d %d %d %d", &a, &b, &c, &d) == 4 && c >= 300 && d >= 100) { RECT r{a, b, a + c, b + d}; if (MonitorFromRect(&r, MONITOR_DEFAULTTONULL)) { x = a; y = b; w = std::max(c, MulDiv((int)MIN_W, sys, 96)); h = std::max(d, MulDiv((int)MIN_H, sys, 96)); } }
     ImmDisableIME(GetCurrentThreadId());      // its suggestion list would be a second window that captures can see
     WNDCLASSW wc{}; wc.lpfnWndProc = proc; wc.hInstance = inst; wc.lpszClassName = L"TeleprompterHud"; RegisterClassW(&wc);
-    A.h = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, L"TeleprompterHud", L"Teleprompter", WS_POPUP, x, y, w, h, nullptr, nullptr, inst, nullptr); if (!A.h) return 1;
-    protect(); A.dpi = GetDpiForWindow(A.h); if (!initGraphics()) return 2; checkDisplays(); std::wstring t;
+    DWORD initEx = (A.mode == compat::MODE_STANDARD_WIN ? WS_EX_APPWINDOW : (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) | (A.alwaysOnTop ? WS_EX_TOPMOST : 0) | WS_EX_NOREDIRECTIONBITMAP;
+    A.h = CreateWindowExW(initEx, L"TeleprompterHud", L"Teleprompter", WS_POPUP, x, y, w, h, nullptr, nullptr, inst, nullptr); if (!A.h) return 1;
+    protect(); A.dpi = GetDpiForWindow(A.h); if (!initGraphics()) return 2; checkDisplays(); rescue(); std::wstring t;
     if (file.empty()) { wchar_t p[MAX_PATH]; GetPrivateProfileStringW(L"hud", L"file", L"", p, MAX_PATH, ini.c_str()); file = p; }
     if (file.empty() || !openPath(file)) { if (readFile(dataDir() + L"\\script.txt", t, nullptr) && !t.empty()) setScript(t); else setScript(SAMPLE); }
-    if (!isDocument(file)) { A.toast.clear(); A.toastEnd = 0; } DragAcceptFiles(A.h, TRUE); registerKeys(); draw(); ShowWindow(A.h, SW_SHOWNOACTIVATE);
+    if (!isDocument(file)) { A.toast.clear(); A.toastEnd = 0; } DragAcceptFiles(A.h, TRUE); registerKeys(); draw();
+    ShowWindow(A.h, A.mode == compat::MODE_STANDARD_WIN ? SW_SHOW : SW_SHOWNOACTIVATE);
+    if (!exportDiagPath.empty()) {
+        syncDiagSnapshot();
+        A.log.exportJsonFile(exportDiagPath);
+        A.log.exportCsvFile(exportDiagPath + L".csv");
+    }
     warmFonts(); SetTimer(A.h, 1, 500, nullptr); SetTimer(A.h, 2, 1000, nullptr); if (A.meter) startMic();
     LARGE_INTEGER f, t0, t1; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0); MSG m; bool toastOn = false;
     for (;;) {

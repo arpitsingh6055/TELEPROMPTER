@@ -15,22 +15,46 @@
 namespace mic {
 using Microsoft::WRL::ComPtr;
 struct Device { std::wstring id, name, by; bool standard = false, muted = false; };      // by: the app that is recording from it now
-struct Scan { std::vector<Device> all; std::wstring target; int use = -1, call = -1; bool missing = false; };      // indexes into all: the one to use, and the one a call has open
+struct Scan { std::vector<Device> all; std::wstring target; int use = -1, call = -1; bool missing = false; int accessDenied = 0; };      // indexes into all: the one to use, and the one a call has open
 
-inline std::wstring exeOf(DWORD pid) {
-    std::wstring s; wchar_t p[MAX_PATH]; DWORD n = MAX_PATH; if (HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) { if (QueryFullProcessImageNameW(h, 0, p, &n)) s = p; CloseHandle(h); }
-    s = s.substr(s.find_last_of(L'\\') + 1); if (s.size() > 4) s.resize(s.size() - 4); return s;
+inline std::wstring exeOf(DWORD pid, bool* denied = nullptr) {
+    std::wstring s; wchar_t p[MAX_PATH]; DWORD n = MAX_PATH;
+    if (HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+        if (QueryFullProcessImageNameW(h, 0, p, &n)) s = p;
+        CloseHandle(h);
+    } else if (denied && GetLastError() == ERROR_ACCESS_DENIED) {
+        *denied = true;
+    }
+    size_t slash = s.find_last_of(L'\\');
+    if (slash != std::wstring::npos) s = s.substr(slash + 1);
+    if (s.size() > 4) s.resize(s.size() - 4);
+    return s;
 }
-inline DWORD parentOf(DWORD pid) {
-    DWORD r = 0; HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0); PROCESSENTRY32W e{}; e.dwSize = sizeof e;
-    if (s != INVALID_HANDLE_VALUE) { for (BOOL ok = Process32FirstW(s, &e); ok; ok = Process32NextW(s, &e)) if (e.th32ProcessID == pid) { r = e.th32ParentProcessID; break; } CloseHandle(s); }
-    return r;
-}
+struct ProcessParents {
+    bool loaded = false;
+    std::vector<std::pair<DWORD, DWORD>> links;
+    DWORD parentOf(DWORD pid) {
+        if (!loaded) {
+            loaded = true;
+            HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            PROCESSENTRY32W e{}; e.dwSize = sizeof e;
+            if (s != INVALID_HANDLE_VALUE) {
+                for (BOOL ok = Process32FirstW(s, &e); ok; ok = Process32NextW(s, &e)) links.push_back({e.th32ProcessID, e.th32ParentProcessID});
+                CloseHandle(s);
+            }
+        }
+        for (const auto& kv : links) if (kv.first == pid) return kv.second;
+        return 0;
+    }
+};
 // The name people know the app by. rank: meeting apps before browsers, browsers before everything else.
-inline std::wstring appName(DWORD pid, int& rank) {
+inline std::wstring appName(DWORD pid, int& rank, ProcessParents& parents, int& deniedCount) {
     static const struct { const wchar_t *exe, *name; int rank; } known[] = {{L"zoom", L"Zoom", 3}, {L"ms-teams", L"Teams", 3}, {L"teams", L"Teams", 3}, {L"webexhost", L"Webex", 3}, {L"ciscocollabhost", L"Webex", 3}, {L"slack", L"Slack", 3}, {L"discord", L"Discord", 3}, {L"skype", L"Skype", 3},
         {L"chrome", L"Chrome", 2}, {L"msedge", L"Edge", 2}, {L"firefox", L"Firefox", 2}, {L"brave", L"Brave", 2}, {L"opera", L"Opera", 2}, {L"obs64", L"OBS", 1}};
-    std::wstring exe = exeOf(pid); for (int i = 0; i < 4 && !_wcsicmp(exe.c_str(), L"msedgewebview2"); i++) { pid = parentOf(pid); exe = exeOf(pid); }      // Teams records through a part of Edge; the app itself is further up
+    bool denied = false;
+    std::wstring exe = exeOf(pid, &denied);
+    for (int i = 0; i < 4 && !_wcsicmp(exe.c_str(), L"msedgewebview2"); i++) { pid = parents.parentOf(pid); if (!pid) break; exe = exeOf(pid, &denied); }      // Teams records through a part of Edge; the app itself is further up
+    if (denied) deniedCount++;
     for (auto& k : known) if (!_wcsicmp(k.exe, exe.c_str())) { rank = k.rank; return k.name; }
     rank = 0; return exe.empty() ? L"Another app" : exe;
 }
@@ -42,19 +66,26 @@ inline void choose(Scan& s, const std::wstring& chosen) {
     if (s.use < 0 && !s.all.empty()) s.use = 0;
     s.target = s.use < 0 ? L"" : s.all[s.use].id;
 }
-inline Scan scan(IMMDeviceEnumerator* en, const std::wstring& chosen) {
+inline Scan scan(IMMDeviceEnumerator* en, const std::wstring& chosen, bool identifyCallApps = true) {
     static const PROPERTYKEY nameKey = {{0xa45c254e, 0xdf1c, 0x4efd, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}}, 14};
-    Scan r; std::wstring standard; int best = -1; auto idOf = [](IMMDevice* d) { LPWSTR p = nullptr; std::wstring s; if (d && SUCCEEDED(d->GetId(&p))) s = p; CoTaskMemFree(p); return s; };
+    Scan r; std::wstring standard; int best = -1; ProcessParents parents;
+    auto idOf = [](IMMDevice* d) { LPWSTR p = nullptr; std::wstring s; if (d && SUCCEEDED(d->GetId(&p))) s = p; CoTaskMemFree(p); return s; };
     { ComPtr<IMMDevice> d; if (SUCCEEDED(en->GetDefaultAudioEndpoint(eCapture, eCommunications, &d))) standard = idOf(d.Get()); }
     ComPtr<IMMDeviceCollection> all; UINT n = 0; if (SUCCEEDED(en->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &all))) all->GetCount(&n);
     for (UINT i = 0; i < n; i++) {
         ComPtr<IMMDevice> d; if (FAILED(all->Item(i, &d))) continue; Device m; m.id = idOf(d.Get()); m.standard = m.id == standard; m.name = L"Microphone";
         ComPtr<IPropertyStore> ps; if (SUCCEEDED(d->OpenPropertyStore(STGM_READ, &ps))) { PROPVARIANT v; PropVariantInit(&v); if (SUCCEEDED(ps->GetValue(nameKey, &v)) && v.vt == VT_LPWSTR && v.pwszVal) m.name = v.pwszVal; PropVariantClear(&v); }
         ComPtr<IAudioEndpointVolume> vol; if (SUCCEEDED(d->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, (void**)vol.GetAddressOf()))) { BOOL mute = FALSE; float level = 1; vol->GetMute(&mute); vol->GetMasterVolumeLevelScalar(&level); m.muted = mute || level < .005f; }
-        ComPtr<IAudioSessionManager2> sm; ComPtr<IAudioSessionEnumerator> se; int count = 0; if (SUCCEEDED(d->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, (void**)sm.GetAddressOf())) && SUCCEEDED(sm->GetSessionEnumerator(&se))) se->GetCount(&count);
-        for (int k = 0, top = -1; k < count; k++) {
-            ComPtr<IAudioSessionControl> c; ComPtr<IAudioSessionControl2> c2; AudioSessionState st; DWORD pid = 0; if (FAILED(se->GetSession(k, &c)) || FAILED(c->GetState(&st)) || st != AudioSessionStateActive || FAILED(c.As(&c2)) || FAILED(c2->GetProcessId(&pid)) || !pid || pid == GetCurrentProcessId()) continue;
-            int rank; std::wstring by = appName(pid, rank); if (rank > top) { top = rank; m.by = by; } if (rank > best) { best = rank; r.call = (int)r.all.size(); }
+        if (identifyCallApps) {
+            ComPtr<IAudioSessionManager2> sm; ComPtr<IAudioSessionEnumerator> se; int count = 0;
+            if (SUCCEEDED(d->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, (void**)sm.GetAddressOf())) && SUCCEEDED(sm->GetSessionEnumerator(&se))) se->GetCount(&count);
+            for (int k = 0, top = -1; k < count; k++) {
+                ComPtr<IAudioSessionControl> c; ComPtr<IAudioSessionControl2> c2; AudioSessionState st; DWORD pid = 0;
+                if (FAILED(se->GetSession(k, &c)) || FAILED(c->GetState(&st)) || st != AudioSessionStateActive || FAILED(c.As(&c2)) || FAILED(c2->GetProcessId(&pid)) || !pid || pid == GetCurrentProcessId()) continue;
+                int rank; std::wstring by = appName(pid, rank, parents, r.accessDenied);
+                if (rank > top) { top = rank; m.by = by; }
+                if (rank > best) { best = rank; r.call = (int)r.all.size(); }
+            }
         }
         r.all.push_back(m);
     }
