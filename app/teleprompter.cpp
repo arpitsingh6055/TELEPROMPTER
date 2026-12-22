@@ -384,7 +384,7 @@ static Says micSays() {
     else if (spoke && now - spoke < 700) is(HEARS, L"The microphone hears you", L"");
     else if (spoke) { int t = (int)((now - spoke) / 1000); wchar_t b[48]; if (t < 60) swprintf(b, 48, L"Heard you %d s ago", std::max(1, t)); else swprintf(b, 48, L"Heard you %d min ago", t / 60); is(QUIET, b, L""); }
     else is(QUIET, L"Say something to test it", L"");
-    if (r.other) r.more = c->by + L" uses another one: " + c->name; else if (r.more.empty() && c) r.more = c->by + L" uses this one. Its own mute button still counts"; else if (r.more.empty() && s.missing) r.more = L"The one you picked is not connected"; else if (r.more.empty() && u) r.more = L"No call is using a microphone now";
+    if (r.other) r.more = c->by + L" uses another one: " + c->name; else if (r.more.empty() && c) r.more = c->by + L" uses this one. Check its mute button too"; else if (r.more.empty() && s.missing) r.more = L"The one you picked is not connected"; else if (r.more.empty() && u) r.more = L"No call is using a microphone now";
     return r;
 }
 static bool wrong(Verdict v) { return v >= BLOCKED && v <= FAINT; }
@@ -688,7 +688,8 @@ static void draw() {
         else if (A.playing && A.holding) left = L"End of this slide's notes. Next slide continues"; else if (A.playing && A.voice && !speaking) left = L"Waiting for your voice"; else if (A.playing && A.voice && !byWords()) left = L"Moving while you speak"; else if (A.playing && A.voice) left = !V.f.hits ? L"Listening for the first words" : V.since > 3 ? L"Paused until you are back in the script" : L"Following your words";
         else if (A.writing) left = writeStatus();
         else left = showInCaptures && !listing ? L"Test build: this window can be captured" : listing || A.shield == HIDDEN ? L"Not in screen capture" : A.shield == VISIBLE ? L"Visible in screen capture" : L"Checking screen capture";
-        label(left, fUi.Get(), D2D1::RectF(fx, h - FOOT - 2, w - 176, h - 4), alarm && left != A.toast ? ink(1, .82f, .50f) : white(.82f));
+        if (micOn() && !alarm && (listing || A.shield == HIDDEN) && left == L"Not in screen capture") left += L"    " + heard.head;      // both answers in words, not by colour alone
+        label(left, fUi.Get(), D2D1::RectF(fx, h - FOOT - 2, w - 176, h - 4), alarm && (left == heard.head || left == heard.more) ? ink(1, .82f, .50f) : white(.82f));
         double leftS = talkSeconds() * (1 - std::clamp(A.scroll / A.layoutH, 0.f, 1.f)); wchar_t lb[40]; double behind = A.elapsed - std::clamp(A.scroll / A.layoutH, 0.f, 1.f) * A.length * 60; if (A.length >= 1 && A.started && std::fabs(behind) >= 5) swprintf(lb, 40, L"%ls %ls   %ls left", clock(std::fabs(behind)).c_str(), behind > 0 ? L"behind" : L"ahead", clock(leftS).c_str()); else swprintf(lb, 40, L"%ls left", clock(leftS).c_str()); if (A.writing) swprintf(lb, 40, L"%ls", writeCount().c_str()); else if (A.byPoint && A.length < 1) swprintf(lb, 40, L"Point %d of %d", pointNow(), A.points); fUi->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING); label(lb, fUi.Get(), D2D1::RectF(w - 172, h - FOOT - 2, w - 24, h - 4), white(.82f)); fUi->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         float pw = A.writing ? 0 : (w - 40) * std::clamp(A.scroll / A.layoutH, 0.f, 1.f); dc->FillRectangle(D2D1::RectF(20, bottom, w - 20, bottom + 1), white(.10f)); if (pw > 1) dc->FillRectangle(D2D1::RectF(20, bottom, 20 + pw, bottom + 1.5f), ink(1, .78f, .38f));
     }
@@ -913,7 +914,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_DPICHANGED: { A.dpi = HIWORD(wp); RECT* r = (RECT*)lp; SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE); buildLayout(); layoutText(); return 0; }
     case WM_SIZE: if (chain && LOWORD(lp)) { dc->SetTarget(nullptr); chain->ResizeBuffers(0, LOWORD(lp), HIWORD(lp), DXGI_FORMAT_UNKNOWN, 0); buildLayout(); layoutText(); draw(); } return 0;
     case WM_APP + 1: if (!A.test) break; return A.shield | (A.playing << 4) | (A.locked << 5) | (A.hidden << 6) | (concealed() << 7) | ((int)A.scroll << 8);      // read by the test harness
-    case WM_APP + 5: if (!A.test) break; { static int at = 0; short b[voice::RATE / 50]; for (short& v : b) v = (short)(std::pow(10.f, -(float)(int)wp / 20) * 46000 * ((at++ % 107) / 107.f - .5f) * 1.2f); speaking = heardBlock(testGate, b); return speaking; }      // feeds 20 ms of a hum at this loudness to the speech detector
+    case WM_APP + 5: if (!A.test) break; { static int at = 0; short b[voice::RATE / 50]; for (short& v : b) v = (short)std::clamp(std::pow(10.f, -(float)(int)wp / 20) * 46000 * ((at++ % 107) / 107.f - .5f) * 1.2f, -32768.f, 32767.f); speaking = heardBlock(testGate, b); return speaking; }      // feeds 20 ms of a hum at this loudness to the speech detector
     case WM_APP + 6: if (!A.test) break; return wp == 0 ? A.slide : wp == 1 ? (int)A.wpm : wp == 2 ? A.voice | A.slides << 1 | A.mirror << 2 | A.flip << 3 | A.align << 4 | A.inkId << 8 | A.paperId << 12 : wp == 3 ? (int)A.sections.size() : wp == 4 ? (int)posY(A.slide ? A.sections[A.slide - 1].pos : 0) : wp == 5 ? (int)slideEnd() : wp == 6 ? A.holding : wp == 7 ? (int)A.target : editorState((int)wp);
     case WM_APP + 4: return A.test ? A.words : 0;
     case WM_APP + 7: return A.test ? editorChar((UINT)wp) : 0;      // the test reads the typed text back one character at a time
