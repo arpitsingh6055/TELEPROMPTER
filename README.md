@@ -1,6 +1,6 @@
 # Teleprompter
 
-A floating script window for Windows. You can read it; screen shares, recordings and screenshots do not contain it. Clicking or scrolling it never takes the keyboard away from your slides or demo.
+A floating script window for Windows. You can read it; screen shares, recordings and screenshots do not contain it. While you present, clicking or scrolling it never takes the keyboard away from your slides or demo.
 
 ![The teleprompter over a test pattern](docs/images/app.png)
 
@@ -8,7 +8,21 @@ Native Win32, Direct2D and DirectComposition in one source file. No runtime, no 
 
 ## Use it
 
-Start `teleprompter.exe`, copy your script anywhere, and press the paste button. You can also drop a `.txt` or `.md` file on the window; edits to that file show up while it is open.
+Start `teleprompter.exe` and press **Write**. Type your speaking points, press **Done**, and read. What you type is saved as you go.
+
+![Writing speaking points](docs/images/write.png)
+
+### Write
+
+- Start a line with `-` for a speaking point and with `#` for a section title, or use the Point and Section buttons. Enter continues a list; Enter on an empty point ends it. Text in `[brackets]` is a cue and is not counted as spoken words.
+- **New** offers outlines for a presentation and for a report. Type over the amber text; Tab goes to the next blank.
+- **PowerPoint:** choose Pace, PowerPoint notes, then Write. Every slide gets its own place, and the editor opens on the slide you are on. A slide without points of yours shows its PowerPoint notes. Your points stay in this app: the deck is never changed. They follow a slide when you move it, and come back when you open the deck again. Clear a slide's points to get its PowerPoint notes back.
+- Drop a `.txt` or `.md` file on the window to use it; edits to that file show up while it is open. A `.docx`, `.pdf`, `.rtf` or `.odt` file loads as plain text if Windows has a reader for it. If not, copy the text and paste it. Editing in the app never changes your file.
+- While you write, this window has the keyboard, so a slide show behind it does not react to keys. Done gives the keyboard back.
+
+### Present
+
+When most of the script is points, it does not scroll by itself: Ctrl+Alt+Down goes to the next point. Set a talk length to have it scroll evenly over that time. Other scripts scroll at your reading speed.
 
 - **Text:** size up to 120, margins, left, centre or right.
 - **Look:** background strength, five text colours, four backgrounds, and mirror or flip for a glass teleprompter.
@@ -16,13 +30,13 @@ Start `teleprompter.exe`, copy your script anywhere, and press the paste button.
   - **Follow my voice** scrolls only while you speak. The microphone is read only while this is on, and only for loudness; audio is never stored or sent.
   - **PowerPoint notes** loads the speaker notes of the open deck and jumps to the notes of the slide you are on. Scrolling waits at the end of each slide's notes. Edits to the notes show up by themselves.
 - Click any line to continue from there.
-- A line starting with `#` is a section title. Text in `[brackets]` is a cue and is not counted as spoken words.
 - The dot at the top left is live: green means the app looked for itself in a real screen capture and was not there. If it ever finds itself, it blanks the script and turns red.
 
 | Shortcut | Action |
 | --- | --- |
 | Ctrl+Alt+Space | Play or pause |
-| Ctrl+Alt+Up / Down | Scroll |
+| Ctrl+Alt+W | Write |
+| Ctrl+Alt+Up / Down | Previous or next point; in other scripts, scroll |
 | Ctrl+Alt+Page Up / Page Down | Previous or next section |
 | Ctrl+Alt+Plus / Minus | Text size |
 | Ctrl+Alt+V | Follow my voice |
@@ -40,6 +54,10 @@ Needs Windows 10 version 2004 or later. On anything older the app keeps the scri
 
 A duplicated display, an HDMI capture card, a projector showing the same screen, or a camera pointed at the monitor. The app blanks the script when Windows reports a duplicated display or a remote session, until you choose to show it.
 
+Viewers can still notice the mouse pointer, and that the window behind loses the keyboard while you write.
+
+Input methods that need a suggestion list (Chinese, Japanese, Korean, phonetic Hindi) are off in this window, because the list is a separate window that captures can see. Keyboards that type letters directly, such as Hindi INSCRIPT, should work, and so does pasting.
+
 ## Build and test
 
 `.github/workflows/probe.yml` builds with MSVC and runs these tests on Windows Server 2022, Windows Server 2025 and Windows 11:
@@ -48,4 +66,4 @@ A duplicated display, an HDMI capture card, a projector showing the same screen,
 - `probe/sharetest.py` shares the screen from Chrome and Edge over WebRTC, and records it with OBS Studio (Server 2022 and 2025), and looks for the window in every frame that arrives.
 - `probe/probe.cpp` measures how Windows itself treats each window style, menu and lifecycle step. It is not part of the workflow; its results are in `docs/measurements.md`.
 
-Your script and settings are stored in `%LOCALAPPDATA%\Teleprompter`.
+Your script, your points for each deck, and settings are stored in `%LOCALAPPDATA%\Teleprompter`. The script that was replaced last is kept there as `script-previous.txt`.
