@@ -15,9 +15,11 @@ jobs:
           - { os: windows-2022, arch: x64, test: app }
           - { os: windows-2025, arch: x64, test: app }
           - { os: windows-11-arm, arch: arm64, test: app }
-          - { os: windows-2022, arch: x64, test: platform }
-          - { os: windows-2025, arch: x64, test: platform }
-          - { os: windows-11-arm, arch: arm64, test: platform }
+          - { os: windows-2022, arch: x64, test: browser }
+          - { os: windows-2025, arch: x64, test: browser }
+          - { os: windows-11-arm, arch: arm64, test: browser }
+          - { os: windows-2022, arch: x64, test: obs }
+          - { os: windows-2025, arch: x64, test: obs }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -28,7 +30,7 @@ jobs:
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.arch }}
           cl /nologo /std:c++20 /EHsc /W3 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS probe\probe.cpp /Fe:probe.exe || exit /b 1
           cl /nologo /std:c++20 /EHsc /W3 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS probe\apptest.cpp /Fe:apptest.exe || exit /b 1
-          cl /nologo /std:c++17 /O2 /MT /EHsc /W3 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS app\teleprompter.cpp /Fe:teleprompter.exe /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib shell32.lib ole32.lib d3d11.lib dxgi.lib d2d1.lib dwrite.lib dcomp.lib || exit /b 1
+          cl /nologo /std:c++17 /O2 /MT /EHsc /W3 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS app\teleprompter.cpp /Fe:teleprompter.exe /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib shell32.lib ole32.lib oleaut32.lib d3d11.lib dxgi.lib d2d1.lib dwrite.lib dcomp.lib || exit /b 1
       - name: Clear shell pop-ups that would land in the captures
         shell: pwsh
         run: |
@@ -49,13 +51,26 @@ jobs:
       - name: App test
         if: matrix.test == 'app'
         shell: cmd
-        timeout-minutes: 4
+        timeout-minutes: 6
         run: apptest.exe teleprompter.exe
-      - name: Platform probe
-        if: matrix.test == 'platform'
-        shell: cmd
-        timeout-minutes: 5
-        run: probe.exe
+      - name: Browser screen share test
+        if: matrix.test == 'browser'
+        shell: pwsh
+        timeout-minutes: 9
+        run: |
+          python -m pip install --quiet playwright
+          $bad = 0
+          foreach ($c in 'chrome', 'msedge') { foreach ($t in 'screen', 'window') { python probe/sharetest.py $c $t; if ($LASTEXITCODE) { $bad++ } } }
+          exit $bad
+      - name: OBS test
+        if: matrix.test == 'obs'
+        shell: pwsh
+        timeout-minutes: 9
+        run: |
+          choco install obs-studio -y --no-progress | Select-Object -Last 5
+          python -m pip install --quiet numpy pillow imageio-ffmpeg websocket-client
+          python probe/sharetest.py obs
+          exit $LASTEXITCODE
       - name: Summary
         if: always()
         shell: pwsh

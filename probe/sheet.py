@@ -23,10 +23,14 @@ sheet.save(buf, "PNG")
 print("SHEET", base64.b64encode(buf.getvalue()).decode())
 
 # The app's own interface, captured with protection switched off.
-for name in ("ui_idle", "ui_playing", "ui_font", "ui_opacity", "ui_locked", "leak_during_run"):
+for name in ("ui_idle", "ui_playing", "ui_font", "ui_opacity", "ui_pace", "ui_look", "ui_locked", "leak_during_run"):
     path = pathlib.Path("shots") / f"{name}.bmp"
     if path.exists():
         image = Image.open(path).convert("RGB")
         buf = io.BytesIO()
         image.crop((0, 0, image.width, image.height if name.startswith("leak") else 330)).quantize(256).save(buf, "PNG", optimize=True)
         print("UI", name, base64.b64encode(buf.getvalue()).decode())
+
+for path in sorted(pathlib.Path("shots").glob("share_*.png")) + sorted(pathlib.Path("shots").glob("obs_*.png")):
+    buf = io.BytesIO(); image = Image.open(path).convert("RGB"); image.crop((0, 0, image.width, 400)).quantize(64).save(buf, "PNG", optimize=True)
+    print("UI", path.stem, base64.b64encode(buf.getvalue()).decode())
