@@ -165,6 +165,7 @@ jobs:
         shell: pwsh
         run: |
           package\quiet.ps1
+          package\glass.ps1
           python -m pip install --quiet pillow
           python package\shots.py x64\teleprompter.exe
           foreach ($f in Get-ChildItem package\store\?-*.png) { $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes($f)); for ($i = 0; $i -lt $b.Length; $i += 8000) { "PIC $($f.Name) " + $b.Substring($i, [Math]::Min(8000, $b.Length - $i)) } }

@@ -51,7 +51,7 @@ PRESENT
 • Jump to the right notes when you change slides in PowerPoint.
 • Lock the window, and clicks go through to whatever is behind it.
 • Park it under your webcam to keep your eyes near the lens.
-• Change text size, colours and background, or mirror it for a glass teleprompter.
+• Pick one of five glass themes, change text size and colours, or mirror it for a glass teleprompter.
 
 ALWAYS HIDDEN
 There is no switch that shows the window in captures. The app also keeps checking, and blanks the script if it ever finds itself in one.
@@ -90,6 +90,6 @@ PLEASE TEST ON THE PC ITSELF, NOT THROUGH REMOTE DESKTOP. The app is a telepromp
 1. Your own screenshots and recordings will not contain the window. That is the feature, not a fault. The listing says so.
 2. In a Remote Desktop session (including a Hyper-V enhanced session) or on a duplicated display, the app shows a message in place of the script, because someone else could be looking. In Hyper-V, turn Enhanced Session off to see the script.
 
-How to test: start the app. A window opens at the top of the screen with a sample script. Press the play button and it scrolls. Press Write (Ctrl+Alt+W), type some points, press Done. Press Windows+Shift+S and take a screenshot: the window is not in it. Ctrl+Alt+H hides and shows the window; so does opening the app again from the Start menu. The X closes it.
+How to test: start the app. A window opens at the top of the screen with a sample script. Press the play button and it scrolls. Press Write (Ctrl+Alt+W), type some points, press Done. Press Windows+Shift+S and take a screenshot: the window is not in it. Ctrl+Alt+H hides and shows the window; so does opening the app again from the Start menu. The red button at the top left closes it.
 
-The app has no taskbar button, so that it does not show up in a shared screen. The microphone is used only while the microphone check (Check mic, bottom left) or Speed, Follow my voice is on; the app processes sound on the PC and stores nothing. The app also works with the microphone blocked.
+The app has no taskbar button, so that it does not show up in a shared screen. The microphone is used only while the microphone check (the microphone button next to play) or Speed, Follow my voice is on; the app processes sound on the PC and stores nothing. The app also works with the microphone blocked.

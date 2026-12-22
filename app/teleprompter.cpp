@@ -103,7 +103,7 @@ static struct {
     Shield shield = UNKNOWN; int phase = 0, seen = 0, unseen = 0; bool flagOk = false;
     bool mirrored = false, remote = false;
     std::wstring toast; ULONGLONG toastEnd = 0;
-    std::vector<Hit> hits; D2D1_POINT_2F mouse{-999, -999}; float tall = 0; int modeBefore = 0; POINT grab{}; RECT grabRect{}; bool dirty = true;
+    std::vector<Hit> hits; D2D1_POINT_2F mouse{-999, -999}; float tall = 0; int modeBefore = 0; POINT grab{}; RECT grabRect{}; bool dirty = true, dotDirty = false;
     D2D1_POINT_2F dot{};
     float margin = 0, length = 0, count = 0, pace = 1; int align = 0, inkId = 0, paperId = 0; bool mirror = false, flip = false, countdown = true;
     bool voice = false, slides = false, meter = false; std::wstring micId; int micTop = 0; int slide = 0; std::wstring ownRaw, ownPath; bool holding = false; bool writing = false, focus = false; HWND before = nullptr;
@@ -122,7 +122,7 @@ static struct {
 } A;
 
 
-static ComPtr<ID3D11Device> d3d; static ComPtr<IDXGISwapChain1> chain; static ComPtr<ID2D1Factory1> d2f; static ComPtr<ID2D1Device> d2d; static ComPtr<ID2D1DeviceContext> dc;
+static const UINT BUFFERS = 3; static ComPtr<ID3D11Device> d3d; static ComPtr<IDXGISwapChain1> chain; static ComPtr<ID2D1Factory1> d2f; static ComPtr<ID2D1Device> d2d; static ComPtr<ID2D1DeviceContext> dc;
 static ComPtr<IDCompositionDevice> comp; static ComPtr<IDCompositionTarget> compTarget; static ComPtr<IDCompositionVisual> visual;
 static ComPtr<IDWriteFactory> dw; static ComPtr<IDWriteTextFormat> fUi, fUiBold, fSmall, fIcon, fTimer, fNotice, fBig; static ComPtr<IDWriteTextLayout> script; static ComPtr<ID2D1SolidColorBrush> br, amberBr;
 static ComPtr<ID2D1LinearGradientBrush> scriptGrad, amberGrad;
@@ -349,7 +349,7 @@ static void protect() {
 }
 static const D2D1_COLOR_F DOTS[3][2] = {{{.60f, .64f, .70f, 1}, {.52f, .56f, .62f, 1}}, {{.24f, .86f, .60f, 1}, {.20f, .76f, .52f, 1}}, {{1, .36f, .34f, 1}, {.88f, .28f, .26f, 1}}};
 static void checkCapture() {
-    LARGE_INTEGER tc0, tc1; QueryPerformanceCounter(&tc0);
+    LARGE_INTEGER tc0, tc1; QueryPerformanceCounter(&tc0); const Shield before = A.shield;
     // Re-verify affinity from OS on every poll in case DWM or external state reset it, even if the dot is covered.
     if (!showInCaptures) {
         DWORD cur = 0;
@@ -396,7 +396,7 @@ static void checkCapture() {
             }
         }
     }
-    A.phase ^= 1; A.dirty = true;
+    A.phase ^= 1; if (A.shield != before) A.dirty = true; else A.dotDirty = true;
     QueryPerformanceCounter(&tc1); A.lastCaptureCheckMs = qpcMs(tc0, tc1);
 }
 static void checkDisplays() {
@@ -909,7 +909,7 @@ static bool initGraphics() {
     // Direct2D now and then waits for all finished frames while it draws text. With one frame queued and a third buffer that is no wait at all; before, it was three refreshes, which showed as a jerk.
     { ComPtr<IDXGIDevice1> x1; if (SUCCEEDED(xd.As(&x1))) x1->SetMaximumFrameLatency(1); }
     ComPtr<IDXGIAdapter> ad; xd->GetAdapter(&ad); ComPtr<IDXGIFactory2> xf; ad->GetParent(IID_PPV_ARGS(&xf)); RECT r; GetClientRect(A.h, &r);
-    DXGI_SWAP_CHAIN_DESC1 d{}; d.Width = std::max(1L, r.right); d.Height = std::max(1L, r.bottom); d.Format = DXGI_FORMAT_B8G8R8A8_UNORM; d.SampleDesc.Count = 1; d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; d.BufferCount = 3; d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL; d.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+    DXGI_SWAP_CHAIN_DESC1 d{}; d.Width = std::max(1L, r.right); d.Height = std::max(1L, r.bottom); d.Format = DXGI_FORMAT_B8G8R8A8_UNORM; d.SampleDesc.Count = 1; d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; d.BufferCount = BUFFERS; d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL; d.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
     if (FAILED(hr = xf->CreateSwapChainForComposition(d3d.Get(), &d, nullptr, &chain))) { A.log.record("error", "graphics", "CreateSwapChainForComposition failed", 0, hr); return false; }
     if (FAILED(hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), nullptr, (void**)d2f.ReleaseAndGetAddressOf()))) { A.log.record("error", "graphics", "D2D1CreateFactory failed", 0, hr); return false; }
     if (FAILED(hr = d2f->CreateDevice(xd.Get(), &d2d)) || FAILED(hr = d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc)) || FAILED(hr = dc->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1), &br)) || FAILED(hr = dc->CreateSolidColorBrush(D2D1::ColorF(1, .78f, .38f), &amberBr))) { A.log.record("error", "graphics", "Direct2D device creation failed", 0, hr); return false; }
@@ -1034,7 +1034,7 @@ static float tabs(int key, const Tab* t, int n, float x, float cy, float tall, i
     float wide = 6, y0 = cy - tall / 2, y1 = cy + tall / 2; for (int i = 0; i < n; i++) wide += t[i].w; auto all = D2D1::RectF(x, y0, x + wide, y1);
     dc->FillRoundedRectangle(round(all, tall / 2), fg(.075f)); dc->DrawRoundedRectangle(round(all, tall / 2), fg(.09f), 1);
     float l = x + 3, tx = 0, tw = 0; for (int i = 0; i < n; i++) { if (i == active) { tx = l - x; tw = t[i].w; } l += t[i].w; }
-    float there = motion::to(key + 2, active >= 0 ? 1.f : 0.f, .28f); if (active >= 0 && there < .05f) { motion::set(key, tx); motion::set(key + 1, tw); }
+    bool away = motion::all[key + 2].x < .05f; float there = motion::to(key + 2, active >= 0 ? 1.f : 0.f, .28f); if (active >= 0 && away) { motion::set(key, tx); motion::set(key + 1, tw); }
     if (there > .01f) {      // the pill stretches a little while it travels, as a drop would
         float px = x + (active >= 0 ? motion::to(key, tx, .42f, .16f) : motion::all[key].x), pw = active >= 0 ? motion::to(key + 1, tw, .36f) : motion::all[key + 1].x, pull = std::min(12.f, std::fabs(motion::speed(key)) * .012f);
         auto r = D2D1::RectF(std::max(x + 3, px - pull / 2), y0 + 3 + pull * .12f, std::min(x + wide - 3, px + pw + pull / 2), y1 - 3 - pull * .12f); float k = (tall - 6) / 2; Fade f(there);
@@ -1182,14 +1182,18 @@ static void drawMic(float x, float cy, const Says& heard, bool press, bool roomy
     if (roomy || !press) { auto r = D2D1::RectF(x, cy - 13, x + 92, cy + 13); if (press) { A.hits.push_back({MIC, r}); hot(r, 13, MIC, A.panel == MIC ? .16f : 0); } bool out = micOn() && heard.v >= BLOCKED && heard.v <= DEAD; if (!micOn() && !press) return; label(out ? L"\uEC54" : L"\uE720", fIcon.Get(), D2D1::RectF(x + 2, r.top, x + 24, r.bottom), micOn() ? ink(micTint(heard.v)) : fg(.86f)); if (micOn()) wave(x + 27, cy, 15, 2, 2, 17, micTint(heard.v)); else label(L"Check mic", fUi.Get(), D2D1::RectF(x + 26, r.top, r.right, r.bottom), fg(.86f)); return; }
     auto r = D2D1::RectF(x, cy - 17, x + 34, cy + 17); A.hits.push_back({MIC, r}); Place p(scaled(1 - .10f * pressed(MIC), mid(r))); hot(r, 17, MIC, A.panel == MIC ? .16f : 0); bool ok = micOn() && !(heard.v >= BLOCKED && heard.v <= DEAD); if (ok) wave(x + 6.5f, cy, 6, 2.4f, 1.4f, 20, heard.other && !wrong(heard.v) ? warn() : micTint(heard.v)); else label(micOn() ? L"\uEC54" : L"\uE720", fIcon.Get(), r, micOn() ? ink(bad()) : fg(.90f));
 }
-static void draw() {
+// The status dot changes twice a second, also while nothing else does. Then only the dot is drawn, into a buffer that already holds the same picture.
+// There are BUFFERS of them in turn, so that is so after BUFFERS - 1 whole frames of an unchanged window. Every tenth time it is all drawn anyway.
+static void draw(bool dotOnly = false) {
+    static int same = 0; same = dotOnly && same < 10 ? same + 1 : 0; bool part = same >= (int)BUFFERS;
     if (!chain || !dc) return;      // the device is lost and not back yet
     LARGE_INTEGER tf0, tf1; QueryPerformanceCounter(&tf0); { static LARGE_INTEGER last{}; double ms = last.QuadPart ? qpcMs(last, tf0) : 100; last = tf0; motion::begin(ms > 60 ? .016f : (float)(ms / 1000)); }      // after a rest the first step is a normal one
     ComPtr<IDXGISurface> s; if (FAILED(chain->GetBuffer(0, IID_PPV_ARGS(&s)))) return; ComPtr<ID2D1Bitmap1> bm; auto bp = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), (float)A.dpi, (float)A.dpi);
-    if (FAILED(dc->CreateBitmapFromDxgiSurface(s.Get(), &bp, &bm))) return; dc->SetTarget(bm.Get()); dc->SetDpi((float)A.dpi, (float)A.dpi); dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE); dc->BeginDraw(); dc->Clear(D2D1::ColorF(0, 0, 0, 0)); A.hits.clear(); if (A.hits.capacity() < 64) A.hits.reserve(64);
+    if (FAILED(dc->CreateBitmapFromDxgiSurface(s.Get(), &bp, &bm))) return; dc->SetTarget(bm.Get()); dc->SetDpi((float)A.dpi, (float)A.dpi); dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE); dc->BeginDraw(); A.hits.clear(); if (A.hits.capacity() < 64) A.hits.reserve(64);
     blendTheme(); lookBrushes(); ga = 1; world = D2D1::Matrix3x2F::Identity(); dc->SetTransform(world); if (!roundLine) d2f->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND), nullptr, 0, &roundLine);
     float w = W(), h = H(); static bool fresh = true; if (A.hidden || fresh) { fresh = false; motion::set(APPEAR, 0); } float there = A.hidden ? 0 : std::clamp(motion::to(APPEAR, 1, .42f), 0.f, 1.f);
-    { static ULONGLONG asked; if (ULONGLONG now = GetTickCount64(); !asked || now - asked > 2000) { asked = now; frost = glass::allowed(A.dxgiSoftwareAdapter) && SUCCEEDED(glass::error) && glass::error != S_FALSE; } glass::fit(w * A.dpi / 96, h * A.dpi / 96, ROUND * A.dpi / 96, frost ? there : 0); }
+    { static ULONGLONG asked; if (ULONGLONG now = GetTickCount64(); !asked || now - asked > 2000) { asked = now; const bool was = frost; frost = glass::allowed(A.dxgiSoftwareAdapter) && SUCCEEDED(glass::error) && glass::error != S_FALSE; if (frost != was) { part = false; same = 0; } } glass::fit(w * A.dpi / 96, h * A.dpi / 96, ROUND * A.dpi / 96, frost ? there : 0); }
+    if (part) dc->PushAxisAlignedClip(D2D1::RectF(A.dot.x - 10, A.dot.y - 10, A.dot.x + 10, A.dot.y + 10), D2D1_ANTIALIAS_MODE_ALIASED); dc->Clear(D2D1::ColorF(0, 0, 0, 0));
     if (!A.hidden) {
         const bool chrome = !A.locked; const float foot = footNow(), bottom = h - foot, home = chrome ? BAR : 12; Fade whole(there); Place grow(scaled(.965f + .035f * there, D2D1::Point2F(w / 2, h / 2)));
         sheet(w, h, bm.Get()); if (concealed() && (A.panel == SCRIPT || A.panel == OPENFILE)) { A.panel = NONE; shownPanel = NONE; }      // no file names either
@@ -1263,6 +1267,7 @@ static void draw() {
         ga = there; dc->FillEllipse(D2D1::Ellipse(A.dot, 9, 9), glow(lightBr.Get(), A.dot, 9, 9, .22f)); dc->SetTransform(D2D1::Matrix3x2F::Identity()); br->SetColor(DOTS[listing ? HIDDEN : A.shield][A.phase]); dc->FillEllipse(D2D1::Ellipse(A.dot, 4.5f, 4.5f), br.Get());      // last, on top and always solid, because the capture check looks for its colour
     }
     ga = 1; if (motion::moving && !A.hidden) A.dirty = true;
+    if (part) dc->PopAxisAlignedClip();
     HRESULT hr = dc->EndDraw(); dc->SetTarget(nullptr); if (SUCCEEDED(hr)) hr = chain->Present(1, 0);
 #ifdef CAPTURE_CONTROL
     if (testLose == 1) { testLose = 0; hr = DXGI_ERROR_DEVICE_REMOVED; }
@@ -1506,7 +1511,7 @@ static std::wstring writeStatus() {
     if (!A.focus) return L"Click here to keep writing"; if (E.deck) { auto v = headLines(); int k = 0; for (auto& h : v) if (h.first <= E.caret) k++; return L"Slide " + std::to_wstring(k) + L" of " + std::to_wstring(v.size()) + (E.unsaved || stillWriting() ? L"" : E.edited ? L". Saved here, your deck is unchanged" : L". Your deck stays unchanged"); } return E.unsaved || stillWriting() ? L"Writing" : E.edited ? L"Saved" : L"Esc or Done goes back to reading";
 }
 static std::wstring writeCount() { wchar_t b[64]; if (E.count.points) swprintf(b, 64, L"%d point%ls, %d words", E.count.points, E.count.points == 1 ? L"" : L"s", E.count.words); else swprintf(b, 64, L"%d words, %ls to read", E.count.words, clock(E.count.words / A.wpm * 60).c_str()); return std::wstring(b).substr(0, 39); }
-static int editorState(int what) { return what == 8 ? A.writing | A.focus << 1 | E.deck << 2 | (E.unsaved || stillWriting()) << 3 : what == 9 ? (int)E.text.size() : what == 10 ? (int)E.caret : what == 11 ? A.points | A.byPoint << 16 : what == 12 ? pointNow() : what == 13 ? (int)(hi() - lo()) : what == 14 ? V.f.at : what == 15 ? V.f.hits : what == 16 ? speaking | listening << 1 | byWords() << 2 | A.playing << 3 : what == 17 ? wordAtTop() : what == 18 ? (int)(-10 * micLevel) : what == 19 ? (micOn() ? (int)micSays().v | micSays().other << 4 | A.meter << 5 | A.voice << 6 : -1) : what == 20 ? (int)(-10 * meter.voiceLevel()) : what == 21 ? [] { std::lock_guard<std::mutex> l(micLock); return (int)mics.all.size() | (mics.use + 1) << 8 | (mics.call + 1) << 16; }() : what == 22 ? (int)(1000 * meter.bar(0)) : what == 23 ? meter.peak() : what == 24 ? (int)glass::error : what == 25 ? (int)motion::moving : what == 26 ? (int)frost : 0; }
+static int editorState(int what) { return what == 8 ? (int)A.writing | A.focus << 1 | E.deck << 2 | (int)(E.unsaved || stillWriting()) << 3 : what == 9 ? (int)E.text.size() : what == 10 ? (int)E.caret : what == 11 ? A.points | A.byPoint << 16 : what == 12 ? pointNow() : what == 13 ? (int)(hi() - lo()) : what == 14 ? V.f.at : what == 15 ? V.f.hits : what == 16 ? (int)speaking | (int)listening << 1 | byWords() << 2 | A.playing << 3 : what == 17 ? wordAtTop() : what == 18 ? (int)(-10 * micLevel) : what == 19 ? (micOn() ? (int)micSays().v | micSays().other << 4 | A.meter << 5 | A.voice << 6 : -1) : what == 20 ? (int)(-10 * meter.voiceLevel()) : what == 21 ? [] { std::lock_guard<std::mutex> l(micLock); return (int)mics.all.size() | (mics.use + 1) << 8 | (mics.call + 1) << 16; }() : what == 22 ? (int)(1000 * meter.bar(0)) : what == 23 ? meter.peak() : what == 24 ? (int)glass::error : what == 25 ? (int)motion::moving : what == 26 ? (int)frost : 0; }
 static int editorChar(UINT i) { const std::wstring& t = A.writing ? E.text : A.raw; return i < t.size() ? t[i] : 0; }
 
 static bool localReadKey(WPARAM k) {
@@ -1612,7 +1617,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_APP + 1: if (!A.test) break; return A.shield | (A.playing << 4) | (A.locked << 5) | (A.hidden << 6) | (concealed() << 7) | ((int)A.scroll << 8);      // read by the test harness
     case WM_APP + 5: if (!A.test) break; { static int at = 0; short b[voice::RATE / 50]; for (short& v : b) v = (short)std::clamp(std::pow(10.f, -(float)(int)wp / 20) * 46000 * ((at++ % 107) / 107.f - .5f) * 1.2f, -32768.f, 32767.f); speaking = heardBlock(testGate, b); return speaking; }      // feeds 20 ms of a hum at this loudness to the speech detector
-    case WM_APP + 6: if (!A.test) break; return wp == 0 ? A.slide : wp == 1 ? (int)A.wpm : wp == 2 ? A.voice | A.slides << 1 | A.mirror << 2 | A.flip << 3 | A.align << 4 | A.inkId << 8 | A.paperId << 12 : wp == 3 ? (int)A.sections.size() : wp == 4 ? (int)posY(A.slide ? A.sections[A.slide - 1].pos : 0) : wp == 5 ? (int)slideEnd() : wp == 6 ? A.holding : wp == 7 ? (int)A.target : editorState((int)wp);
+    case WM_APP + 6: if (!A.test) break; return wp == 0 ? A.slide : wp == 1 ? (int)A.wpm : wp == 2 ? (int)A.voice | A.slides << 1 | A.mirror << 2 | A.flip << 3 | A.align << 4 | A.inkId << 8 | A.paperId << 12 : wp == 3 ? (int)A.sections.size() : wp == 4 ? (int)posY(A.slide ? A.sections[A.slide - 1].pos : 0) : wp == 5 ? (int)slideEnd() : wp == 6 ? A.holding : wp == 7 ? (int)A.target : editorState((int)wp);
     case WM_APP + 4: return A.test ? A.words : 0;
     case WM_APP + 7: return A.test ? editorChar((UINT)wp) : 0;      // active only when TELEPROMPTER_TEST is set for probe/apptest.cpp
 #ifdef CAPTURE_CONTROL
@@ -1729,6 +1734,6 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
         static bool blink; if (bool b = A.writing && A.focus && caretOn(); b != blink) { blink = b; A.dirty = true; }
         bool on = GetTickCount64() < A.toastEnd; if (on != toastOn) { toastOn = on; A.dirty = true; }
         static ULONGLONG waved; bool moving = micOn() && !A.hidden; if (ULONGLONG now = GetTickCount64(); moving && now - waved >= 50) { waved = now; A.dirty = true; }      // the wave moves 20 times a second
-        if (A.dirty) { A.dirty = false; draw(); } else if (!A.playing) MsgWaitForMultipleObjects(0, nullptr, FALSE, moving ? 25 : A.writing ? 50 : 200, QS_ALLINPUT);
+        if (A.dirty || A.dotDirty) { bool dotOnly = !A.dirty; A.dirty = A.dotDirty = false; draw(dotOnly); } else if (!A.playing) MsgWaitForMultipleObjects(0, nullptr, FALSE, moving ? 25 : A.writing ? 50 : 200, QS_ALLINPUT);
     }
 }
