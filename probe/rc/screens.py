@@ -19,7 +19,7 @@ SEEK, NEXT, FROST, HOTKEYS = 127, 129, 131, 84
 def out(name, b):
     t = base64.b64encode(b).decode()
     for i in range(0, len(t), 8000):
-        print(f"PIC {side}-{name} {t[i:i + 8000]}")
+        print(f"PIC {side}-{name} {i // 8000}/{(len(t) - 1) // 8000} {t[i:i + 8000]}")
     sys.stdout.flush()
 
 
@@ -109,7 +109,7 @@ hud = go("", None)
 shot(hud, "1-first-start")
 if new:
     v = hud.ask(24)
-    print(f"GLASS {v & 0xFFFFFFFF:#010x}")
+    print(f"GLASS {v & 0xFFFFFFFF:#010x}, blurred {hud.ask(26)}")
 hud.close()
 PLACE = "rect=100 60 800 360\n"
 hud = go(TALK, PLACE)

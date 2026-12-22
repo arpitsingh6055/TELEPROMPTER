@@ -20,7 +20,9 @@
 
 namespace glass {
 inline HRESULT error = S_FALSE;      // S_OK once the blur is there
-inline bool allowed() {      // the switch in Settings, Personalisation, Colours
+inline bool allowed(bool software) {      // the switch in Settings, Personalisation, Colours; not on battery saver, and not without a graphics card, where Windows shows black instead
+    if (DWORD f = 0, n = sizeof f; software && (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\Dwm", L"ForceEffectMode", RRF_RT_REG_DWORD, nullptr, &f, &n) || f != 2)) return false;
+    if (SYSTEM_POWER_STATUS p{}; GetSystemPowerStatus(&p) && p.SystemStatusFlag == 1) return false;
     DWORD v = 1, n = sizeof v; RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"EnableTransparency", RRF_RT_REG_DWORD, nullptr, &v, &n);
     HIGHCONTRASTW hc{sizeof hc}; SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof hc, &hc, 0); return v != 0 && !(hc.dwFlags & HCF_HIGHCONTRASTON);
 }
