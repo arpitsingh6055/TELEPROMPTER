@@ -530,8 +530,8 @@ static Id hitTest(float x, float y) {
 }
 static void registerKeys(bool typing = false) {      // while you type, only hide stays: Ctrl+Alt is also AltGr, which types letters on many keyboards
     const UINT m = MOD_CONTROL | MOD_ALT; struct { int id; UINT mod, vk; } k[] = {{1, m | MOD_NOREPEAT, VK_SPACE}, {2, m, VK_UP}, {3, m, VK_DOWN}, {4, m | MOD_NOREPEAT, 'L'}, {5, m | MOD_NOREPEAT, 'H'}, {6, m | MOD_NOREPEAT, 'R'}, {7, m, VK_OEM_PLUS}, {8, m, VK_OEM_MINUS}, {9, m, VK_NEXT}, {10, m, VK_PRIOR}, {11, m | MOD_NOREPEAT, 'C'}, {12, m | MOD_NOREPEAT, 'V'}, {13, m | MOD_NOREPEAT, 'N'}, {14, m | MOD_NOREPEAT, 'W'}};
-    static bool have[15]; static bool told; int bad = 0; for (auto& x : k) { bool want = !typing || x.id == 5; if (want && !have[x.id]) { have[x.id] = RegisterHotKey(A.h, x.id, x.mod, x.vk) != 0; if (!have[x.id]) bad++; } if (!want && have[x.id]) { UnregisterHotKey(A.h, x.id); have[x.id] = false; } }
-    if (bad && !told) { told = true; wchar_t b[96]; swprintf(b, 96, L"%d shortcut%ls already used by another app", bad, bad == 1 ? L" is" : L"s are"); toast(b); }
+    static bool have[15]; static bool told; int bad = 0; std::wstring which; static const wchar_t* names[] = {L"", L"Space", L"Up", L"Down", L"L", L"H", L"R", L"Plus", L"Minus", L"Page Down", L"Page Up", L"C", L"V", L"N", L"W"}; for (auto& x : k) { bool want = !typing || x.id == 5; if (want && !have[x.id]) { have[x.id] = RegisterHotKey(A.h, x.id, x.mod, x.vk) != 0; if (!have[x.id]) { bad++; which = names[x.id]; } } if (!want && have[x.id]) { UnregisterHotKey(A.h, x.id); have[x.id] = false; } }
+    if (bad && !told) { told = true; toast(bad == 1 ? L"Another app already uses Ctrl+Alt+" + which : std::to_wstring(bad) + L" shortcuts are already used by other apps"); }
 }
 
 // ---------- writing ----------
@@ -718,7 +718,8 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         }
         if (A.press == EDIT) { pointAt(x, y, true); return 0; }
         Id id = hitTest(x, y); if (id != A.hover) { A.hover = id; A.dirty = true; } TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, h, 0}; TrackMouseEvent(&t);
-        SetCursor(LoadCursor(nullptr, id == SIZE_RB ? IDC_SIZENWSE : id == SIZE_R ? IDC_SIZEWE : id == SIZE_B ? IDC_SIZENS : id == DRAG ? IDC_SIZEALL : id == EDIT ? IDC_IBEAM : id == BODY ? IDC_ARROW : IDC_HAND)); return 0; }
+        // Captures do contain the pointer, so it stays an arrow: a hand over nothing would give the buttons away.
+        SetCursor(LoadCursor(nullptr, id == SIZE_RB ? IDC_SIZENWSE : id == SIZE_R ? IDC_SIZEWE : id == SIZE_B ? IDC_SIZENS : IDC_ARROW)); return 0; }
     case WM_MOUSELEAVE: A.hover = NONE; A.dirty = true; return 0;
     case WM_LBUTTONDOWN: A.press = hitTest(x, y); SetCapture(h); A.grab = POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ClientToScreen(h, &A.grab); GetWindowRect(h, &A.grabRect); if (A.press == EDIT) clickText(x, y); if (A.press == SLIDER || A.press == SLIDER2) slideTo(A.press == SLIDER2, x); A.dirty = true; return 0;
     case WM_LBUTTONUP: { Id p = A.press; A.press = NONE; ReleaseCapture(); if (p == hitTest(x, y)) { if (p == BODY) goTo(x, y); else act(p); } if (p == DRAG || p == SLIDER || p == SLIDER2 || (p >= SIZE_R && p <= SIZE_RB)) save(); A.dirty = true; return 0; }
