@@ -2,8 +2,10 @@
 draws the same window with protection off (--listing). The slide behind it is an example made here."""
 import ctypes
 import os
+import random
 import subprocess
 import sys
+import time
 import tkinter
 from ctypes import wintypes
 from pathlib import Path
@@ -17,7 +19,7 @@ u.SendMessageW.restype = ctypes.c_ssize_t
 u.FindWindowW.restype = wintypes.HWND
 u.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND] + [ctypes.c_int] * 4 + [wintypes.UINT]
 W, H = 1920, 1080
-RESET, OPACITY, SPEED, PLAY, VOICE, WRITE, FRESH = 1, 3, 4, 5, 23, 35, 40
+RESET, OPACITY, SPEED, PLAY, VOICE, WRITE, FRESH, MIC, MICOFF = 1, 3, 4, 5, 23, 35, 40, 47, 48
 OUT = Path(__file__).parent / "store"
 SCRIPT = """# Opening
 Good morning, and thank you for joining. Today I will show you how we cut the time a customer waits for an answer, and what we want to do next. [look at the camera]
@@ -73,7 +75,9 @@ def main(exe):
     data.mkdir(exist_ok=True)
     (data / "settings.ini").write_text("[hud]\nsize=40\nwpm=130\nopacity=86\ncountdown=0\nrect=360 6 1200 470\n")
     (data / "script.txt").write_text(SCRIPT, encoding="utf-8")
-    app = subprocess.Popen([exe, "--listing"], env=dict(os.environ, TELEPROMPTER_TEST="1", TELEPROMPTER_NOMIC="1"))
+    mics = data / "example-microphones.txt"
+    mics.write_text("Headset Microphone (USB Headset)|your video call\nMicrophone Array (Laptop)||1\nMicrophone (Webcam)")
+    app = subprocess.Popen([exe, "--listing"], env=dict(os.environ, TELEPROMPTER_TEST="1", TELEPROMPTER_NOMIC="1", TELEPROMPTER_MICS=str(mics)))
     wait(3000)
     h = u.FindWindowW("TeleprompterHud", None)
 
@@ -86,9 +90,18 @@ def main(exe):
         u.mouse_event(4, 0, 0, 0, 0)
         wait(300)
 
-    def shot(name):
+    def shot(name, talk=False):
         u.SetCursorPos(W - 4, H - 4)
-        wait(5200)      # until the hint and any message are gone
+        end = time.time() + 5.2      # until the hint and any message are gone
+        loud = 0
+        while time.time() < end:
+            if talk:
+                for _ in range(random.randint(3, 8)):
+                    u.SendMessageW(h, 0x8005, 26 + loud + random.randint(0, 5), 0)
+                    wait(19)
+                loud = random.choice([0, 4, 9, 14])
+            else:
+                wait(50)
         im = ImageGrab.grab()
         im.save(OUT / f"{name}.png")
         print(name, im.size)
@@ -112,6 +125,7 @@ def main(exe):
     wait(400)
     click(RESET)
     shot("3-points")
+    click(MIC); shot("6-mic", True); click(MICOFF)
     app.terminate()
 
 
