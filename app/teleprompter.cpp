@@ -344,7 +344,7 @@ static void followWords(float dt) {
     float to = V.f.at + std::min(6.f, V.rate * std::min(V.since + (speaking ? .4f : 0), 2.5f)); int n = (int)V.y.size(), i = std::min((int)to, n - 1); float y;
     if (A.byPoint) { y = 0; UINT32 p = V.pos[std::clamp(V.f.at - 1, 0, n - 1)]; for (auto s : A.stops) if (s <= p) y = posY(s); }
     else { float a = V.y[i], b = i + 1 < n ? V.y[i + 1] : a + V.line; y = a + (b - a) * std::min(1.f, to - i); }
-    y = std::min(y, slideEnd()); if (y > A.target || A.target - y > V.line * 1.5f) { A.target += (y - A.target) * (1 - std::exp(-dt * 4)); A.dirty = true; } V.self = A.target;
+    y = std::min(y, slideEnd()); if (y > A.target || A.target - y > V.line * 1.5f) { A.target += (y - A.target) * (1 - std::exp(-dt * (std::fabs(y - A.target) > V.line * 2 ? 8 : 4))); A.dirty = true; } V.self = A.target;
     if (V.f.at >= n && V.quiet > 1.5f && !A.slides) { A.target = A.layoutH; A.playing = false; A.dirty = true; }
 }
 
