@@ -3,10 +3,14 @@ on:
   push:
     paths: ["app/voice.h", "probe/voice/**", ".github/workflows/voice.yml"]
   workflow_dispatch:
+    inputs:
+      speech_run: { description: Use the recordings of this earlier run, required: false }
 permissions:
   contents: read
+  actions: read
 jobs:
   speech:
+    if: ${{ !inputs.speech_run }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -16,6 +20,7 @@ jobs:
         with: { name: speech, path: out }
   listen:
     needs: speech
+    if: ${{ !cancelled() && (inputs.speech_run || needs.speech.result == 'success') }}
     strategy:
       fail-fast: false
       matrix:
@@ -28,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: speech, path: speech }
+        with: { name: speech, path: speech, run-id: '${{ inputs.speech_run || github.run_id }}', github-token: '${{ github.token }}' }
       - name: Build
         shell: cmd
         run: |
