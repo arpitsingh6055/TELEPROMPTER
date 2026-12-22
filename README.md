@@ -4,7 +4,7 @@ A floating script window for Windows. You can read it; screen shares, recordings
 
 ![The teleprompter over a test pattern](docs/images/app.png)
 
-Native Win32, Direct2D and DirectComposition in one source file. No runtime, no installer, no network access.
+Native Win32, Direct2D and DirectComposition in two source files. No runtime, no installer, no network access.
 
 ## Use it
 
@@ -27,7 +27,7 @@ When most of the script is points, it does not scroll by itself: Ctrl+Alt+Down g
 - **Text:** size up to 120, margins, left, centre or right.
 - **Look:** background strength, five text colours, four backgrounds, and mirror or flip for a glass teleprompter.
 - **Pace:** speed in words per minute, a talk length that sets the speed for you, a 3-2-1 countdown, and two ways to follow you:
-  - **Follow my voice** scrolls only while you speak. The microphone is read only while this is on, and only for loudness; audio is never stored or sent.
+  - **Follow my voice** follows the words you say. It waits when you pause or talk off the script, and finds the place again when you skip ahead or go back. It uses the English speech recognizer that ships with Windows, on this PC. If that is missing, or the script is in another language, it scrolls while you speak. The microphone is read only while this is on; audio is never stored or sent. Use a headset if other people in the call come out of your speakers.
   - **PowerPoint notes** loads the speaker notes of the open deck and jumps to the notes of the slide you are on. Scrolling waits at the end of each slide's notes. Edits to the notes show up by themselves.
 - Click any line to continue from there.
 - The dot at the top left is live: green means the app looked for itself in a real screen capture and was not there. If it ever finds itself, it blanks the script and turns red.
@@ -46,15 +46,15 @@ When most of the script is points, it does not scroll by itself: Ctrl+Alt+Down g
 | Ctrl+Alt+C | Park under the camera |
 | Ctrl+Alt+R | Back to the start, clear the timer |
 
-`teleprompter.exe --visible` turns protection off, for recording the app itself.
+There is no switch, button or setting that lets captures see the window.
 
 Needs Windows 10 version 2004 or later. On anything older the app keeps the script blank instead of showing it unprotected.
 
 ## What it cannot hide from
 
-A duplicated display, an HDMI capture card, a projector showing the same screen, or a camera pointed at the monitor. The app blanks the script when Windows reports a duplicated display or a remote session, until you choose to show it.
+A duplicated display, an HDMI capture card, a projector showing the same screen, or a camera pointed at the monitor. The app keeps the script blank while Windows reports a duplicated display or a remote session. With a projector, press Windows+P and choose Extend.
 
-Viewers can still notice the mouse pointer, and that the window behind loses the keyboard while you write.
+Viewers can still see the mouse pointer. It stays an arrow over the window, so it does not give the buttons away. They can also notice that the window behind loses the keyboard while you write.
 
 Input methods that need a suggestion list (Chinese, Japanese, Korean, phonetic Hindi) are off in this window, because the list is a separate window that captures can see. Keyboards that type letters directly, such as Hindi INSCRIPT, should work, and so does pasting.
 
@@ -62,8 +62,9 @@ Input methods that need a suggestion list (Chinese, Japanese, Korean, phonetic H
 
 `.github/workflows/probe.yml` builds with MSVC and runs these tests on Windows Server 2022, Windows Server 2025 and Windows 11:
 
-- `probe/apptest.cpp` drives the real app with synthetic input and compares whole captured frames with a baseline.
+- `probe/apptest.cpp` drives the real app with synthetic input and compares whole captured frames with a baseline. To prove that the captures work, the tests build a second program from the same source with `CAPTURE_CONTROL` defined, which can be seen. That code is not in the app.
 - `probe/sharetest.py` shares the screen from Chrome and Edge over WebRTC, and records it with OBS Studio (Server 2022 and 2025), and looks for the window in every frame that arrives.
+- `probe/voice/follow.py` (in `.github/workflows/voice.yml`) plays talks into the app in place of the microphone and compares the reading line with the word being said.
 - `probe/probe.cpp` measures how Windows itself treats each window style, menu and lifecycle step. It is not part of the workflow; its results are in `docs/measurements.md`.
 
 Your script, your points for each deck, and settings are stored in `%LOCALAPPDATA%\Teleprompter`. The script that was replaced last is kept there as `script-previous.txt`.
