@@ -1,0 +1,44 @@
+name: voice-tests
+on:
+  push:
+    paths: ["app/voice.h", "probe/voice/**", ".github/workflows/voice.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  speech:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install --quiet piper-tts numpy soundfile && python probe/voice/speech.py out
+      - uses: actions/upload-artifact@v4
+        with: { name: speech, path: out }
+  listen:
+    needs: speech
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2022, arch: x64 }
+          - { os: windows-2025, arch: x64 }
+          - { os: windows-11-arm, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: speech, path: speech }
+      - name: Build
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.arch }}
+          cl /nologo /std:c++17 /O2 /EHsc /W3 /utf-8 /DUNICODE /D_UNICODE probe\voice\listen.cpp /Fe:listen.exe ole32.lib || exit /b 1
+      - name: Recognizers on this machine
+        shell: pwsh
+        run: |
+          Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Speech\Recognizers\Tokens' -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName }
+          Get-WindowsCapability -Online -Name 'Language.Speech*en-*' -ErrorAction SilentlyContinue | Select-Object Name, State | Format-Table | Out-String
+      - name: Listen
+        shell: pwsh
+        run: Get-ChildItem speech/*.wav | ForEach-Object { ./listen.exe $_.FullName ($_.FullName -replace 'wav$', 'txt') }
