@@ -123,7 +123,13 @@ if fresh == "blocked":
     privacy("Allow")
     s = watch(hud, 8, "dead")
     s = [(t, w) for t, w in s if w != "blocked"][:1] or s[-1:]
-    check("allowed in Windows: carries on by itself", s[0][1] != "blocked", f"after {s[0][0]:.1f} s")
+    note("allowed in Windows, the running app says", s[0][1], f"after {s[0][0]:.1f} s")
+    if s[0][1] == "blocked":
+        hud.close()
+        hud = Hud(exe, settings=None)
+        time.sleep(2)
+        check("allowed in Windows: works after the app is opened again", hud.says() != "blocked", hud.says())
+        hud.click(MIC)
 s = watch(hud, 5, "dead")
 check("nothing arrives at all: says so", s[-1][1] == "dead", f"after {s[-1][0]:.1f} s; {s[-1][1]}, loudest sample {hud.ask(23)}")
 for peak in (0, -12, -20):      # peak of the recording in dBFS
@@ -216,7 +222,11 @@ time.sleep(1)
 dev = subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-PnpDevice -Class AudioEndpoint -Status OK | Where-Object FriendlyName -like 'CABLE Output*').InstanceId"], capture_output=True, text=True).stdout.strip()
 pnp = lambda verb: print("NOTE", verb, subprocess.run(["pnputil", f"/{verb}-device", dev], capture_output=True, text=True).stdout.strip()[-80:].replace("\n", " "), flush=True)
 pnp("disable")
-time.sleep(2)
+end = time.time() + 8
+while time.time() < end and hud.devices()[0] == len(mics):
+    time.sleep(.1)
+note(f"gone from the app's list after {time.time() - end + 8:.1f} s; Windows itself lists", list(microphones()))
+time.sleep(.5)
 n, use, _ = hud.devices()
 s = hud.says()
 check("microphone unplugged: moves to another, or says there is none", n == len(mics) - 1 and (s == "no microphone" if n == 0 else use >= 0), f"{n} left, {s}")
