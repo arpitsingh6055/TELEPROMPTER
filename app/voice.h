@@ -121,7 +121,7 @@ public:
             int m = (int)h.words.size() - drop;
             for (int e = from; m > 0 && e < to; e++) {
                 int n = 0; while (n < m && n <= e - from && words[e - n] == h.words[m - 1 - n]) n++;
-                int d = e + 1 - at; bool close = d >= 0 && d <= 8 ? n >= 2 : d >= -2 && d <= 25 && n >= 3, away = !close && n >= 6;
+                int d = e + 1 - at; bool sure = h.confidence >= .5f || n >= 5, close = sure && (d >= 0 && d <= 8 ? n >= 3 || (n == 2 && h.confidence >= .9f) : d >= -2 && d <= 25 && n >= 3), away = !close && n >= 6;
                 if (!close && !away) continue;
                 int c = std::abs(d) - 2 * n + drop + (away ? 1000 : 0); if (c < cost) { cost = c; best = e + 1; distant = away; }
             }
@@ -135,6 +135,7 @@ public:
 class Listener {
     ComPtr<ISpRecognizer> rec; ComPtr<ISpRecoContext> ctx; ComPtr<ISpRecoGrammar> grammar; ComPtr<ISpStream> stream;
 public:
+    float jump = 0; int pause = 0;      // how likely a jump is, and the silence in ms that ends a phrase
     ~Listener() { if (rec) rec->SetRecoState(SPRST_INACTIVE_WITH_PURGE); }      // close the pipe first, or this waits for it
     // Fails when this PC has no recognizer. The caller then goes by loudness alone.
     HRESULT start(Pipe* pipe) {
@@ -144,7 +145,7 @@ public:
         VOICE_STEP("created"); if (FAILED(hr = rec->SetRecognizer(nullptr))) return hr;
         VOICE_STEP("recognizer");
         if (FAILED(hr = CoCreateInstance(__uuidof(SpStream), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&stream)))) return hr;
-        ComPtr<ISpProperties> settings; if (SUCCEEDED(rec.As(&settings))) settings->SetPropertyNum(L"AdaptationOn", 0);      // or it would keep what it learns about the voice on disk
+        ComPtr<ISpProperties> settings; if (SUCCEEDED(rec.As(&settings))) { settings->SetPropertyNum(L"AdaptationOn", 0); if (pause) { settings->SetPropertyNum(L"ResponseSpeed", pause); settings->SetPropertyNum(L"ComplexResponseSpeed", pause); } }      // or it would keep what it learns about the voice on disk
         if (FAILED(hr = stream->SetBaseStream(pipe, waveFormat, &f))) return hr;
         VOICE_STEP("stream");
         if (FAILED(hr = rec->SetInput(stream.Get(), TRUE))) return hr;
@@ -154,8 +155,11 @@ public:
         if (FAILED(hr = ctx->SetInterest(events, events)) || FAILED(hr = ctx->SetNotifyWin32Event())) return hr;
         if (FAILED(hr = ctx->CreateGrammar(1, &grammar))) return hr;
         VOICE_STEP("context");
-        SPSTATEHANDLE s; if (FAILED(hr = grammar->GetRule(L"script", 1, SPRAF_TopLevel | SPRAF_Active | SPRAF_Dynamic, TRUE, &s))) return hr;
-        if (FAILED(hr = grammar->AddRuleTransition(s, nullptr, SPRULETRANS_TEXTBUFFER, 1, nullptr)) || FAILED(hr = grammar->Commit(0))) return hr;
+        SPSTATEHANDLE s, m; if (FAILED(hr = grammar->GetRule(L"script", 1, SPRAF_TopLevel | SPRAF_Active | SPRAF_Dynamic, TRUE, &s)) || FAILED(hr = grammar->CreateNewState(s, &m))) return hr;
+        if (FAILED(hr = grammar->AddRuleTransition(s, m, SPRULETRANS_TEXTBUFFER, 1, nullptr))) return hr;      // any stretch of the script
+        if (FAILED(hr = grammar->AddWordTransition(m, nullptr, nullptr, nullptr, SPWT_LEXICAL, 1, nullptr))) return hr;
+        if (jump > 0 && FAILED(hr = grammar->AddWordTransition(m, s, nullptr, nullptr, SPWT_LEXICAL, jump, nullptr))) return hr;      // and then another one, for somebody who skips a part without a pause
+        if (FAILED(hr = grammar->Commit(0))) return hr;
         return S_OK;
     }
     // The recognizer only has to tell the script's own words apart, which is a far smaller job than taking dictation.
