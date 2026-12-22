@@ -23,10 +23,10 @@ sheet.save(buf, "PNG")
 print("SHEET", base64.b64encode(buf.getvalue()).decode())
 
 # The app's own interface, captured with protection switched off.
-for name in ("ui_idle", "ui_playing", "ui_font", "ui_opacity", "ui_locked"):
+for name in ("ui_idle", "ui_playing", "ui_font", "ui_opacity", "ui_locked", "leak_during_run"):
     path = pathlib.Path("shots") / f"{name}.bmp"
     if path.exists():
         image = Image.open(path).convert("RGB")
         buf = io.BytesIO()
-        image.crop((0, 0, image.width, 330)).quantize(128).save(buf, "PNG", optimize=True)
+        image.crop((0, 0, image.width, 330)).quantize(256).save(buf, "PNG", optimize=True)
         print("UI", name, base64.b64encode(buf.getvalue()).decode())

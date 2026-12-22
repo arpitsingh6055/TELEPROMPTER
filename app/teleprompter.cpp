@@ -265,8 +265,8 @@ static void draw() {
             if (can) { auto r = D2D1::RectF(w / 2 - 78, my + 20, w / 2 + 78, my + 52); A.hits.push_back({ACK, r}); dc->FillRoundedRectangle(D2D1::RoundedRect(r, 8, 8), white(A.hover == ACK ? .26f : .16f)); label(L"Show it anyway", fUiBold.Get(), r, white(1)); }
         } else if (script) {
             float lh = A.size * 1.42f, ry = top + 12 + (bottom - top) * .10f; dc->PushAxisAlignedClip(D2D1::RectF(0, top + 1, w, bottom), D2D1_ANTIALIAS_MODE_ALIASED);
-            D2D1_GRADIENT_STOP st[5] = {{0, {1, 1, 1, .0f}}, {std::max(.01f, (ry - top - 4) / (bottom - top)), {1, 1, 1, .72f}}, {std::min(.98f, (ry - top + 2) / (bottom - top)), {1, 1, 1, 1}}, {std::min(.99f, (ry - top + 2 * lh) / (bottom - top)), {1, 1, 1, 1}}, {1, {1, 1, 1, .70f}}};
-            ComPtr<ID2D1GradientStopCollection> sc; ComPtr<ID2D1LinearGradientBrush> gb; dc->CreateGradientStopCollection(st, 5, &sc); dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, top), D2D1::Point2F(0, bottom)), sc.Get(), &gb);
+            float fade = 1 - std::min(.3f, A.size * .9f / (bottom - top)); D2D1_GRADIENT_STOP st[6] = {{0, {1, 1, 1, .0f}}, {std::max(.01f, (ry - top - 4) / (bottom - top)), {1, 1, 1, .72f}}, {std::min(.98f, (ry - top + 2) / (bottom - top)), {1, 1, 1, 1}}, {std::min(fade - .01f, (ry - top + 2 * lh) / (bottom - top)), {1, 1, 1, 1}}, {fade, {1, 1, 1, .70f}}, {1, {1, 1, 1, .0f}}};
+            ComPtr<ID2D1GradientStopCollection> sc; ComPtr<ID2D1LinearGradientBrush> gb; dc->CreateGradientStopCollection(st, 6, &sc); dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, top), D2D1::Point2F(0, bottom)), sc.Get(), &gb);
             auto amber = ink(1, .78f, .38f); ComPtr<ID2D1SolidColorBrush> ab; dc->CreateSolidColorBrush(amber->GetColor(), &ab); for (auto& r : A.ranges) script->SetDrawingEffect(ab.Get(), DWRITE_TEXT_RANGE{r.pos, r.len});
             dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(13, ry + 5, 16, ry + lh - 5), 1.5f, 1.5f), amber); dc->DrawTextLayout(D2D1::Point2F(PAD, ry - A.scroll), script.Get(), gb.Get()); dc->PopAxisAlignedClip();
         }
@@ -308,7 +308,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         Id id = hitTest(x, y); if (id != A.hover) { A.hover = id; A.dirty = true; } TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, h, 0}; TrackMouseEvent(&t);
         SetCursor(LoadCursor(nullptr, id == SIZE_RB ? IDC_SIZENWSE : id == SIZE_R ? IDC_SIZEWE : id == SIZE_B ? IDC_SIZENS : id == DRAG ? IDC_SIZEALL : id == BODY ? IDC_ARROW : IDC_HAND)); return 0; }
     case WM_MOUSELEAVE: A.hover = NONE; A.dirty = true; return 0;
-    case WM_LBUTTONDOWN: A.press = hitTest(x, y); SetCapture(h); GetCursorPos(&A.grab); GetWindowRect(h, &A.grabRect); if (A.press == SLIDER) slideTo(x); A.dirty = true; return 0;
+    case WM_LBUTTONDOWN: A.press = hitTest(x, y); SetCapture(h); A.grab = POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ClientToScreen(h, &A.grab); GetWindowRect(h, &A.grabRect); if (A.press == SLIDER) slideTo(x); A.dirty = true; return 0;
     case WM_LBUTTONUP: { Id p = A.press; A.press = NONE; ReleaseCapture(); if (p == hitTest(x, y)) act(p); if (p == DRAG || p == SLIDER || (p >= SIZE_R && p <= SIZE_RB)) save(); A.dirty = true; return 0; }
     case WM_CAPTURECHANGED: A.press = NONE; return 0;
     case WM_MOUSEWHEEL: scrollBy(-GET_WHEEL_DELTA_WPARAM(wp) / 120.f * A.size * 1.42f * 1.5f); return 0;
