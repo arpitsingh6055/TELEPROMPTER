@@ -30,11 +30,22 @@ jobs:
       - name: Virtual microphones
         if: always()
         shell: pwsh
-        timeout-minutes: 5
+        timeout-minutes: 3
         run: |
           Start-Service Audiosrv, AudioEndpointBuilder -ErrorAction Continue
-          choco install vb-cable -y --no-progress | Select-Object -Last 4
-          choco install voicemeeter -y --no-progress | Select-Object -Last 4
+          Invoke-WebRequest https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip -OutFile cable.zip
+          Expand-Archive cable.zip cable
+          # Windows asks before it installs a driver from a new publisher, and nobody is here to answer. This machine is thrown away afterwards.
+          foreach ($c in Get-ChildItem cable -Filter *.cat) {
+            $k = (Get-AuthenticodeSignature $c.FullName).SignerCertificate
+            if (!$k) { continue }
+            "$($c.Name): $($k.Subject)"
+            [IO.File]::WriteAllBytes("$pwd\publisher.cer", $k.Export('Cert'))
+            Import-Certificate -FilePath publisher.cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
+          }
+          $p = Start-Process cable\VBCABLE_Setup_x64.exe '-i', '-h' -PassThru
+          if (!$p.WaitForExit(60000)) { 'the driver setup did not end by itself'; $p.Kill() }
+          Start-Sleep 3
           Restart-Service Audiosrv -Force
           Get-PnpDevice -Class AudioEndpoint -ErrorAction SilentlyContinue | Format-Table Status, FriendlyName | Out-String
           exit 0
