@@ -1,0 +1,48 @@
+name: mic-tests
+on:
+  push:
+    paths: ["app/**", "probe/mic/**", ".github/workflows/mic.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mic:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvarsall.bat" x64
+          set LIBS=user32.lib gdi32.lib shell32.lib ole32.lib oleaut32.lib d3d11.lib dxgi.lib d2d1.lib dwrite.lib dcomp.lib imm32.lib shlwapi.lib advapi32.lib
+          cl /nologo /std:c++17 /O2 /MT /EHsc /W3 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS app\teleprompter.cpp /Fe:teleprompter.exe /link /SUBSYSTEM:WINDOWS %LIBS% || exit /b 1
+          cl /nologo /std:c++17 /O2 /MT /EHsc /W3 /DCAPTURE_CONTROL /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS app\teleprompter.cpp /Fe:control.exe /link /SUBSYSTEM:WINDOWS %LIBS% || exit /b 1
+      - run: python -m pip install --quiet numpy sounddevice soundfile pycaw comtypes pillow playwright
+      - name: Pictures and the list
+        shell: pwsh
+        timeout-minutes: 4
+        run: python probe/mic/look.py control.exe; exit $LASTEXITCODE
+      - name: Virtual microphones
+        if: always()
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          Start-Service Audiosrv, AudioEndpointBuilder -ErrorAction Continue
+          choco install vb-cable -y --no-progress | Select-Object -Last 4
+          choco install voicemeeter -y --no-progress | Select-Object -Last 4
+          Restart-Service Audiosrv -Force
+          Get-PnpDevice -Class AudioEndpoint -ErrorAction SilentlyContinue | Format-Table Status, FriendlyName | Out-String
+          exit 0
+      - name: Microphone test
+        if: always()
+        shell: pwsh
+        timeout-minutes: 6
+        run: python probe/mic/mictest.py teleprompter.exe; exit $LASTEXITCODE
+      - if: always()
+        shell: pwsh
+        run: if (Test-Path mic-results.md) { Get-Content mic-results.md | Add-Content $env:GITHUB_STEP_SUMMARY }
