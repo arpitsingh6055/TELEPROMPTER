@@ -71,5 +71,8 @@ save("talk_hindi_woman", *(lambda r: (r[0], text, r[1]))(talk(l2, hindi[2], whol
 save("talk_adlib_and_pause", *(lambda r: (r[0], text, r[1]))(talk(l2, hindi[0], [0, 1, 2, 3, ADLIB[0], 4, 5, 4.0, 6, 7, ADLIB[1], 8, 9, 10])))
 save("talk_skip_and_back", *(lambda r: (r[0], text, r[1]))(talk(l2, hindi[0], [0, 1, 2, 7, 8, 9, 10, 13, 14, 15, 14, 15, 16])))
 save("talk_only_adlib", *(lambda r: (r[0], text, r[1]))(talk(l2, hindi[0], ADLIB + ["I had idli and coffee for breakfast, and the traffic was terrible.", "Let us wait two more minutes for the others to arrive."])))
+x, marks = talk(l2, hindi[0], list(range(12))); rng = np.random.default_rng(3); loud = np.sqrt(np.mean(x ** 2)); keys = np.zeros(len(x)); t = 0      # a fan, and typing about five keys a second
+while (t := t + int(rng.uniform(.08, .35) * RATE)) + 640 < len(x): keys[t:t + 640] += rng.normal(0, 1, 640) * np.exp(-np.arange(640) / 90) * rng.uniform(.4, 1)
+fan = np.convolve(rng.normal(0, 1, len(x)), np.ones(24) / 24, "same"); x = x + loud * .3 * keys / keys.std() + loud * .1 * fan / fan.std(); save("talk_typing_and_fan", x / np.abs(x).max() * .7, text, marks)
 us = voice("vits-piper-en_US-lessac-medium"); save("talk_fast_american", *(lambda r: (r[0], text, r[1]))(talk(us, None, whole, speed=1.25, gap=.3)))
 print(sorted(p.name for p in out.iterdir()))

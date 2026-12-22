@@ -44,6 +44,7 @@ jobs:
         shell: pwsh
         timeout-minutes: 5
         run: |
+          Get-ChildItem speech/*.json | ForEach-Object { "TIMES $($_.BaseName) $(Get-Content $_)" }
           foreach ($try in '${{ matrix.tries }}' -split ';') {
             $jump, $pause = $try -split ' '
             Get-ChildItem speech/talk*.wav | ForEach-Object -ThrottleLimit 6 -Parallel { & ./listen.exe $_.FullName ($_.FullName -replace 'wav$', 'txt') $using:jump $using:pause > "$($_.BaseName).log" }
