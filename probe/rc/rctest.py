@@ -31,7 +31,9 @@ u.GetDpiForWindow.argtypes = [w.HWND]
 u.GetGuiResources.argtypes = [w.HANDLE, w.DWORD]
 k32.GetProcessHandleCount.argtypes = [w.HANDLE, ctypes.POINTER(w.DWORD)]
 FONT, OPACITY, HIDE, CLOSE, MIRROR, DONE = 2, 3, 9, 10, 21, 36
-MODE, TOPMOST, HOTKEYS, PAUSE = 82, 83, 84, 85
+TOPMOST, HOTKEYS, PAUSE = 83, 84, 85
+SCRIPT, SETTINGS, OPENFILE, MODE0, FILE0 = 89, 90, 91, 92, 95
+PASTE, SLIDES, BODY = 6, 24, 16
 TARGET, WRITING, LENGTH = 7, 8, 9
 SECRET = "zebrafish"
 TEXT = f"# Opening {SECRET}\n- first point [pause]\n- second point\nplain words here [look up]\n" + "\n".join(f"- point number {i} [cue]" for i in range(30))
@@ -230,9 +232,9 @@ def core(exe):
     a = "3 core"
     hud = new(exe)
     names = {0: "Overlay", 1: "Standard", 2: "Compact"}
-    hud.click(OPACITY)
+    hud.click(SETTINGS)
     for want in (1, 2, 0):
-        hud.click(MODE)
+        hud.click(MODE0 + want)
         ex = u.GetWindowLongPtrW(hud.h, -20)
         good = bool(ex & 0x40000) == (want == 1) and bool(ex & 0x80) == (want != 1) and bool(ex & 8) == (want != 1) and bool(ex & 0x08000000) == (want != 1)
         check(a, f"window mode {names[want]}: right styles, still protected", good and affinity(hud.h) == 0x11 and alive(hud), f"exstyle {ex & 0xFFFFFFFF:#x}, affinity {affinity(hud.h):#x}, window {rect(hud.h)}")
@@ -249,20 +251,19 @@ def core(exe):
                 keys(17, 18, ord("L"))
             if hud.ask(WRITING) & 1:
                 hud.click(DONE)
-            hud.click(OPACITY)
+            hud.click(SETTINGS)
         if want == 2:
             check(a, "leaving Standard mode gives the keyboard back", until(lambda: u.GetForegroundWindow() != hud.h, 2))
     held, worst = slow_save(hud)
     check(a, "a disk that answers 1.5 seconds late does not hold up the window", held and worst < 300, f"settings file held up: {held}, longest answer {worst:.0f} ms")
     check(a, "and the setting is saved", until(lambda: "mirror=1" in ini(), 3))
     hud.click(MIRROR)
+    hud.click(SETTINGS)
     hud.click(TOPMOST)
     off = not u.GetWindowLongPtrW(hud.h, -20) & 8
     time.sleep(1.3)
     check(a, "On top can be switched off, and stays off", off and not u.GetWindowLongPtrW(hud.h, -20) & 8)
     hud.click(TOPMOST)
-    hud.click(OPACITY)
-    hud.click(SPEED)
     hud.click(HOTKEYS)
     was = hud.send(1) >> 4 & 1
     keys(17, 18, 0x20)
@@ -478,12 +479,75 @@ def assistant(exe, root):
     hud.close()
 
 
+def ease(exe):
+    """each situation the way someone meets it for the first time: is the next step on screen, and does it work"""
+    a = "8 ease of use"
+    locked, hidden = (lambda: hud.send(1) >> 5 & 1), (lambda: hud.send(1) >> 6 & 1)
+    (DATA / "settings.ini").unlink(missing_ok=True)
+    docs = Path(os.environ["USERPROFILE"]) / "Documents"
+    docs.mkdir(exist_ok=True)
+    (docs / "Quarterly report.txt").write_text("The report in plain text, " + "word " * 295, encoding="utf-8")
+    hud = Hud(exe, settings=None, script="")
+    check(a, "first start: PowerPoint, Document, Paste and Write are offered right away", all(hud.has(i) for i in (SLIDES, OPENFILE, PASTE, WRITE)))
+    hud.click(OPENFILE)
+    check(a, "a document: the newest ones are listed inside the protected window", until(lambda: hud.has(FILE0), 5) and affinity(hud.h) == 0x11)
+    hud.click(FILE0)
+    check(a, "a document: one click loads it and makes room for the words", until(lambda: hud.send(4) == 300, 5) and not hud.has(FILE0) and not hud.has(OPENFILE), f"{hud.send(4)} words")
+    hud.click(SCRIPT)
+    hud.click(PLAY)
+    check(a, "Play closes the choices, so that the words are free", hud.send(1) >> 4 & 1 and not hud.has(OPENFILE))
+    hud.click(PLAY)
+    hud.click(SCRIPT)
+    hud.click(SLIDES)
+    time.sleep(1)
+    check(a, "PowerPoint without an open deck: the choices stay, to go back with one click", hud.has(SLIDES) and hud.ask(2) >> 1 & 1)
+    hud.click(SLIDES)
+    check(a, "and that brings the own script back", not hud.ask(2) >> 1 & 1 and hud.send(4) == 300)
+    hud.click(HIDE)
+    early = hidden()
+    check(a, "the first Hide says how to get the window back before it goes", not early and until(hidden, 4))
+    keys(17, 18, ord("H"))
+    check(a, "and that shortcut brings it back", until(lambda: not hidden(), 1))
+    hud.click(HIDE)
+    check(a, "the next Hide is immediate", hidden())
+    keys(17, 18, ord("H"))
+    hud.click(SETTINGS)
+    hud.click(HOTKEYS)
+    hud.click(LOCK)
+    was = locked()
+    keys(17, 18, ord("L"))
+    check(a, "shortcuts switched off: a locked window still unlocks with Ctrl+Alt+L", was and not locked())
+    hud.click(HIDE)
+    was = hidden()
+    keys(17, 18, ord("H"))
+    check(a, "shortcuts switched off: a hidden window still comes back with Ctrl+Alt+H", was and not hidden())
+    keys(17, 18, ord("L"))
+    check(a, "otherwise they stay off", not locked())
+    mine = u.RegisterHotKey(None, 1, 3, ord("L"))
+    hud.click(LOCK)
+    check(a, "another app has Ctrl+Alt+L: the window does not lock itself in", mine and not locked())
+    u.UnregisterHotKey(None, 1)
+    w_, h_ = rect(hud.h)[2] - rect(hud.h)[0], rect(hud.h)[3] - rect(hud.h)[1]
+    u.SetWindowPos(hud.h, None, 60, 60, u.GetDpiForWindow(hud.h) * 700 // 96, u.GetDpiForWindow(hud.h) * 260 // 96, 4)
+    time.sleep(.3)
+    left, top, right, bottom = rect(hud.h)
+    for name, panel, ids in (("the bar", None, (SCRIPT, WRITE, FONT, OPACITY, SPEED, PLAY, RESET, SETTINGS, 7, LOCK, HIDE, CLOSE)), ("Script", SCRIPT, (SLIDES, OPENFILE, PASTE, WRITE)), ("Text", FONT, (18, 19, 20)), ("Look", OPACITY, (26, 30, 31, 34, MIRROR, 22)), ("Speed", SPEED, (VOICE, 25)), ("Settings", SETTINGS, (MODE0, MODE0 + 1, MODE0 + 2, TOPMOST, HOTKEYS, PAUSE, 86, 87, 88))):
+        if panel:
+            hud.click(panel)
+        at = {i: hud.send(2, i) & 0xFFFFFFFF for i in ids}
+        inside = all(p and left + 8 < (p & 0xFFFF) < right - 8 and top < (p >> 16) < bottom - 30 for p in at.values())
+        apart = len({p for p in at.values()}) == len(at)
+        check(a, f"smallest window: everything in {name} is on screen", inside and apart, "" if inside else {i: (p & 0xFFFF, p >> 16) for i, p in at.items()})
+    hud.close()
+    (docs / "Quarterly report.txt").unlink()
+
+
 def main(exe, control):
     Path("shots").mkdir(exist_ok=True)
     root = Path(__file__).resolve().parents[2]
     back = white_page()
     to_front(page())
-    for name, part in (("2 rendering", lambda: rendering(control)), ("3 core", lambda: core(exe)), ("4 display", lambda: display(exe, control)), ("7 assistant", lambda: assistant(exe, root))):
+    for name, part in (("2 rendering", lambda: rendering(control)), ("3 core", lambda: core(exe)), ("4 display", lambda: display(exe, control)), ("7 assistant", lambda: assistant(exe, root)), ("8 ease of use", lambda: ease(exe))):
         try:
             part()
         except Exception as e:
