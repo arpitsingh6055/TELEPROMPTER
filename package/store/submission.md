@@ -75,7 +75,7 @@ No account. No ads. No internet access.
 
 teleprompter, speaker notes, presentation, screen share, autocue, script, video call
 
-**Screenshots**: `package/store/1-read.png` to `5-look.png`. **Store logo, 300 x 300**: `package/store/logo-300.png`.
+**Screenshots**: `package/store/1-read.png` to `6-mic.png`. **Store logo, 300 x 300**: `package/store/logo-300.png`.
 
 ## Submission options
 
