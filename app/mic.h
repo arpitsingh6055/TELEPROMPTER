@@ -67,20 +67,21 @@ public:
     static constexpr int KEEP = 512, STEP = 3;      // STEP: blocks in one bar, 60 ms
     static constexpr float LOW = -60, HIGH = -12, FAINT = -50;      // dBFS: bottom and top of a bar, and speech too weak to rely on
 private:
-    std::atomic<float> level[KEEP] = {}; std::atomic<unsigned> at{0}; std::atomic<ULONGLONG> begun{0}, sound{0}, spoke{0}, clipped{0}; std::atomic<float> voice{-100}; float hot = 0;
+    std::atomic<float> level[KEEP] = {}; std::atomic<unsigned> at{0}; std::atomic<ULONGLONG> begun{0}, sound{0}, spoke{0}, clipped{0}; std::atomic<float> voice{-100}; std::atomic<int> top_{0}; float hot = 0;
 public:
     Meter() { reset(); }
     void reset() { for (auto& l : level) l = -100; sound = spoke = clipped = 0; voice = -100; hot = 0; begun = GetTickCount64(); }
     void feed(const short* s, int n, bool speaking) {
         double sum = 0, sq = 0; int flat = 0, top = 0; for (int i = 0; i < n; i++) { sum += s[i]; sq += (double)s[i] * s[i]; int a = std::abs((int)s[i]); top = std::max(top, a); flat += a >= 32700; }
         double mean = sum / n; float db = (float)(10 * std::log10(std::max(0., sq / n - mean * mean) / (32768. * 32768) + 1e-10)); ULONGLONG now = GetTickCount64();
-        level[at % KEEP] = db; at++; if (top) sound = now;
+        level[at % KEEP] = db; at++; top_ = top; if (top) sound = now;
         hot = std::max(0.f, hot + (flat >= 3 ? 1.f : -.05f)); if (hot > 3) { clipped = now; hot = 3; }
         if (speaking && db > -80) { voice = spoke + 1500 < now ? db : voice + (std::max(db, voice - 12) - voice) * .1f; spoke = now; }      // the gaps inside a word do not count against it
     }
     float bar(int back) const {      // the loudest block of one bar as 0..1; 0 is the newest finished bar
         int end = (int)(at / STEP) - back; float db = -100; for (int i = 1; i <= STEP && end * STEP - i >= 0; i++) db = std::max(db, level[(end * STEP - i) % KEEP].load()); return std::clamp((db - LOW) / (HIGH - LOW), 0.f, 1.f);
     }
+    int peak() const { return top_; }
     float voiceLevel() const { return voice; }
     ULONGLONG since() const { return begun; }
     ULONGLONG lastSound() const { return sound; }
