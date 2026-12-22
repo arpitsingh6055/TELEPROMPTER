@@ -1,7 +1,7 @@
-name: capture-probe
+name: windows-tests
 on:
   push:
-    paths: ["probe/**", ".github/workflows/probe.yml"]
+    paths: ["app/**", "probe/**", ".github/workflows/probe.yml"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,20 +22,28 @@ jobs:
         shell: cmd
         run: |
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.arch }}
-          cl /nologo /std:c++20 /EHsc /W3 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS probe\probe.cpp /Fe:probe.exe
+          cl /nologo /std:c++20 /EHsc /W3 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS probe\probe.cpp /Fe:probe.exe || exit /b 1
+          cl /nologo /std:c++20 /EHsc /W3 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS probe\apptest.cpp /Fe:apptest.exe || exit /b 1
+          cl /nologo /std:c++17 /O2 /MT /EHsc /W3 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS app\teleprompter.cpp /Fe:teleprompter.exe /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib shell32.lib ole32.lib d3d11.lib dxgi.lib d2d1.lib dwrite.lib dcomp.lib || exit /b 1
       - name: Close the first-run screen that covers the desktop on fresh machines
         shell: pwsh
         run: |
           Get-Process | Where-Object MainWindowTitle | Select-Object ProcessName, Id, MainWindowTitle | Format-Table | Out-String | Write-Host
-          Get-Process WWAHost, UserOOBEBroker, WebExperienceHostApp, CloudExperienceHostBroker, OOBENetworkConnectionFlow -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Get-Process StartMenuExperienceHost, SearchHost, WWAHost, UserOOBEBroker, WebExperienceHostApp, CloudExperienceHostBroker, OOBENetworkConnectionFlow -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep 2
+      - name: App test
+        shell: cmd
+        timeout-minutes: 4
+        run: apptest.exe teleprompter.exe
       - name: Run
+        if: always()
         shell: cmd
         timeout-minutes: 5
         run: probe.exe
       - name: Summary
         if: always()
         shell: pwsh
-        run: if (Test-Path results.md) { Get-Content results.md | Add-Content $env:GITHUB_STEP_SUMMARY }
+        run: if (Test-Path app-results.md) { Get-Content app-results.md, results.md -ErrorAction SilentlyContinue | Add-Content $env:GITHUB_STEP_SUMMARY }
       - name: Print a small contact sheet
         if: always()
         shell: pwsh
@@ -48,4 +56,6 @@ jobs:
           name: probe-${{ matrix.os }}
           path: |
             results.md
+            app-results.md
+            teleprompter.exe
             shots/*.bmp
