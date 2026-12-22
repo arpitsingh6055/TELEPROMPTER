@@ -548,6 +548,7 @@ def player(exe):
     """the player under the text, the window buttons, the themes and the movement"""
     a = "9 controls"
     text = "".join(f"# Part {i}\n" + "Words to read out loud in this part. " * 30 + "\n" for i in range(1, 5))
+    u.SystemParametersInfoW(0x1043, 0, ctypes.c_void_p(1), 0)      # these machines have animations switched off
     hud = Hud(exe, settings="rect=100 60 800 420\n", script=text, TELEPROMPTER_NOMIC="1")
     at = lambda: hud.ask(7)
     hud.click(SEEK + 2)
@@ -574,6 +575,8 @@ def player(exe):
     hud.click(OPACITY)
     hud.click(SEEK + 4)
     hud.click(OPACITY)
+    moved = hud.ask(25)
+    check(a, "the controls move", moved)
     check(a, "everything comes to rest, so that nothing is drawn while nothing happens", until(lambda: not hud.ask(25), 4))
     k32.GetProcessTimes.argtypes = [w.HANDLE] + [ctypes.c_void_p] * 4
     def used():

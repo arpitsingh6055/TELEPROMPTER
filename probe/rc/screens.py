@@ -102,6 +102,7 @@ def paced(*steps):
     return run
 
 
+u.SystemParametersInfoW(0x1043, 0, ctypes.c_void_p(1), 0)      # these machines have animations switched off
 DATA.mkdir(exist_ok=True)
 (DATA / "settings.ini").unlink(missing_ok=True)
 back = backdrop()
@@ -141,7 +142,8 @@ if new:
 hud.close()
 if new:
     hud = go(TALK, PLACE.replace("360", "300") + "countdown=1\n")
-    hud.click(PLAY); film(hud, "countdown", lambda: u.SetCursorPos(4, 900), 3.4); hud.click(PLAY)
+    film(hud, "countdown", paced((lambda: hud.click(PLAY), 0), (lambda: u.SetCursorPos(4, 900), 3.4)), 4); hud.click(PLAY)
+    hud.click(RESET)
     hud.click(WRITE); shot(hud, "a-write"); hud.click(FRESH); shot(hud, "b-outlines"); hud.close()
 hud = go("# Answers in minutes\n- Chat took the simple questions\n- Phone team has time for hard cases\n- Ask for one more team", PLACE)
 hud.click(PLAY); shot(hud, "9-points-playing")

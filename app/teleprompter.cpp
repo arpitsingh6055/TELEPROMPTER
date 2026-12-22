@@ -115,7 +115,7 @@ static struct {
     int gfxFailCount = 0; ULONGLONG lastGfxRetry = 0;
     std::wstring osVersionStr, gfxBackend, dxgiAdapter, testId;
     int dxgiAdapterCount = 0;
-    bool elevated = false, dxgiSoftwareAdapter = false; bool deckOpen = false, hideTold = false; ULONGLONG hoverAt = 0; int fileTop = 0;
+    bool elevated = false, dxgiSoftwareAdapter = false; bool deckOpen = false, hideTold = false; ULONGLONG hoverAt = 0; bool used = false; int fileTop = 0;
     double lastFrameRenderMs = 0.0, lastCaptureCheckMs = 0.0, lastDisplayPollMs = 0.0;
     diag::Logger log;
     assistant::AssistantModule assistant;
@@ -1116,7 +1116,7 @@ static void bubble(const std::wstring& t, float cx, float y, float w, float ther
     dc->FillRoundedRectangle(round(D2D1::RectF(r.left - 1, r.top + 2, r.right + 1, r.bottom + 4), 15), ink(0, 0, 0, .22f)); dc->FillRoundedRectangle(round(r, 14), ink(.15f, .155f, .19f, .985f)); dc->DrawRoundedRectangle(round(r, 14), ink(1, 1, 1, .20f), 1); label(t, fUi.Get(), D2D1::RectF(x + 14, y, x + wide - 8, y + 28), ink(1, 1, 1));
 }
 static void drawTip(float w, float h) {      // says what a button does, next to the button and not at the other end of the window
-    static Id last; static std::wstring t; if (A.hover != last) { last = A.hover; motion::set(TIP_, 0); } bool wait = GetTickCount64() - A.hoverAt < 430; if (A.press || A.hover == BODY || A.hover == NONE || wait) return; t = hintFor(A.hover);
+    static Id last; static std::wstring t; if (A.hover != last) { last = A.hover; motion::set(TIP_, 0); } bool wait = GetTickCount64() - A.hoverAt < 430; if (A.press || A.used || A.hover == BODY || A.hover == NONE || wait) return;      // whoever pressed it knows what it does, and the hint would cover what it opened t = hintFor(A.hover);
     if (A.hover == SEEK) { t = chapterAt(std::clamp((A.mouse.x - SEEK_X) / (w - 2 * SEEK_X), 0.f, 1.f)); if (concealed() || t.empty()) return; } if (t.empty()) return;
     for (auto& q : A.hits) if (q.id == A.hover) { float y = q.r.bottom + 6, k = motion::to(TIP_, 1, .26f, .1f); bool above = y + 30 > h - 4 || A.hover == SEEK; if (above) y = q.r.top - 34; bubble(t, A.hover == SEEK ? A.mouse.x : mid(q.r).x, y, w, k, above ? 6.f : -6.f); return; }
 }
@@ -1215,12 +1215,12 @@ static void draw() {
             A.area = D2D1::RectF(0, t, w, bottom); A.textX = PAD + w * A.margin / 100; A.textY = ry; dc->SetTransform(D2D1::Matrix3x2F(A.mirror ? -1.f : 1.f, 0, 0, A.flip ? -1.f : 1.f, A.mirror ? w : 0, A.flip ? t + bottom : 0) * world);
             if (!scriptGrad || !amberGrad || gradInkId != A.inkId * 100000 + themeVersion || gradSize != A.size || gradTop != t || gradBot != bottom) {
                 float fade = 1 - std::min(.3f, A.size * .9f / (bottom - t));
-                D2D1_GRADIENT_STOP st[6] = {{0, {1, 1, 1, .0f}}, {std::max(.01f, (ry - t - 4) / (bottom - t)), {1, 1, 1, dim}}, {std::min(.98f, (ry - t + 2) / (bottom - t)), {1, 1, 1, 1}}, {std::min(fade - .01f, (ry - t + 2 * lh) / (bottom - t)), {1, 1, 1, 1}}, {fade, {1, 1, 1, dim}}, {1, {1, 1, 1, .0f}}};
+                D2D1_GRADIENT_STOP st[7] = {{0, {1, 1, 1, .0f}}, {std::max(.005f, (ry - t) * .45f / (bottom - t)), {1, 1, 1, dim * .22f}}, {std::max(.01f, (ry - t - 2) / (bottom - t)), {1, 1, 1, dim * .85f}}, {std::min(.98f, (ry - t + 2) / (bottom - t)), {1, 1, 1, 1}}, {std::min(fade - .01f, (ry - t + 2 * lh) / (bottom - t)), {1, 1, 1, 1}}, {fade, {1, 1, 1, dim}}, {1, {1, 1, 1, .0f}}};
                 for (auto& q : st) { q.color.r = tc.r; q.color.g = tc.g; q.color.b = tc.b; }
-                ComPtr<ID2D1GradientStopCollection> sc; dc->CreateGradientStopCollection(st, 6, &sc);
+                ComPtr<ID2D1GradientStopCollection> sc; dc->CreateGradientStopCollection(st, 7, &sc);
                 scriptGrad.Reset(); dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, t), D2D1::Point2F(0, bottom)), sc.Get(), &scriptGrad);
-                for (auto& q : st) { q.color = {T.acc.r, T.acc.g, T.acc.b, q.color.a > 0 ? 1.f : 0.f}; }
-                ComPtr<ID2D1GradientStopCollection> ac; dc->CreateGradientStopCollection(st, 6, &ac);
+                for (auto& q : st) { q.color = {T.acc.r, T.acc.g, T.acc.b, q.color.a > .5f ? 1.f : q.color.a}; }
+                ComPtr<ID2D1GradientStopCollection> ac; dc->CreateGradientStopCollection(st, 7, &ac);
                 amberGrad.Reset(); dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, t), D2D1::Point2F(0, bottom)), ac.Get(), &amberGrad);
                 gradInkId = A.inkId * 100000 + themeVersion; gradSize = A.size; gradTop = t; gradBot = bottom; gradScriptDirty = true;
             }
@@ -1563,12 +1563,12 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             else SetWindowPos(h, nullptr, 0, 0, std::max(MulDiv((int)MIN_W, A.dpi, 96), rw + (A.press != SIZE_B ? dx : 0)), std::max(MulDiv((int)MIN_H, A.dpi, 96), rh + (A.press != SIZE_R ? dy : 0)), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE); return 0;
         }
         if (A.press == EDIT) { pointAt(x, y, true); return 0; }
-        Id id = hitTest(x, y); if (id != A.hover) { A.hover = id; A.hoverAt = GetTickCount64(); SetTimer(h, 4, 450, nullptr); A.dirty = true; } TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, h, 0}; TrackMouseEvent(&t);
+        Id id = hitTest(x, y); if (id != A.hover) { A.hover = id; A.used = false; A.hoverAt = GetTickCount64(); SetTimer(h, 4, 450, nullptr); A.dirty = true; } TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, h, 0}; TrackMouseEvent(&t);
         // Captures do contain the pointer, so it stays an arrow: a hand over nothing would give the buttons away.
         SetCursor(LoadCursor(nullptr, id == SIZE_RB ? IDC_SIZENWSE : id == SIZE_R ? IDC_SIZEWE : id == SIZE_B ? IDC_SIZENS : IDC_ARROW)); return 0; }
     case WM_MOUSELEAVE: A.hover = NONE; A.dirty = true; return 0;
     case WM_LBUTTONDOWN: A.press = hitTest(x, y); SetCapture(h); A.grab = POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ClientToScreen(h, &A.grab); GetWindowRect(h, &A.grabRect); if (A.press == EDIT) clickText(x, y); if (A.press == SLIDER || A.press == SLIDER2) slideTo(A.press == SLIDER2, x); if (A.press == SEEK) seekTo(x); A.mouse = D2D1::Point2F(x, y); A.dirty = true; return 0;
-    case WM_LBUTTONUP: { Id p = A.press; A.press = NONE; ReleaseCapture(); if (p == hitTest(x, y)) { if (p == BODY) goTo(x, y); else act(p); } if (p == DRAG) rescue(); if (p == DRAG || p == SLIDER || p == SLIDER2 || (p >= SIZE_R && p <= SIZE_RB)) save(); A.dirty = true; return 0; }
+    case WM_LBUTTONUP: { Id p = A.press; A.press = NONE; A.used = true; ReleaseCapture(); if (p == hitTest(x, y)) { if (p == BODY) goTo(x, y); else act(p); } if (p == DRAG) rescue(); if (p == DRAG || p == SLIDER || p == SLIDER2 || (p >= SIZE_R && p <= SIZE_RB)) save(); A.dirty = true; return 0; }
     case WM_MOUSEWHEEL: if (A.writing) { scrollText(-GET_WHEEL_DELTA_WPARAM(wp) / 120.f * 80); return 0; } { POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ScreenToClient(h, &p); Id over = hitTest(p.x * s, p.y * s); if (A.panel == OPENFILE && over >= FILE0) { A.fileTop -= GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1; A.dirty = true; return 0; } if (A.panel == MIC && over >= MIC0 && over <= MIC9) { A.micTop -= GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1; A.dirty = true; return 0; } } scrollBy(-GET_WHEEL_DELTA_WPARAM(wp) / 120.f * A.size * 1.42f * 1.5f); return 0;
     case WM_HOTKEY: if (wp == 14) { if (A.writing && !A.focus) { takeFocus(); return 0; } if (A.hidden) setHidden(false); if (A.locked) setLock(false); beginWrite(); return 0; } finishWrite(); switch (wp) { case 1: play(); break; case 2: if (A.byPoint) step(-1); else scrollBy(-A.size * 1.42f); break; case 3: if (A.byPoint) step(1); else scrollBy(A.size * 1.42f); break; case 4: setLock(!A.locked); break; case 5: setHidden(!A.hidden); break; case 6: reset(); break; case 7: nudgeSize(2); break; case 8: nudgeSize(-2); break; case 9: jump(1); break; case 10: jump(-1); break; case 11: snap(); break; case 12: setVoice(!A.voice); break; case 13: setSlides(!A.slides); break; case 15: if (A.voice && A.meter) act(MICOFF); else { setMeter(!A.meter); toast(A.meter ? L"Listening to your microphone" : L"Microphone off"); } break; } return 0;
     case WM_DROPFILES: { wchar_t p[MAX_PATH]; if (DragQueryFileW((HDROP)wp, 0, p, MAX_PATH)) { finishWrite(); if (!isDocument(p)) remember(A.slides ? A.ownRaw : A.raw); openPath(p); } DragFinish((HDROP)wp); return 0; }
