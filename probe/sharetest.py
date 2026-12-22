@@ -41,6 +41,11 @@ def keys(*codes):
     time.sleep(.2)
 
 
+def clear_desk():
+    """Close an open Start menu and give the deck the focus, so nothing else lies over the test area."""
+    keys(0x1B); time.sleep(.5); user32.SetCursorPos(SW - 30, SH - 30); user32.mouse_event(2, 0, 0, 0, 0); user32.mouse_event(4, 0, 0, 0, 0); time.sleep(.5)
+
+
 class App:
     def __init__(self, *args):
         self.process = subprocess.Popen(["teleprompter.exe", *args]); self.window = None
@@ -104,7 +109,7 @@ def browser(channel, target):
         out(f"\n## {name} {b.version}, sharing the {'entire screen' if target == 'screen' else 'deck window'}\n")
         if s["error"] or not s["s"]["received"]: out(f"No stream: {s}. {ok(False)}"); b.close(); return
         out(f"Shared surface: {info.get('displaySurface')}, {info.get('width')}x{info.get('height')}. Screen: {SW}x{SH}.\n")
-        time.sleep(5); page.evaluate("S.captured.take = S.received.take = true"); time.sleep(2.5)
+        clear_desk(); time.sleep(5); page.evaluate("S.captured.take = S.received.take = true"); time.sleep(2.5)
         out("| state | captured: changed pixels (worst channel difference) | received: pixels off by more than 96 (worst) | frames captured / received | stream live | result |\n| --- | --- | --- | --- | --- | --- |")
 
         def look(state, seconds=2.0, want="clean"):
@@ -160,7 +165,7 @@ def obs():
     def changed(a, b, limit=0): d = np.abs(a.astype(np.int16) - b).max(2); d[SH - BEAT:, :BEAT] = 0; return int((d > limit).sum())
     for method, label in ((1, "DXGI duplication"), (2, "Windows.Graphics.Capture")):
         out(f"\n## OBS Studio {version}, display capture by {label}\n"); item = call("CreateInput", sceneName="Scene", inputName=f"display{method}", inputKind="monitor_capture", inputSettings=dict(method=method, monitor_id=monitor.id, capture_cursor=False))
-        time.sleep(3); base = grab()
+        clear_desk(); time.sleep(3); base = grab()
         if len(np.unique(base.reshape(-1, 3), axis=0)) < 5: out(f"OBS shows an empty picture with this method on this machine, so nothing was tested. {'' if method == 2 else ok(False)}"); call("RemoveInput", inputName=f"display{method}"); continue
         out("| state | changed pixels, most in any of the pictures taken | pictures | stream live | result |\n| --- | --- | --- | --- | --- |")
 
