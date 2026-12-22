@@ -139,9 +139,17 @@ static bool openPath(const std::wstring& p, bool reload = false) {
     leaveSlides(false);
     float keep = reload && A.layoutH > 1 ? A.scroll / A.layoutH : 0; setScript(t); A.scroll = A.target = keep * A.layoutH; A.path = p; A.stamp = ft; toast(reload ? L"Script updated from file" : L"Script loaded"); return true;
 }
-static void paste() {
-    if (!OpenClipboard(A.h)) return toast(L"The clipboard is busy, try again"); HANDLE m = GetClipboardData(CF_UNICODETEXT); std::wstring t;
-    if (m) if (auto* p = (const wchar_t*)GlobalLock(m)) { t = p; GlobalUnlock(m); } CloseClipboard();
+static std::atomic<bool> pasting{false};
+static void paste() {      // another program can hold the clipboard for seconds, so it is read on a worker thread
+    if (pasting.exchange(true)) return; toast(L"Reading the clipboard");
+    std::thread([](HWND h) {
+        auto t = new std::wstring; bool open = false; for (int i = 0; i < 20 && !(open = OpenClipboard(nullptr) != 0); i++) Sleep(50);
+        if (open) { if (HANDLE m = GetClipboardData(CF_UNICODETEXT)) if (auto* p = (const wchar_t*)GlobalLock(m)) { *t = p; GlobalUnlock(m); } CloseClipboard(); }
+        pasting = false; if (!PostMessageW(h, WM_APP + 12, open, (LPARAM)t)) delete t;
+    }, A.h).detach();
+}
+static void onPaste(bool open, std::wstring* p) {
+    std::wstring t = std::move(*p); delete p; if (!open) return toast(L"The clipboard is busy, try again");
     if (t.find_first_not_of(L" \r\n\t") == std::wstring::npos) return toast(L"Copy some text first, then press paste");
     leaveSlides(false); A.path.clear(); setScript(t); writeFile(dataDir() + L"\\script.txt", A.raw); wchar_t b[64]; swprintf(b, 64, L"Pasted %d words", A.words); toast(b);
 }
@@ -461,6 +469,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_DISPLAYCHANGE: checkDisplays(); rescue(); return 0;
     case WM_APP + 10: onDeck((Deck*)lp); return 0;
+    case WM_APP + 12: onPaste(wp != 0, (std::wstring*)lp); return 0;
     case WM_APP + 11: if ((int)wp == micRun && A.voice) { A.voice = false; speaking = false; toast((HRESULT)lp == E_ACCESSDENIED ? L"Windows is blocking the microphone. Steady scrolling" : L"No microphone available. Steady scrolling"); } return 0;
     case WM_DPICHANGED: { A.dpi = HIWORD(wp); RECT* r = (RECT*)lp; SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE); buildLayout(); return 0; }
     case WM_SIZE: if (chain && LOWORD(lp)) { dc->SetTarget(nullptr); chain->ResizeBuffers(0, LOWORD(lp), HIWORD(lp), DXGI_FORMAT_UNKNOWN, 0); buildLayout(); draw(); } return 0;
