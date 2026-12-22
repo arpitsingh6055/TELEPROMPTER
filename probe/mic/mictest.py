@@ -1,0 +1,241 @@
+"""Tests the real app on real Windows audio. A virtual cable is the microphone: what is played into one end arrives at the
+other as recorded sound, so the app's answer can be compared with what was really played. Usage: mictest.py teleprompter.exe"""
+import io
+import subprocess
+import sys
+import time
+import urllib.request
+import numpy as np
+import sounddevice as sd
+import soundfile as sf
+from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
+from pycaw.constants import CLSID_MMDeviceEnumerator
+from comtypes import CLSCTX_ALL
+from hud import *
+
+R = 48000
+fails = 0
+rows = []
+
+
+def check(what, good, note=""):
+    global fails
+    fails += not good
+    print("PASS" if good else "FAIL", what, note, flush=True)
+    rows.append(f"| {what} | {note} | {'PASS' if good else '**FAIL**'} |")
+
+
+def note(*a):
+    print("NOTE", *a, flush=True)
+
+
+def microphones():
+    en = AudioUtilities.GetDeviceEnumerator()
+    c = en.EnumAudioEndpoints(1, 1)
+    return {AudioUtilities.CreateDevice(c.Item(i)).FriendlyName: c.Item(i) for i in range(c.GetCount())}
+
+
+def speech():
+    x, r = sf.read(io.BytesIO(urllib.request.urlopen("https://raw.githubusercontent.com/openai/whisper/main/tests/jfk.flac", timeout=60).read()))
+    x = x if x.ndim == 1 else x.mean(1)
+    x = np.interp(np.arange(int(len(x) * R / r)) * r / R, np.arange(len(x)), x)
+    return x / np.abs(x).max()
+
+
+def active(x):
+    """level of the speech itself: blocks within 25 dB of the loudest ones"""
+    b = x[:len(x) // 960 * 960].reshape(-1, 960)
+    p = 10 * np.log10((b ** 2).mean(1) + 1e-12)
+    return 10 * np.log10((10 ** (p[p > np.percentile(p, 95) - 25] / 10)).mean())
+
+
+def play(x, out):
+    sd.play(np.column_stack([x, x]).astype(np.float32), R, device=out)
+
+
+def watch(hud, seconds, until=None):
+    seen, t0 = [], time.time()
+    while time.time() - t0 < seconds:
+        s = hud.says()
+        seen.append((time.time() - t0, s))
+        if s == until:
+            break
+        time.sleep(.05)
+    return seen
+
+
+def share(seen, what):
+    return sum(s == what for _, s in seen) / max(1, len(seen))
+
+
+def first(seen, what):
+    return next((t for t, s in seen if s == what), None)
+
+
+def cpu(p):
+    t = subprocess.run(["powershell", "-NoProfile", "-Command", f"(Get-Process -Id {p}).TotalProcessorTime.TotalMilliseconds"], capture_output=True, text=True).stdout
+    return float(t.replace(",", "."))
+
+
+def load(hud, seconds=6):
+    a, t = cpu(hud.p.pid), time.time()
+    time.sleep(seconds)
+    return (cpu(hud.p.pid) - a) / (time.time() - t) / 10
+
+
+exe = sys.argv[1]
+mics = microphones()
+note("microphones", list(mics))
+print(sd.query_devices(), flush=True)
+wasapi = next(i for i, a in enumerate(sd.query_hostapis()) if "WASAPI" in a["name"])
+end = lambda word, way: next((i for i, d in enumerate(sd.query_devices()) if d["hostapi"] == wasapi and word in d["name"] and d[way] > 0), None)
+out = end("CABLE", "max_output_channels")
+name = next(n for n in mics if "CABLE" in n)
+others = [n for n in mics if n != name]
+vol = mics[name].Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None).QueryInterface(IAudioEndpointVolume)
+vol.SetMute(0, None)
+vol.SetMasterVolumeLevelScalar(1, None)
+x = speech()
+
+hud = Hud(exe)
+check("off on the first run", hud.says() == "off")
+quiet = load(hud, 4)
+hotkey("M")
+time.sleep(1)
+hud.click(MIC)
+k = list(mics).index(name)
+n, use, call = hud.devices()
+check("every microphone Windows has is in the list", n == len(mics), f"{n} of {len(mics)}")
+hud.click(MIC0 + 1 + k)
+time.sleep(1)
+check("the picked microphone is the one in use", hud.devices()[1] == k)
+
+s = watch(hud, 5, "dead")
+check("nothing arrives at all: says so", s[-1][1] == "dead", f"after {s[-1][0]:.1f} s")
+for peak in (0, -12, -20):      # peak of the recording in dBFS
+    y = x * 10 ** (peak / 20) * .98
+    play(y, out)
+    s = watch(hud, len(y) / R - .3)
+    got = hud.ask(20) / -10
+    sd.wait()
+    check(f"speech with peaks at {peak} dBFS is heard", share(s, "hears") > .5 and share(s, "too quiet") + share(s, "dead") < .1, f"first after {first(s, 'hears') or -1:.2f} s, {share(s, 'hears'):.0%} of the time; level {got:.0f} dBFS, played {active(y):.0f}")
+time.sleep(1)
+check("quiet again: no longer says it hears you", hud.says() != "hears", hud.says())
+for peak in (-30, -36, -42, -50, -60):
+    y = x * 10 ** (peak / 20)
+    play(y, out)
+    s = watch(hud, 7)
+    sd.stop()
+    note(f"peaks at {peak} dBFS, speech level {active(y):.0f}:", {w: f"{share(s, w):.0%}" for w in sorted({w for _, w in s})})
+    if peak == -42:
+        check("very quiet speech gets the advice to move closer", share(s, "too quiet") > .4 and share(s, "hears") < .3, f"{share(s, 'too quiet'):.0%} of the time")
+play(np.clip(x * 8, -1, 1), out)
+s = watch(hud, 6)
+sd.stop()
+check("speech recorded far too loud is called distorted", share(s, "distorted") > .7, f"{share(s, 'distorted'):.0%} of the time")
+rng = np.random.default_rng(1)
+time.sleep(3)
+play(rng.normal(0, 10 ** (-55 / 20), R * 9), out)
+s = watch(hud, 8)
+sd.stop()
+late = [w for t, w in s if t > 3]
+check("steady fan noise is not taken for a voice", late.count("hears") < .1 * len(late), f"{late.count('hears') / len(late):.0%} of the time after 3 s")
+
+play(np.tile(x * .5, 4), out)
+s = watch(hud, 3, "hears")
+vol.SetMute(1, None)
+s = watch(hud, 3, "muted")
+check("muted in Windows while speaking", s[-1][1] == "muted", f"shown after {s[-1][0]:.2f} s")
+vol.SetMute(0, None)
+s = watch(hud, 4, "hears")
+check("unmuted", s[-1][1] == "hears", f"heard after {s[-1][0]:.2f} s")
+vol.SetMasterVolumeLevelScalar(0, None)
+s = watch(hud, 3, "muted")
+check("microphone volume at zero counts as muted", s[-1][1] == "muted", f"shown after {s[-1][0]:.2f} s")
+vol.SetMasterVolumeLevelScalar(1, None)
+watch(hud, 3, "hears")
+busy = load(hud)
+print(f"NOTE cpu: {quiet:.1f}% of one core with the wave off, {busy:.1f}% with wave and panel moving", flush=True)
+rows.append(f"| processor use, of one core on this virtual machine | {quiet:.1f}% off, {busy:.1f}% on with the panel open | - |")
+sd.stop()
+
+rec = subprocess.Popen([sys.executable, "-c", f"import sounddevice as sd,time\nw=next(i for i,a in enumerate(sd.query_hostapis()) if 'WASAPI' in a['name'])\nd=next(i for i,d in enumerate(sd.query_devices()) if d['hostapi']==w and 'CABLE' in d['name'] and d['max_input_channels']>0)\nwith sd.InputStream(device=d,extra_settings=sd.WasapiSettings(exclusive=True)): print('open',flush=True); time.sleep(6)"], stdout=subprocess.PIPE, text=True)
+opened = rec.stdout.readline().strip()
+s = watch(hud, 4, "busy")
+if opened: check("another app takes the microphone for itself", s[-1][1] == "busy", s[-1][1])
+else: note("exclusive use could not be tested")
+rec.wait()
+play(np.tile(x * .5, 2), out)
+s = watch(hud, 5, "hears")
+check("and gives it back", s[-1][1] == "hears", f"after {s[-1][0]:.1f} s")
+sd.stop()
+
+from playwright.sync_api import sync_playwright
+hud.click(MIC0)
+time.sleep(1)
+note("before the call", hud.devices())
+with sync_playwright() as p:
+    b = p.chromium.launch(channel="chrome", headless=False, args=["--use-fake-ui-for-media-stream"])
+    page = b.new_context(permissions=["microphone"]).new_page()
+    page.goto("https://example.com")
+    label = page.evaluate("""async (want) => { await navigator.mediaDevices.getUserMedia({audio: true}).then(s => s.getTracks().forEach(t => t.stop())); const d = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind == 'audioinput'); const m = d.find(d => d.label.includes(want) && d.deviceId != 'default' && d.deviceId != 'communications') || d[0]; window.s = await navigator.mediaDevices.getUserMedia({audio: {deviceId: {exact: m.deviceId}}}); return m.label }""", "CABLE")
+    note("Chrome records from", label)
+    time.sleep(1.5)
+    check("Automatic uses the microphone Chrome records from", hud.devices()[1:] == (k, k), str(hud.devices()))
+    play(np.tile(x * .5, 3), out)
+    s = watch(hud, 5, "hears")
+    check("heard at the same time as Chrome records", s[-1][1] == "hears")
+    if others:
+        i = list(mics).index(others[0])
+        hud.click(MIC0 + 1 + i)
+        time.sleep(1.2)
+        check("picking another one than Chrome's gives the warning", hud.devices()[1:] == (i, k) and hud.other(), others[0])
+        hud.click(MIC0)
+    sd.stop()
+    page.evaluate("s.getTracks().forEach(t => t.stop())")
+    time.sleep(1.5)
+    check("Chrome stopped recording", hud.devices()[2] == -1)
+    b.close()
+
+hud.click(MIC0 + 1 + k)
+time.sleep(1)
+dev = subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-PnpDevice -Class AudioEndpoint -Status OK | Where-Object FriendlyName -like 'CABLE Output*').InstanceId"], capture_output=True, text=True).stdout.strip()
+pnp = lambda verb: print("NOTE", verb, subprocess.run(["pnputil", f"/{verb}-device", dev], capture_output=True, text=True).stdout.strip()[-80:].replace("\n", " "), flush=True)
+pnp("disable")
+time.sleep(2)
+n, use, _ = hud.devices()
+s = hud.says()
+check("microphone unplugged: moves to another, or says there is none", n == len(mics) - 1 and (s == "no microphone" if n == 0 else use >= 0), f"{n} left, {s}")
+pnp("enable")
+play(np.tile(x * .5, 3), out)
+s = watch(hud, 12, "hears")
+check("plugged in again: picked up by itself", s[-1][1] == "hears" and hud.devices()[1] == list(microphones()).index(name), f"after {s[-1][0]:.1f} s")
+sd.stop()
+
+hud.click(OFF)
+hud.click(SPEED)
+hud.click(VOICE)
+play(np.tile(x * .5, 3), out)
+s = watch(hud, 5, "hears")
+check("Follow my voice uses the same microphone and shows the wave", s[-1][1] == "hears" and hud.devices()[1] == k)
+sd.stop()
+hud.click(VOICE)
+check("turned off together with it", hud.says() == "off")
+
+key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+for k2 in (key, key + r"\NonPackaged"):
+    subprocess.run(["reg", "add", k2, "/v", "Value", "/d", "Deny", "/f"], capture_output=True)
+time.sleep(1)
+hotkey("M")
+play(np.tile(x * .5, 2), out)
+s = watch(hud, 5, "blocked")
+note("privacy switch off:", [w for i, (t, w) in enumerate(s) if not i or s[i - 1][1] != w])
+check("Windows privacy switch off: never claims to hear you", share(s, "hears") == 0, s[-1][1])
+sd.stop()
+for k2 in (key, key + r"\NonPackaged"):
+    subprocess.run(["reg", "add", k2, "/v", "Value", "/d", "Allow", "/f"], capture_output=True)
+check("the app is still running", hud.p.poll() is None)
+hud.close()
+open("mic-results.md", "w", encoding="utf-8").write("## Microphone test\n\n| check | measured | result |\n| --- | --- | --- |\n" + "\n".join(rows) + "\n")
+print("MIC", fails, "failed")
+sys.exit(fails > 0)

@@ -37,11 +37,13 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <map>
 #include <string>
 #include <thread>
 #include <vector>
 #include "voice.h"
+#include "mic.h"
 using Microsoft::WRL::ComPtr;
 #ifndef WDA_EXCLUDEFROMCAPTURE
 #define WDA_EXCLUDEFROMCAPTURE 0x00000011
@@ -50,7 +52,7 @@ using Microsoft::WRL::ComPtr;
 // ---------- state ----------
 enum Id { NONE, RESET, FONT, OPACITY, SPEED, PLAY, PASTE, SNAP, LOCK, HIDE, CLOSE, SLIDER, DRAG, SIZE_R, SIZE_B, SIZE_RB, BODY,
     SLIDER2, LEFT_, CENTER_, RIGHT_, MIRROR, FLIP, VOICE, SLIDES, CDOWN, INK0, INK4 = INK0 + 4, PAPER0, PAPER3 = PAPER0 + 3,
-    WRITE, DONE, HEADING, BULLET, CUE, FRESH, UNDO, REDO, EDIT, TALK, REPORT, DECK };
+    WRITE, DONE, HEADING, BULLET, CUE, FRESH, UNDO, REDO, EDIT, TALK, REPORT, DECK, MIC, MICOFF, MIC0, MIC9 = MIC0 + 32 };      // MIC0 is Automatic, then one for each microphone
 enum Shield { UNKNOWN, HIDDEN, VISIBLE };
 struct Hit { Id id; D2D1_RECT_F r; };
 struct Section { UINT32 pos; std::wstring name; };
@@ -86,7 +88,7 @@ static struct {
     std::vector<Hit> hits; POINT grab{}; RECT grabRect{}; bool dirty = true;
     D2D1_POINT_2F dot{};
     float margin = 0, length = 0, count = 0, pace = 1; int align = 0, inkId = 0, paperId = 0; bool mirror = false, flip = false, countdown = true;
-    bool voice = false, slides = false; int slide = 0; std::wstring ownRaw, ownPath; bool holding = false; bool writing = false, focus = false; HWND before = nullptr;
+    bool voice = false, slides = false, meter = false; std::wstring micId; int micTop = 0; int slide = 0; std::wstring ownRaw, ownPath; bool holding = false; bool writing = false, focus = false; HWND before = nullptr;
     D2D1_RECT_F area{}; float textX = 0, textY = 0;
 } A;
 
@@ -220,9 +222,9 @@ static void save() {
     auto put = [&](const wchar_t* k, const wchar_t* v) { auto it = saved.find(k); if (it != saved.end() && it->second == v) return; if (WritePrivateProfileStringW(L"hud", k, v, f.c_str())) saved[k] = v; };
     swprintf(b, 128, L"%ld %ld %ld %ld", r.left, r.top, r.right - r.left, r.bottom - r.top); put(L"rect", b);
     swprintf(b, 128, L"%d", (int)A.size); put(L"size", b); swprintf(b, 128, L"%d", (int)std::lround(A.alpha * 100)); put(L"opacity", b); swprintf(b, 128, L"%d", (int)A.wpm); put(L"wpm", b);
-    const struct { const wchar_t* k; int v; } more[] = {{L"margin", (int)A.margin}, {L"length", (int)A.length}, {L"align", A.align}, {L"ink", A.inkId}, {L"paper", A.paperId}, {L"mirror", A.mirror}, {L"flip", A.flip}, {L"countdown", A.countdown}};
+    const struct { const wchar_t* k; int v; } more[] = {{L"margin", (int)A.margin}, {L"length", (int)A.length}, {L"align", A.align}, {L"ink", A.inkId}, {L"paper", A.paperId}, {L"mirror", A.mirror}, {L"flip", A.flip}, {L"countdown", A.countdown}, {L"meter", A.meter}};
     for (auto& m : more) { swprintf(b, 128, L"%d", m.v); put(m.k, b); }
-    put(L"file", (A.slides ? A.ownPath : A.path).c_str()); writeFile(dataDir() + L"\\script.txt", A.slides ? A.ownRaw : A.raw);
+    put(L"mic", A.micId.c_str()); put(L"file", (A.slides ? A.ownPath : A.path).c_str()); writeFile(dataDir() + L"\\script.txt", A.slides ? A.ownRaw : A.raw);
 }
 
 // ---------- capture protection ----------
@@ -290,35 +292,102 @@ static void listenThread(int run, HWND h, ComPtr<voice::Pipe> pipe) {
     } if (micRun == run) listening = false; }
     CoUninitialize();
 }
-static void micThread(int run, HWND h) {
-    CoInitializeEx(nullptr, COINIT_MULTITHREADED); HRESULT hr; ComPtr<voice::Pipe> pipe; pipe.Attach(new voice::Pipe); std::thread(listenThread, run, h, pipe).detach();
-    voice::SpeechGate gate; short block[voice::RATE / 50]; int n = 0;
-    auto take = [&](const short* d, UINT32 frames) { for (UINT32 i = 0; i < frames; i++) { block[n++] = d ? d[i] : 0; if (n == voice::RATE / 50) { n = 0; bool on = gate.feed(block); if (micRun == run) { speaking = on; micLevel = gate.level; } pipe->write(block, voice::RATE / 50); } } };
+static mic::Meter meter; static std::mutex micLock; static mic::Scan mics; static std::wstring micChosen; static int micReady = -1; static std::atomic<bool> micNudge{false}; static std::atomic<HRESULT> micError{S_FALSE};      // S_FALSE until sound arrives
+static const HRESULT NO_MIC = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+static bool micOn() { return A.meter || A.voice; }
+static bool heardBlock(voice::SpeechGate& gate, const short* block) { bool on = gate.feed(block); meter.feed(block, voice::RATE / 50, on); return on; }
+// Keeps the list of microphones up to date twice a second while one is in use, so that a headset that is plugged in, a call that
+// starts and the mute key all show by themselves.
+static void watchMics(int run) {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED); { ComPtr<IMMDeviceEnumerator> en; CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en));
+    while (micRun == run) {
+        std::wstring chosen; { std::lock_guard<std::mutex> l(micLock); chosen = micChosen; } mic::Scan s;
 #ifdef CAPTURE_CONTROL
-    wchar_t file[MAX_PATH]; if (GetEnvironmentVariableW(L"TELEPROMPTER_WAV", file, MAX_PATH)) {      // the tests play a recording in place of the microphone
-        std::vector<short> x; if (FILE* f = _wfopen(file, L"rb")) { short b[4096]; size_t k; fseek(f, 44, SEEK_SET); while ((k = fread(b, 2, 4096, f)) > 0) x.insert(x.end(), b, b + k); fclose(f); }
-        while (micRun == run && !testGo) { take(nullptr, 320); Sleep(20); }
-        ULONGLONG t0 = GetTickCount64(); testStart = t0; for (size_t i = 0; micRun == run; i += 320) { if (i + 320 <= x.size()) take(&x[i], 320); else take(nullptr, 320); while (GetTickCount64() < t0 + i / 16) Sleep(1); }
-        pipe->close(); CoUninitialize(); return;
-    }
+        wchar_t f[MAX_PATH]; std::wstring t; if (GetEnvironmentVariableW(L"TELEPROMPTER_MICS", f, MAX_PATH)) {      // the tests describe microphones in a file: name|app that uses it|default|muted
+            readFile(f, t, nullptr); for (size_t a = 0; a < t.size();) { size_t e = std::min(t.find(L'\n', a), t.size()); std::wstring l = t.substr(a, e - a), v[4]; a = e + 1; int k = 0; for (wchar_t c : l) if (c == L'|') k = std::min(k + 1, 3); else if (c != L'\r') v[k] += c; if (v[0].empty()) continue; if (!v[1].empty()) s.call = (int)s.all.size(); s.all.push_back({v[0], v[0], v[1], v[2] == L"1", v[3] == L"1"}); }
+            mic::choose(s, chosen);
+        } else
 #endif
-    { ComPtr<IMMDeviceEnumerator> en; ComPtr<IMMDevice> dev; ComPtr<IAudioClient> ac; ComPtr<IAudioClient2> ac2; ComPtr<IAudioCaptureClient> cc; LPWSTR id = nullptr; WAVEFORMATEX f{WAVE_FORMAT_PCM, 1, voice::RATE, voice::RATE * 2, 2, 16, 0};
-    if (SUCCEEDED(hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en))) && SUCCEEDED(hr = en->GetDefaultAudioEndpoint(eCapture, eCommunications, &dev)) && SUCCEEDED(hr = dev->GetId(&id))
-        && SUCCEEDED(hr = en->GetDevice(id, &dev)) && SUCCEEDED(hr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)ac.GetAddressOf()))) {      // the microphone of the call, opened by name, so Windows does not take this for a second call and turn other sound down
-        if (SUCCEEDED(ac.As(&ac2))) { AudioClientProperties p{}; p.cbSize = sizeof p; p.eCategory = AudioCategory_Speech; ac2->SetClientProperties(&p); }
-        if (SUCCEEDED(hr = ac->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 5000000, 0, &f, nullptr)) && SUCCEEDED(hr = ac->GetService(__uuidof(IAudioCaptureClient), (void**)cc.GetAddressOf()))) hr = ac->Start();
-    }
-    CoTaskMemFree(id); ULONGLONG last = GetTickCount64();
-    while (SUCCEEDED(hr) && micRun == run) {
+        if (en) s = mic::scan(en.Get(), chosen);
+        { std::lock_guard<std::mutex> l(micLock); if (micRun == run && chosen == micChosen) { mics = std::move(s); micReady = run; } } A.dirty = true;
+        for (int i = 0; i < 25 && micRun == run && !micNudge; i++) Sleep(20);
+        micNudge = false;
+    } } CoUninitialize();
+}
+// Reads one microphone until something else is wanted (S_OK) or it fails.
+static HRESULT record(int run, const std::wstring& id, const std::function<void(const short*, UINT32)>& take, const std::function<void()>& started) {
+    HRESULT hr; ComPtr<IMMDeviceEnumerator> en; ComPtr<IMMDevice> dev; ComPtr<IAudioClient> ac; ComPtr<IAudioClient2> ac2; ComPtr<IAudioCaptureClient> cc; WAVEFORMATEX f{WAVE_FORMAT_PCM, 1, voice::RATE, voice::RATE * 2, 2, 16, 0};
+    if (FAILED(hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en))) || FAILED(hr = en->GetDevice(id.c_str(), &dev)) || FAILED(hr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)ac.GetAddressOf()))) return hr;      // opened by name, so Windows does not take this for a second call and turn other sound down
+    if (SUCCEEDED(ac.As(&ac2))) { AudioClientProperties p{}; p.cbSize = sizeof p; p.eCategory = AudioCategory_Speech; ac2->SetClientProperties(&p); }
+    if (FAILED(hr = ac->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 5000000, 0, &f, nullptr)) || FAILED(hr = ac->GetService(__uuidof(IAudioCaptureClient), (void**)cc.GetAddressOf())) || FAILED(hr = ac->Start())) return hr;
+    started(); ULONGLONG last = GetTickCount64();
+    while (micRun == run) {
+        { std::lock_guard<std::mutex> l(micLock); if (mics.target != id) break; }
         UINT32 packet = 0; if (FAILED(hr = cc->GetNextPacketSize(&packet))) break;
         if (!packet) { if (GetTickCount64() - last > 200) { take(nullptr, voice::RATE / 50); last += 20; } Sleep(10); continue; }      // some devices send nothing at all while it is quiet
         BYTE* d; UINT32 frames; DWORD fl; if (FAILED(hr = cc->GetBuffer(&d, &frames, &fl, nullptr, nullptr))) break;
         take(fl & AUDCLNT_BUFFERFLAGS_SILENT ? nullptr : (const short*)d, frames); cc->ReleaseBuffer(frames); last = GetTickCount64();
     }
-    if (ac) ac->Stop(); pipe->close(); if (FAILED(hr) && micRun == run) PostMessageW(h, WM_APP + 11, run, hr); }
-    CoUninitialize();
+    ac->Stop(); return hr;
 }
-static void setVoice(bool on) { A.voice = on; speaking = listening = false; if (on) collectWords(); int run = ++micRun; if (on && !(A.test && GetEnvironmentVariableW(L"TELEPROMPTER_NOMIC", nullptr, 0))) std::thread(micThread, run, A.h).detach(); toast(on ? L"The script follows while you speak" : L"Steady scrolling"); }
+static void micThread(int run, HWND h, bool words) {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED); ComPtr<voice::Pipe> pipe; if (words) { pipe.Attach(new voice::Pipe); std::thread(listenThread, run, h, pipe).detach(); }
+    voice::SpeechGate gate; short block[voice::RATE / 50]; int n = 0;
+    auto take = [&](const short* d, UINT32 frames) { for (UINT32 i = 0; i < frames; i++) { block[n++] = d ? d[i] : 0; if (n == voice::RATE / 50) { n = 0; if (micRun != run) return; speaking = heardBlock(gate, block); micLevel = gate.level; if (pipe) pipe->write(block, voice::RATE / 50); } } };
+#ifdef CAPTURE_CONTROL
+    wchar_t file[MAX_PATH]; if (GetEnvironmentVariableW(L"TELEPROMPTER_WAV", file, MAX_PATH)) {      // the tests play a recording in place of the microphone
+        std::vector<short> x; if (FILE* f = _wfopen(file, L"rb")) { short b[4096]; size_t k; fseek(f, 44, SEEK_SET); while ((k = fread(b, 2, 4096, f)) > 0) x.insert(x.end(), b, b + k); fclose(f); }
+        micError = S_OK; while (micRun == run && !testGo) { take(nullptr, 320); Sleep(20); }
+        ULONGLONG t0 = GetTickCount64(); testStart = t0; for (size_t i = 0; micRun == run; i += 320) { if (i + 320 <= x.size()) take(&x[i], 320); else take(nullptr, 320); while (GetTickCount64() < t0 + i / 16) Sleep(1); }
+        if (pipe) pipe->close(); CoUninitialize(); return;
+    }
+#endif
+    bool worked = false; ULONGLONG lost = 0;
+    while (micRun == run) {
+        std::wstring id; bool ready; { std::lock_guard<std::mutex> l(micLock); id = mics.target; ready = micReady == run; } if (!ready) { Sleep(10); continue; }
+        HRESULT hr = id.empty() ? NO_MIC : record(run, id, take, [&] { meter.reset(); gate = voice::SpeechGate(); n = 0; worked = true; lost = 0; micError = S_OK; });
+        if (micRun != run) break;
+        speaking = false; if (SUCCEEDED(hr)) { micError = S_FALSE; continue; }      // another microphone was picked
+        micError = hr; ULONGLONG now = GetTickCount64(); if (!lost) lost = now;
+        if (words && (!worked || now - lost > 3000)) { PostMessageW(h, WM_APP + 11, run, hr); break; }      // a headset that was pulled out has a moment to be replaced by the next microphone
+        micNudge = true; Sleep(200);
+    }
+    if (pipe) pipe->close(); CoUninitialize();
+}
+static void startMic() {      // or stop it, when nothing needs it
+    speaking = listening = false; int run = ++micRun; micError = S_FALSE; meter.reset(); { std::lock_guard<std::mutex> l(micLock); micChosen = A.micId; }
+    if (!micOn()) return;
+#ifdef CAPTURE_CONTROL
+    if (A.test && GetEnvironmentVariableW(L"TELEPROMPTER_MICS", nullptr, 0)) { micError = S_OK; std::thread(watchMics, run).detach(); return; }
+#endif
+    if (A.test && GetEnvironmentVariableW(L"TELEPROMPTER_NOMIC", nullptr, 0)) { micError = S_OK; return; }
+    std::thread(watchMics, run).detach(); std::thread(micThread, run, A.h, A.voice).detach();
+}
+static void setVoice(bool on) { A.voice = on; if (on) collectWords(); startMic(); toast(on ? L"The script follows while you speak" : L"Steady scrolling"); }
+static void setMeter(bool on) { if (on == A.meter) return; bool was = micOn(); A.meter = on; if (micOn() != was) startMic(); if (!on && A.panel == MIC) A.panel = NONE; save(); A.dirty = true; }
+static void pickMic(int i) { std::wstring id; { std::lock_guard<std::mutex> l(micLock); if (i > (int)mics.all.size()) return; if (i) id = mics.all[i - 1].id; micChosen = id; mic::choose(mics, id); } A.micId = id; micNudge = true; save(); A.dirty = true; }
+
+// What the wave means, in words. Colour alone would not do.
+enum Verdict { STARTING, BLOCKED, NOMIC, BUSY, MUTED, DEAD, CLIPPED, FAINT, HEARS, QUIET };
+struct Says { Verdict v; std::wstring head, more; bool other; };      // other: a call records from a different microphone than the one shown
+static Says micSays() {
+    mic::Scan s; { std::lock_guard<std::mutex> l(micLock); s = mics; } ULONGLONG now = GetTickCount64(), spoke = meter.lastSpeech(); HRESULT e = micError; const mic::Device *u = s.use >= 0 ? &s.all[s.use] : nullptr, *c = s.call >= 0 ? &s.all[s.call] : nullptr; Says r; r.other = c && s.call != s.use;
+    auto is = [&](Verdict v, const wchar_t* head, const wchar_t* more) { r.v = v; r.head = head; r.more = more; };
+    if (e == E_ACCESSDENIED) is(BLOCKED, L"Windows is blocking the microphone", L"Allow it in Settings, Privacy & security, Microphone");
+    else if (e == NO_MIC) is(NOMIC, L"No microphone found", L"Plug one in and it shows up here");
+    else if (FAILED(e)) is(BUSY, L"This microphone does not open", L"Another app may have it to itself. Trying again");
+    else if (u && u->muted) is(MUTED, L"Muted in Windows", L"No app can hear you until you unmute it");
+    else if (e == S_FALSE || now - meter.since() < 300) is(STARTING, L"Starting the microphone", L"");
+    else if (now - std::max(meter.lastSound(), meter.since()) > 2000) is(DEAD, L"No sound at all", L"Say something, or check the mute switch on it");
+    else if (meter.lastClip() && now - meter.lastClip() < 2500) is(CLIPPED, L"Too loud, you sound distorted", L"Move back, or turn the microphone down");
+    else if (spoke && now - spoke < 1500 && meter.voiceLevel() < mic::Meter::FAINT) is(FAINT, L"You are very quiet", L"Move closer, or turn the microphone up");
+    else if (spoke && now - spoke < 700) is(HEARS, L"The microphone hears you", L"");
+    else if (spoke) { int t = (int)((now - spoke) / 1000); wchar_t b[48]; if (t < 60) swprintf(b, 48, L"Heard you %d s ago", std::max(1, t)); else swprintf(b, 48, L"Heard you %d min ago", t / 60); is(QUIET, b, L""); }
+    else is(QUIET, L"Say something to test it", L"");
+    if (r.other) r.more = c->by + L" uses another one: " + c->name; else if (r.more.empty() && c) r.more = c->by + L" uses this one. Its own mute button still counts"; else if (r.more.empty() && s.missing) r.more = L"The one you picked is not connected"; else if (r.more.empty() && u) r.more = L"No call is using a microphone now";
+    return r;
+}
+static bool wrong(Verdict v) { return v >= BLOCKED && v <= FAINT; }
 
 // Words lead once they have been recognized a few times. Until then a short silence of matches is taken for a voice or a
 // language that the recognizer does not get, and loudness leads.
@@ -468,7 +537,7 @@ static Slide sliderAt(int row) {      // each panel has one or two sliders, then
     if (A.panel == SPEED) return row ? Slide{L"Talk length", &A.length, 0, LENGTH_MAX} : Slide{L"Speed", &A.wpm, WPM_MIN, WPM_MAX};
     return {nullptr, nullptr, 0, 1};
 }
-static int panelRows() { return A.panel == NONE ? 0 : A.panel == OPACITY ? 2 : 3; }
+static int panelRows() { return A.panel == NONE || A.panel == MIC ? 0 : A.panel == OPACITY ? 2 : 3; }
 static D2D1_RECT_F track(int row) { float cy = BAR + 4 + ROW * row + ROW / 2; return D2D1::RectF(PAD + 108, cy - 2, W() - PAD - 84, cy + 2); }
 static void fitLength() {
     if (A.length < 1 || !A.words) return; if (A.byPoint) { wchar_t b[64]; swprintf(b, 64, L"%d points spread over %d min", A.points, (int)A.length); return toast(b); } float need = A.words / A.length; A.wpm = std::clamp(std::round(need), WPM_MIN, WPM_MAX); wchar_t b[96];
@@ -478,6 +547,9 @@ static void slideTo(int row, float x) { Slide s = sliderAt(row); if (!s.v) retur
 static void nudgeSize(float d) { A.size = std::clamp(A.size + d, TEXT_MIN, TEXT_MAX); buildLayout(); wchar_t b[32]; swprintf(b, 32, L"Text size %d", (int)A.size); toast(b); }
 static void writeAct(Id id);
 static void act(Id id) {
+    if (id == MIC) { if (A.writing) setMeter(!A.meter); else { A.panel = A.panel == MIC && micOn() ? NONE : MIC; setMeter(true); } A.dirty = true; return; }
+    if (id == MICOFF) { bool v = A.voice; A.voice = false; A.meter = false; A.panel = NONE; startMic(); save(); toast(v ? L"Microphone off. Steady scrolling" : L"Microphone off"); return; }
+    if (id >= MIC0 && id <= MIC9) { pickMic(id - MIC0); return; }
     switch (id) {
     case RESET: reset(); break; case PLAY: play(); break; case PASTE: paste(); break; case SNAP: snap(); break; case LOCK: setLock(true); break; case HIDE: setHidden(true); break;
     case CLOSE: DestroyWindow(A.h); break; case FONT: case OPACITY: case SPEED: A.panel = A.panel == id ? NONE : id; break;
@@ -496,7 +568,7 @@ static void rescue() {      // a monitor that was unplugged must not take the wi
 static const wchar_t* hintFor(Id id) {
     switch (id) {
     case RESET: return L"Back to the start and clear the timer   Ctrl+Alt+R"; case WRITE: return L"Type your speaking points   Ctrl+Alt+W"; case DONE: return L"Back to reading   Esc"; case HEADING: return L"Make this line a section title"; case BULLET: return L"Make this line a speaking point"; case CUE: return L"Add a note to yourself. It is not counted as spoken"; case FRESH: return L"Start a new script. Undo brings this one back";
-    case UNDO: return L"Undo   Ctrl+Z"; case REDO: return L"Redo   Ctrl+Y"; case TALK: return L"Opening, three points, close"; case REPORT: return L"Question, finding, evidence, recommendation, next step"; case DECK: return L"One place to write for each slide of the open deck";
+    case UNDO: return L"Undo   Ctrl+Z"; case REDO: return L"Redo   Ctrl+Y"; case TALK: return L"Opening, three points, close"; case REPORT: return L"Question, finding, evidence, recommendation, next step"; case DECK: return L"One place to write for each slide of the open deck"; case MIC: return micOn() ? L"Choose the microphone   Ctrl+Alt+M turns this on and off" : L"See if your microphone hears you   Ctrl+Alt+M"; case MICOFF: return L"Stop listening to the microphone";
     case FONT: return L"Size, margins and alignment"; case OPACITY: return L"Colours, background, mirror and flip"; case SPEED: return L"Speed, talk length, voice and PowerPoint";
     case MIRROR: return L"Left to right, for a glass teleprompter"; case FLIP: return L"Upside down, for a glass teleprompter"; case VOICE: return L"Follow the words you say. Audio stays on this PC and is never stored"; case SLIDES: return L"Show the notes of the slide you are on"; case CDOWN: return L"Count 3, 2, 1 before the script starts";
     case PLAY: return L"Play or pause   Ctrl+Alt+Space"; case BODY: return A.playing ? nullptr : L"Click a line to continue from there"; case PASTE: return A.writing ? L"Paste here   Ctrl+V" : L"Use the copied text as the script"; case SNAP: return L"Park under the camera   Ctrl+Alt+C"; case LOCK: return L"Let clicks pass through   Ctrl+Alt+L";
@@ -519,7 +591,8 @@ static bool initGraphics() {
     uiFont = hasFont(L"Segoe UI Variable Text") ? L"Segoe UI Variable Text" : L"Segoe UI"; iconFont = hasFont(L"Segoe Fluent Icons") ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets";
     auto mk = [&](ComPtr<IDWriteTextFormat>& f, const std::wstring& fam, float sz, DWRITE_FONT_WEIGHT w, DWRITE_TEXT_ALIGNMENT al) { dw->CreateTextFormat(fam.c_str(), nullptr, w, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, sz, L"", &f); f->SetTextAlignment(al); f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP); };
     mk(fUi, uiFont, 13, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING); mk(fUiBold, uiFont, 13, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER); mk(fIcon, iconFont, 15, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER);
-    mk(fBig, uiFont, 32, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER); mk(fTimer, uiFont, 17, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER); mk(fNotice, uiFont, 17, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER); fNotice->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP); return true;
+    mk(fBig, uiFont, 32, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER); mk(fTimer, uiFont, 17, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER); mk(fNotice, uiFont, 17, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER); fNotice->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+    { ComPtr<IDWriteInlineObject> dots; DWRITE_TRIMMING t{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0}; dw->CreateEllipsisTrimmingSign(fUi.Get(), &dots); fUi->SetTrimming(&t, dots.Get()); } return true;      // a long name ends in dots
 }
 static ID2D1SolidColorBrush* ink(float r, float g, float b, float a = 1) { br->SetColor(D2D1::ColorF(r, g, b, a)); return br.Get(); }
 static ID2D1SolidColorBrush* white(float a) { return ink(1, 1, 1, a); }
@@ -534,6 +607,26 @@ static float chip(Id id, const wchar_t* t, float x, float cy, float w, bool on) 
 }
 static float swatch(int id, const Tint& c, float x, float cy, bool on) {
     auto p = D2D1::Point2F(x + 11, cy); A.hits.push_back({(Id)id, D2D1::RectF(x - 2, cy - 14, x + 24, cy + 14)}); dc->FillEllipse(D2D1::Ellipse(p, 8, 8), ink(c.r, c.g, c.b)); dc->DrawEllipse(D2D1::Ellipse(p, 8, 8), white(.45f), 1); if (on || A.hover == id) dc->DrawEllipse(D2D1::Ellipse(p, 11, 11), white(on ? 1.f : .5f), 1.5f); return x + 27;
+}
+static const float MIC_HEAD = 56, MIC_ROW = 28;
+static D2D1_COLOR_F micTint(Verdict v) { return v >= BLOCKED && v <= DEAD ? D2D1_COLOR_F{1, .60f, .57f, 1} : v == CLIPPED || v == FAINT ? D2D1_COLOR_F{1, .78f, .38f, 1} : v == HEARS ? D2D1_COLOR_F{.50f, .93f, .70f, 1} : D2D1_COLOR_F{1, 1, 1, .70f}; }
+static void wave(float x, float cy, int bars, float wide, float gap, float tall, D2D1_COLOR_F c) {      // the last moments of sound, newest on the right
+    for (int i = 0; i < bars; i++) { float h = std::max(wide, tall * meter.bar(bars - 1 - i)), l = x + i * (wide + gap); br->SetColor(c); dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(l, cy - h / 2, l + wide, cy + h / 2), wide / 2, wide / 2), br.Get()); }
+}
+static void trailing(const std::wstring& t, D2D1_RECT_F r, ID2D1Brush* b) { fUi->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING); label(t, fUi.Get(), r, b); fUi->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING); }
+static float drawMicPanel(float w, float bottom) {      // returns where the panel ends
+    Says q = micSays(); mic::Scan s; { std::lock_guard<std::mutex> l(micLock); s = mics; } float cy = BAR + 4 + MIC_HEAD / 2; auto off = D2D1::RectF(w - PAD - 74, 0, w - PAD, 0); chip(MICOFF, L"Turn off", off.left, cy, 74, false);
+    wave(PAD, cy, 30, 3, 3, 36, micTint(q.v)); float x = PAD + 30 * 6 + 16; br->SetColor(q.v == QUIET || q.v == STARTING ? D2D1_COLOR_F{1, 1, 1, 1} : micTint(q.v)); fUiBold->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING); label(q.head, fUiBold.Get(), D2D1::RectF(x, cy - 20, off.left - 8, cy), br.Get()); fUiBold->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    label(q.more, fUi.Get(), D2D1::RectF(x, cy, off.left - 8, cy + 20), q.other ? ink(1, .78f, .38f) : white(.82f));
+    int n = std::min((int)s.all.size() + 1, MIC9 - MIC0 + 1), fit = std::clamp((int)((bottom - BAR - 8 - MIC_HEAD) / MIC_ROW), 1, n); A.micTop = std::clamp(A.micTop, 0, n - fit); float y = BAR + 4 + MIC_HEAD;
+    for (int i = A.micTop; i < A.micTop + fit; i++, y += MIC_ROW) {
+        Id id = (Id)(MIC0 + i); auto r = D2D1::RectF(PAD - 8, y, w - PAD + 8, y + MIC_ROW); A.hits.push_back({id, r}); if (A.hover == id || A.press == id) dc->FillRoundedRectangle(D2D1::RoundedRect(r, 8, 8), white(A.press == id ? .20f : .12f));
+        const mic::Device* d = i ? &s.all[i - 1] : nullptr; bool on = d ? d->id == A.micId : A.micId.empty(); auto c = D2D1::Point2F(PAD + 7, y + MIC_ROW / 2); dc->DrawEllipse(D2D1::Ellipse(c, 6.5f, 6.5f), on ? ink(1, .78f, .38f) : white(.55f), 1.5f); if (on) dc->FillEllipse(D2D1::Ellipse(c, 3.5f, 3.5f), ink(1, .78f, .38f));
+        std::wstring name = d ? d->name : L"Automatic", tag = !d ? (s.use >= 0 && on ? L"Now " + s.all[s.use].name : L"The one your call uses") : d->muted ? L"Muted in Windows" : !d->by.empty() ? L"Used by " + d->by : d->standard ? L"Windows default" : L"";
+        float split = d ? w - PAD - 150 : PAD + 110; label(name, fUi.Get(), D2D1::RectF(PAD + 24, y, split - 8, y + MIC_ROW), white(on ? 1.f : .88f)); trailing(tag, D2D1::RectF(split, y, w - PAD, y + MIC_ROW), d && d->muted ? ink(1, .60f, .57f) : d && !d->by.empty() ? ink(.50f, .93f, .70f) : white(.70f));
+    }
+    if (fit < n) { float h = fit * MIC_ROW, k = h / n; dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(w - 14, y - h + k * A.micTop, w - 11, y - h + k * (A.micTop + fit)), 1.5f, 1.5f), white(.40f)); }      // there are more: the wheel moves the list
+    return y + 4;
 }
 static std::wstring clock(double s) { wchar_t b[24]; int t = (int)s; if (t >= 3600) swprintf(b, 24, L"%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60); else swprintf(b, 24, L"%02d:%02d", t / 60, t % 60); return b; }
 static void drawWriteBar(float w); static void drawEditor(float w, float top, float bottom); static std::wstring writeStatus(); static std::wstring writeCount();
@@ -570,7 +663,7 @@ static void draw() {
             if (A.panel == FONT) { x = chip(LEFT_, L"Left", x, cy, 64, A.align == 0); x = chip(CENTER_, L"Centre", x, cy, 72, A.align == 1); chip(RIGHT_, L"Right", x, cy, 64, A.align == 2); }
             if (A.panel == OPACITY) { label(L"Text", fUi.Get(), D2D1::RectF(x, cy - 14, x + 34, cy + 14), white(.85f)); x += 36; for (int i = 0; i < 5; i++) x = swatch(INK0 + i, INKS[i], x, cy, A.inkId == i); x += 14; label(L"Behind", fUi.Get(), D2D1::RectF(x, cy - 14, x + 48, cy + 14), white(.85f)); x += 50; for (int i = 0; i < 4; i++) x = swatch(PAPER0 + i, PAPERS[i], x, cy, A.paperId == i); x += 12; x = chip(MIRROR, L"Mirror", x, cy, 70, A.mirror); chip(FLIP, L"Flip", x, cy, 56, A.flip); }
             if (A.panel == SPEED) { x = chip(VOICE, L"Follow my voice", x, cy, 132, A.voice); x = chip(SLIDES, L"PowerPoint notes", x, cy, 138, A.slides); chip(CDOWN, L"Countdown", x, cy, 96, A.countdown); }
-            top = BAR + 8 + ROW * panelRows();
+            top = A.panel == MIC ? drawMicPanel(w, bottom) : BAR + 8 + ROW * panelRows();
         }
         if (!A.writing) A.hits.push_back({BODY, D2D1::RectF(8, top, w - 8, bottom)});
         if (concealed()) {
@@ -588,12 +681,15 @@ static void draw() {
             if (A.count > 0) { float cx = w / 2, cy = (top + bottom) / 2; dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), 30, 30), ink(1, .78f, .38f)); label(std::to_wstring((int)std::ceil(A.count)), fBig.Get(), D2D1::RectF(cx - 30, cy - 30, cx + 30, cy + 30), ink(.08f, .07f, .05f)); }
         }
         // footer
-        std::wstring left; if (GetTickCount64() < A.toastEnd) left = A.toast; else if (auto* t = hintFor(A.hover)) left = t; else if (A.locked) left = L"Locked. Clicks pass through. Ctrl+Alt+L unlocks";
+        float fx = bar ? 14.f : 38.f; Says heard{QUIET, L"", L"", false}; if (micOn()) heard = micSays(); bool alarm = micOn() && (wrong(heard.v) || heard.other);
+        { auto r = D2D1::RectF(fx, bottom + 3, fx + 92, h - 5); if (bar) A.hits.push_back({MIC, r}); if (bar && (A.hover == MIC || A.press == MIC || A.panel == MIC)) dc->FillRoundedRectangle(D2D1::RoundedRect(r, 7, 7), white(A.press == MIC ? .22f : .12f)); float cy = (r.top + r.bottom) / 2; auto tint = heard.other && !wrong(heard.v) ? D2D1_COLOR_F{1, .78f, .38f, 1} : micTint(heard.v);
+          br->SetColor(micOn() ? tint : D2D1_COLOR_F{1, 1, 1, .82f}); label(micOn() && heard.v >= BLOCKED && heard.v <= DEAD ? L"\uEC54" : L"\uE720", fIcon.Get(), D2D1::RectF(fx + 2, r.top, fx + 24, r.bottom), br.Get()); if (micOn()) wave(fx + 27, cy, 15, 2, 2, 17, tint); else label(L"Check mic", fUi.Get(), D2D1::RectF(fx + 26, r.top, r.right, r.bottom), white(.82f)); fx = r.right + 10; }
+        std::wstring left; if (GetTickCount64() < A.toastEnd) left = A.toast; else if (auto* t = hintFor(A.hover)) left = t; else if (alarm) left = heard.other && !wrong(heard.v) ? heard.more : heard.head; else if (A.locked) left = L"Locked. Clicks pass through. Ctrl+Alt+L unlocks";
         else if (A.playing && A.holding) left = L"End of this slide's notes. Next slide continues"; else if (A.playing && A.voice && !speaking) left = L"Waiting for your voice"; else if (A.playing && A.voice && !byWords()) left = L"Moving while you speak"; else if (A.playing && A.voice) left = !V.f.hits ? L"Listening for the first words" : V.since > 3 ? L"Paused until you are back in the script" : L"Following your words";
         else if (A.writing) left = writeStatus();
         else left = showInCaptures && !listing ? L"Test build: this window can be captured" : listing || A.shield == HIDDEN ? L"Not in screen capture" : A.shield == VISIBLE ? L"Visible in screen capture" : L"Checking screen capture";
-        label(left, fUi.Get(), D2D1::RectF(bar ? 20.f : 42.f, h - FOOT - 2, w - 230, h - 4), white(.82f));
-        double leftS = talkSeconds() * (1 - std::clamp(A.scroll / A.layoutH, 0.f, 1.f)); wchar_t lb[40]; double behind = A.elapsed - std::clamp(A.scroll / A.layoutH, 0.f, 1.f) * A.length * 60; if (A.length >= 1 && A.started && std::fabs(behind) >= 5) swprintf(lb, 40, L"%ls %ls   %ls left", clock(std::fabs(behind)).c_str(), behind > 0 ? L"behind" : L"ahead", clock(leftS).c_str()); else swprintf(lb, 40, L"%ls left", clock(leftS).c_str()); if (A.writing) swprintf(lb, 40, L"%ls", writeCount().c_str()); else if (A.byPoint && A.length < 1) swprintf(lb, 40, L"Point %d of %d", pointNow(), A.points); fUi->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING); label(lb, fUi.Get(), D2D1::RectF(w - 226, h - FOOT - 2, w - 24, h - 4), white(.82f)); fUi->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        label(left, fUi.Get(), D2D1::RectF(fx, h - FOOT - 2, w - 176, h - 4), alarm && left != A.toast ? ink(1, .82f, .50f) : white(.82f));
+        double leftS = talkSeconds() * (1 - std::clamp(A.scroll / A.layoutH, 0.f, 1.f)); wchar_t lb[40]; double behind = A.elapsed - std::clamp(A.scroll / A.layoutH, 0.f, 1.f) * A.length * 60; if (A.length >= 1 && A.started && std::fabs(behind) >= 5) swprintf(lb, 40, L"%ls %ls   %ls left", clock(std::fabs(behind)).c_str(), behind > 0 ? L"behind" : L"ahead", clock(leftS).c_str()); else swprintf(lb, 40, L"%ls left", clock(leftS).c_str()); if (A.writing) swprintf(lb, 40, L"%ls", writeCount().c_str()); else if (A.byPoint && A.length < 1) swprintf(lb, 40, L"Point %d of %d", pointNow(), A.points); fUi->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING); label(lb, fUi.Get(), D2D1::RectF(w - 172, h - FOOT - 2, w - 24, h - 4), white(.82f)); fUi->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         float pw = A.writing ? 0 : (w - 40) * std::clamp(A.scroll / A.layoutH, 0.f, 1.f); dc->FillRectangle(D2D1::RectF(20, bottom, w - 20, bottom + 1), white(.10f)); if (pw > 1) dc->FillRectangle(D2D1::RectF(20, bottom, 20 + pw, bottom + 1.5f), ink(1, .78f, .38f));
     }
     HRESULT hr = dc->EndDraw(); dc->SetTarget(nullptr); if (SUCCEEDED(hr)) hr = chain->Present(1, 0);
@@ -606,8 +702,8 @@ static Id hitTest(float x, float y) {
     for (auto& t : A.hits) if (x >= t.r.left && x < t.r.right && y >= t.r.top && y < t.r.bottom) return t.id; return DRAG;
 }
 static void registerKeys(bool typing = false) {      // while you type, only hide stays: Ctrl+Alt is also AltGr, which types letters on many keyboards
-    const UINT m = MOD_CONTROL | MOD_ALT; struct { int id; UINT mod, vk; } k[] = {{1, m | MOD_NOREPEAT, VK_SPACE}, {2, m, VK_UP}, {3, m, VK_DOWN}, {4, m | MOD_NOREPEAT, 'L'}, {5, m | MOD_NOREPEAT, 'H'}, {6, m | MOD_NOREPEAT, 'R'}, {7, m, VK_OEM_PLUS}, {8, m, VK_OEM_MINUS}, {9, m, VK_NEXT}, {10, m, VK_PRIOR}, {11, m | MOD_NOREPEAT, 'C'}, {12, m | MOD_NOREPEAT, 'V'}, {13, m | MOD_NOREPEAT, 'N'}, {14, m | MOD_NOREPEAT, 'W'}};
-    static bool have[15]; static bool told; int bad = 0; std::wstring which; static const wchar_t* names[] = {L"", L"Space", L"Up", L"Down", L"L", L"H", L"R", L"Plus", L"Minus", L"Page Down", L"Page Up", L"C", L"V", L"N", L"W"}; for (auto& x : k) { bool want = !typing || x.id == 5; if (want && !have[x.id]) { have[x.id] = RegisterHotKey(A.h, x.id, x.mod, x.vk) != 0; if (!have[x.id]) { bad++; which = names[x.id]; } } if (!want && have[x.id]) { UnregisterHotKey(A.h, x.id); have[x.id] = false; } }
+    const UINT m = MOD_CONTROL | MOD_ALT; struct { int id; UINT mod, vk; } k[] = {{1, m | MOD_NOREPEAT, VK_SPACE}, {2, m, VK_UP}, {3, m, VK_DOWN}, {4, m | MOD_NOREPEAT, 'L'}, {5, m | MOD_NOREPEAT, 'H'}, {6, m | MOD_NOREPEAT, 'R'}, {7, m, VK_OEM_PLUS}, {8, m, VK_OEM_MINUS}, {9, m, VK_NEXT}, {10, m, VK_PRIOR}, {11, m | MOD_NOREPEAT, 'C'}, {12, m | MOD_NOREPEAT, 'V'}, {13, m | MOD_NOREPEAT, 'N'}, {14, m | MOD_NOREPEAT, 'W'}, {15, m | MOD_NOREPEAT, 'M'}};
+    static bool have[16]; static bool told; int bad = 0; std::wstring which; static const wchar_t* names[] = {L"", L"Space", L"Up", L"Down", L"L", L"H", L"R", L"Plus", L"Minus", L"Page Down", L"Page Up", L"C", L"V", L"N", L"W", L"M"}; for (auto& x : k) { bool want = !typing || x.id == 5; if (want && !have[x.id]) { have[x.id] = RegisterHotKey(A.h, x.id, x.mod, x.vk) != 0; if (!have[x.id]) { bad++; which = names[x.id]; } } if (!want && have[x.id]) { UnregisterHotKey(A.h, x.id); have[x.id] = false; } }
     if (bad && !told) { told = true; toast(bad == 1 ? L"Another app already uses Ctrl+Alt+" + which : std::to_wstring(bad) + L" shortcuts are already used by other apps"); }
 }
 
@@ -771,7 +867,7 @@ static std::wstring writeStatus() {
     if (!A.focus) return L"Click here to keep writing"; if (E.deck) { auto v = headLines(); int k = 0; for (auto& h : v) if (h.first <= E.caret) k++; return L"Slide " + std::to_wstring(k) + L" of " + std::to_wstring(v.size()) + (E.unsaved ? L"" : E.edited ? L". Saved here, your deck is unchanged" : L". Your deck stays unchanged"); } return E.unsaved ? L"Writing" : E.edited ? L"Saved" : L"Esc or Done goes back to reading";
 }
 static std::wstring writeCount() { wchar_t b[64]; if (E.count.points) swprintf(b, 64, L"%d point%ls, %d words", E.count.points, E.count.points == 1 ? L"" : L"s", E.count.words); else swprintf(b, 64, L"%d words, %ls to read", E.count.words, clock(E.count.words / A.wpm * 60).c_str()); return std::wstring(b).substr(0, 39); }
-static int editorState(int what) { return what == 8 ? A.writing | A.focus << 1 | E.deck << 2 | E.unsaved << 3 : what == 9 ? (int)E.text.size() : what == 10 ? (int)E.caret : what == 11 ? A.points | A.byPoint << 16 : what == 12 ? pointNow() : what == 13 ? (int)(hi() - lo()) : what == 14 ? V.f.at : what == 15 ? V.f.hits : what == 16 ? speaking | listening << 1 | byWords() << 2 | A.playing << 3 : what == 17 ? wordAtTop() : what == 18 ? (int)(-10 * micLevel) : 0; }
+static int editorState(int what) { return what == 8 ? A.writing | A.focus << 1 | E.deck << 2 | E.unsaved << 3 : what == 9 ? (int)E.text.size() : what == 10 ? (int)E.caret : what == 11 ? A.points | A.byPoint << 16 : what == 12 ? pointNow() : what == 13 ? (int)(hi() - lo()) : what == 14 ? V.f.at : what == 15 ? V.f.hits : what == 16 ? speaking | listening << 1 | byWords() << 2 | A.playing << 3 : what == 17 ? wordAtTop() : what == 18 ? (int)(-10 * micLevel) : what == 19 ? (micOn() ? (int)micSays().v | micSays().other << 4 | A.meter << 5 | A.voice << 6 : -1) : what == 20 ? (int)(-10 * meter.voiceLevel()) : what == 21 ? [] { std::lock_guard<std::mutex> l(micLock); return (int)mics.all.size() | (mics.use + 1) << 8 | (mics.call + 1) << 16; }() : what == 22 ? (int)(1000 * meter.bar(0)) : 0; }
 static int editorChar(UINT i) { const std::wstring& t = A.writing ? E.text : A.raw; return i < t.size() ? t[i] : 0; }
 
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
@@ -800,8 +896,8 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_MOUSELEAVE: A.hover = NONE; A.dirty = true; return 0;
     case WM_LBUTTONDOWN: A.press = hitTest(x, y); SetCapture(h); A.grab = POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ClientToScreen(h, &A.grab); GetWindowRect(h, &A.grabRect); if (A.press == EDIT) clickText(x, y); if (A.press == SLIDER || A.press == SLIDER2) slideTo(A.press == SLIDER2, x); A.dirty = true; return 0;
     case WM_LBUTTONUP: { Id p = A.press; A.press = NONE; ReleaseCapture(); if (p == hitTest(x, y)) { if (p == BODY) goTo(x, y); else act(p); } if (p == DRAG || p == SLIDER || p == SLIDER2 || (p >= SIZE_R && p <= SIZE_RB)) save(); A.dirty = true; return 0; }
-    case WM_MOUSEWHEEL: if (A.writing) { scrollText(-GET_WHEEL_DELTA_WPARAM(wp) / 120.f * 80); return 0; } scrollBy(-GET_WHEEL_DELTA_WPARAM(wp) / 120.f * A.size * 1.42f * 1.5f); return 0;
-    case WM_HOTKEY: if (wp == 14) { if (A.writing && !A.focus) { takeFocus(); return 0; } if (A.hidden) setHidden(false); if (A.locked) setLock(false); beginWrite(); return 0; } finishWrite(); switch (wp) { case 1: play(); break; case 2: if (A.byPoint) step(-1); else scrollBy(-A.size * 1.42f); break; case 3: if (A.byPoint) step(1); else scrollBy(A.size * 1.42f); break; case 4: setLock(!A.locked); break; case 5: setHidden(!A.hidden); break; case 6: reset(); break; case 7: nudgeSize(2); break; case 8: nudgeSize(-2); break; case 9: jump(1); break; case 10: jump(-1); break; case 11: snap(); break; case 12: setVoice(!A.voice); break; case 13: setSlides(!A.slides); break; } return 0;
+    case WM_MOUSEWHEEL: if (A.writing) { scrollText(-GET_WHEEL_DELTA_WPARAM(wp) / 120.f * 80); return 0; } { POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ScreenToClient(h, &p); Id over = hitTest(p.x * s, p.y * s); if (A.panel == MIC && over >= MIC0) { A.micTop -= GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1; A.dirty = true; return 0; } } scrollBy(-GET_WHEEL_DELTA_WPARAM(wp) / 120.f * A.size * 1.42f * 1.5f); return 0;
+    case WM_HOTKEY: if (wp == 14) { if (A.writing && !A.focus) { takeFocus(); return 0; } if (A.hidden) setHidden(false); if (A.locked) setLock(false); beginWrite(); return 0; } finishWrite(); switch (wp) { case 1: play(); break; case 2: if (A.byPoint) step(-1); else scrollBy(-A.size * 1.42f); break; case 3: if (A.byPoint) step(1); else scrollBy(A.size * 1.42f); break; case 4: setLock(!A.locked); break; case 5: setHidden(!A.hidden); break; case 6: reset(); break; case 7: nudgeSize(2); break; case 8: nudgeSize(-2); break; case 9: jump(1); break; case 10: jump(-1); break; case 11: snap(); break; case 12: setVoice(!A.voice); break; case 13: setSlides(!A.slides); break; case 15: if (A.voice && A.meter) act(MICOFF); else { setMeter(!A.meter); toast(A.meter ? L"Listening to your microphone" : L"Microphone off"); } break; } return 0;
     case WM_DROPFILES: { wchar_t p[MAX_PATH]; if (DragQueryFileW((HDROP)wp, 0, p, MAX_PATH)) { finishWrite(); if (!isDocument(p)) remember(A.slides ? A.ownRaw : A.raw); openPath(p); } DragFinish((HDROP)wp); return 0; }
     case WM_TIMER:
         if (wp == 1) checkCapture(); if (wp == 3) { KillTimer(h, 3); stayOnTop(); }
@@ -813,11 +909,11 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_APP + 16: if (A.hidden) setHidden(false); if (A.locked) setLock(false); checkDisplays(); toast(L"Teleprompter is already open"); return 0;
     case WM_APP + 13: onDocument((std::wstring*)lp); return 0;
     case WM_APP + 12: onPaste(wp != 0, (std::wstring*)lp); return 0;
-    case WM_APP + 11: if ((int)wp == micRun && A.voice) { A.voice = false; speaking = false; toast((HRESULT)lp == E_ACCESSDENIED ? L"Windows is blocking the microphone. Steady scrolling" : L"No microphone available. Steady scrolling"); } return 0;
+    case WM_APP + 11: if ((int)wp == micRun && A.voice) { A.voice = false; startMic(); toast((HRESULT)lp == E_ACCESSDENIED ? L"Windows is blocking the microphone. Steady scrolling" : L"No microphone available. Steady scrolling"); } return 0;
     case WM_DPICHANGED: { A.dpi = HIWORD(wp); RECT* r = (RECT*)lp; SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE); buildLayout(); layoutText(); return 0; }
     case WM_SIZE: if (chain && LOWORD(lp)) { dc->SetTarget(nullptr); chain->ResizeBuffers(0, LOWORD(lp), HIWORD(lp), DXGI_FORMAT_UNKNOWN, 0); buildLayout(); layoutText(); draw(); } return 0;
     case WM_APP + 1: if (!A.test) break; return A.shield | (A.playing << 4) | (A.locked << 5) | (A.hidden << 6) | (concealed() << 7) | ((int)A.scroll << 8);      // read by the test harness
-    case WM_APP + 5: if (!A.test) break; { static int at = 0; short b[voice::RATE / 50]; for (short& v : b) v = (short)(std::pow(10.f, -(float)(int)wp / 20) * 46000 * ((at++ % 107) / 107.f - .5f) * 1.2f); speaking = testGate.feed(b); return speaking; }      // feeds 20 ms of a hum at this loudness to the speech detector
+    case WM_APP + 5: if (!A.test) break; { static int at = 0; short b[voice::RATE / 50]; for (short& v : b) v = (short)(std::pow(10.f, -(float)(int)wp / 20) * 46000 * ((at++ % 107) / 107.f - .5f) * 1.2f); speaking = heardBlock(testGate, b); return speaking; }      // feeds 20 ms of a hum at this loudness to the speech detector
     case WM_APP + 6: if (!A.test) break; return wp == 0 ? A.slide : wp == 1 ? (int)A.wpm : wp == 2 ? A.voice | A.slides << 1 | A.mirror << 2 | A.flip << 3 | A.align << 4 | A.inkId << 8 | A.paperId << 12 : wp == 3 ? (int)A.sections.size() : wp == 4 ? (int)posY(A.slide ? A.sections[A.slide - 1].pos : 0) : wp == 5 ? (int)slideEnd() : wp == 6 ? A.holding : wp == 7 ? (int)A.target : editorState((int)wp);
     case WM_APP + 4: return A.test ? A.words : 0;
     case WM_APP + 7: return A.test ? editorChar((UINT)wp) : 0;      // the test reads the typed text back one character at a time
@@ -860,7 +956,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
     A.test = GetEnvironmentVariableW(L"TELEPROMPTER_TEST", nullptr, 0) != 0;
     std::wstring ini = dataDir() + L"\\settings.ini"; auto num = [&](const wchar_t* k, int d) { return (float)GetPrivateProfileIntW(L"hud", k, d, ini.c_str()); };
     A.size = std::clamp(num(L"size", 30), TEXT_MIN, TEXT_MAX); A.alpha = std::clamp(num(L"opacity", 82) / 100, ALPHA_MIN, 1.f); A.wpm = std::clamp(num(L"wpm", 130), WPM_MIN, WPM_MAX);
-    A.margin = std::clamp(num(L"margin", 0), 0.f, MARGIN_MAX); A.length = std::clamp(num(L"length", 0), 0.f, LENGTH_MAX); A.align = std::clamp((int)num(L"align", 0), 0, 2); A.inkId = std::clamp((int)num(L"ink", 0), 0, 4); A.paperId = std::clamp((int)num(L"paper", 0), 0, 3); A.mirror = num(L"mirror", 0) != 0; A.flip = num(L"flip", 0) != 0; A.countdown = num(L"countdown", 1) != 0;
+    A.margin = std::clamp(num(L"margin", 0), 0.f, MARGIN_MAX); A.length = std::clamp(num(L"length", 0), 0.f, LENGTH_MAX); A.align = std::clamp((int)num(L"align", 0), 0, 2); A.inkId = std::clamp((int)num(L"ink", 0), 0, 4); A.paperId = std::clamp((int)num(L"paper", 0), 0, 3); A.mirror = num(L"mirror", 0) != 0; A.flip = num(L"flip", 0) != 0; A.countdown = num(L"countdown", 1) != 0; A.meter = num(L"meter", 0) != 0; { wchar_t b[256]; GetPrivateProfileStringW(L"hud", L"mic", L"", b, 256, ini.c_str()); A.micId = b; }
     MONITORINFO mi{sizeof mi}; HMONITOR mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY); GetMonitorInfoW(mon, &mi); UINT sys = GetDpiForSystem(); int w = MulDiv(760, sys, 96), h = MulDiv(330, sys, 96), x = (mi.rcMonitor.left + mi.rcMonitor.right - w) / 2, y = mi.rcMonitor.top + MulDiv(4, sys, 96);
     wchar_t rb[128]; GetPrivateProfileStringW(L"hud", L"rect", L"", rb, 128, ini.c_str()); int a, b, c, d; if (swscanf(rb, L"%d %d %d %d", &a, &b, &c, &d) == 4 && c >= 300 && d >= 100) { RECT r{a, b, a + c, b + d}; if (MonitorFromRect(&r, MONITOR_DEFAULTTONULL)) { x = a; y = b; w = std::max(c, MulDiv((int)MIN_W, sys, 96)); h = std::max(d, MulDiv((int)MIN_H, sys, 96)); } }
     ImmDisableIME(GetCurrentThreadId());      // its suggestion list would be a second window that captures can see
@@ -870,7 +966,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
     if (file.empty()) { wchar_t p[MAX_PATH]; GetPrivateProfileStringW(L"hud", L"file", L"", p, MAX_PATH, ini.c_str()); file = p; }
     if (file.empty() || !openPath(file)) { if (readFile(dataDir() + L"\\script.txt", t, nullptr) && !t.empty()) setScript(t); else setScript(SAMPLE); }
     if (!isDocument(file)) { A.toast.clear(); A.toastEnd = 0; } DragAcceptFiles(A.h, TRUE); registerKeys(); draw(); ShowWindow(A.h, SW_SHOWNOACTIVATE);
-    warmFonts(); SetTimer(A.h, 1, 500, nullptr); SetTimer(A.h, 2, 1000, nullptr);
+    warmFonts(); SetTimer(A.h, 1, 500, nullptr); SetTimer(A.h, 2, 1000, nullptr); if (A.meter) startMic();
     LARGE_INTEGER f, t0, t1; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0); MSG m; bool toastOn = false;
     for (;;) {
         while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { if (m.message == WM_QUIT) return 0; TranslateMessage(&m); DispatchMessageW(&m); }
@@ -885,6 +981,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
         if (std::fabs(A.target - A.scroll) > .3f) { A.scroll += (A.target - A.scroll) * (1 - std::exp(-dt * 14)); A.dirty = true; } else A.scroll = A.target;
         static bool blink; if (bool b = A.writing && A.focus && caretOn(); b != blink) { blink = b; A.dirty = true; }
         bool on = GetTickCount64() < A.toastEnd; if (on != toastOn) { toastOn = on; A.dirty = true; }
-        if (A.dirty) { A.dirty = false; draw(); } else if (!A.playing) MsgWaitForMultipleObjects(0, nullptr, FALSE, A.writing ? 50 : 200, QS_ALLINPUT);
+        static ULONGLONG waved; bool moving = micOn() && !A.hidden; if (ULONGLONG now = GetTickCount64(); moving && now - waved >= 50) { waved = now; A.dirty = true; }      // the wave moves 20 times a second
+        if (A.dirty) { A.dirty = false; draw(); } else if (!A.playing) MsgWaitForMultipleObjects(0, nullptr, FALSE, moving ? 25 : A.writing ? 50 : 200, QS_ALLINPUT);
     }
 }
