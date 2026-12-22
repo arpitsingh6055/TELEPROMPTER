@@ -134,10 +134,17 @@ def front():
 
 
 def to_front(h):
-    u.keybd_event(18, 0, 0, 0)
-    u.keybd_event(18, 0, 2, 0)      # Windows lets a program that just got input choose the front window
-    u.SetForegroundWindow(h)
-    time.sleep(.3)
+    """makes a window the front one. The Windows 11 machine opens its Start menu by itself, which then has the keyboard: close it and ask again"""
+    for _ in range(10):
+        if front() == "Windows.UI.Core.CoreWindow":
+            keys(0x1B)
+        u.keybd_event(18, 0, 0, 0)
+        u.keybd_event(18, 0, 2, 0)      # Windows lets a program that just got input choose the front window
+        u.SetForegroundWindow(h)
+        time.sleep(.3)
+        if u.GetForegroundWindow() == h:
+            return
+    print("could not bring the window to the front,", front(), "is there", flush=True)
 
 
 def new(exe, *args, settings="", script=TEXT, **env):
