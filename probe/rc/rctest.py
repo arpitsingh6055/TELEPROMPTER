@@ -33,6 +33,7 @@ k32.GetProcessHandleCount.argtypes = [w.HANDLE, ctypes.POINTER(w.DWORD)]
 FONT, OPACITY, HIDE, CLOSE, MIRROR, DONE = 2, 3, 9, 10, 21, 36
 TOPMOST, HOTKEYS, PAUSE = 83, 84, 85
 SCRIPT, SETTINGS, OPENFILE, MODE0, FILE0 = 89, 90, 91, 92, 95
+SEEK = 127
 PASTE, SLIDES, BODY = 6, 24, 16
 TARGET, WRITING, LENGTH = 7, 8, 9
 SECRET = "zebrafish"
@@ -72,7 +73,7 @@ def alive(hud):
 def shot(hud):
     """the part with the text: without the bar, where the dot blinks, and without the footer"""
     l, t, r, b = rect(hud.h)
-    return ImageGrab.grab((l + 20, t + 52, r - 20, b - 34)).convert("RGB")
+    return ImageGrab.grab((l + 20, t + 54, r - 20, b - 62)).convert("RGB")
 
 
 def amber(im):
@@ -528,14 +529,14 @@ def ease(exe):
     check(a, "another app has Ctrl+Alt+L: the window does not lock itself in", mine and not locked())
     u.UnregisterHotKey(None, 1)
     w_, h_ = rect(hud.h)[2] - rect(hud.h)[0], rect(hud.h)[3] - rect(hud.h)[1]
-    u.SetWindowPos(hud.h, None, 60, 60, u.GetDpiForWindow(hud.h) * 700 // 96, u.GetDpiForWindow(hud.h) * 260 // 96, 4)
+    u.SetWindowPos(hud.h, None, 60, 60, u.GetDpiForWindow(hud.h) * 700 // 96, u.GetDpiForWindow(hud.h) * 270 // 96, 4)
     time.sleep(.3)
     left, top, right, bottom = rect(hud.h)
-    for name, panel, ids in (("the bar", None, (SCRIPT, WRITE, FONT, OPACITY, SPEED, PLAY, RESET, SETTINGS, 7, LOCK, HIDE, CLOSE)), ("Script", SCRIPT, (SLIDES, OPENFILE, PASTE, WRITE)), ("Text", FONT, (18, 19, 20)), ("Look", OPACITY, (26, 30, 31, 34, MIRROR, 22)), ("Speed", SPEED, (VOICE, 25)), ("Settings", SETTINGS, (MODE0, MODE0 + 1, MODE0 + 2, TOPMOST, HOTKEYS, PAUSE, 86, 87, 88))):
+    for name, panel, ids in (("the bar", None, (SCRIPT, WRITE, FONT, OPACITY, SPEED, PLAY, RESET, SETTINGS, 7, LOCK, HIDE, CLOSE, SEEK, SEEK + 1, SEEK + 2, SEEK + 3)), ("Script", SCRIPT, (SLIDES, OPENFILE, PASTE, WRITE)), ("Text", FONT, (18, 19, 20)), ("Look", OPACITY, (26, 30, 31, 34, SEEK + 4, MIRROR, 22)), ("Speed", SPEED, (VOICE, 25)), ("Settings", SETTINGS, (MODE0, MODE0 + 1, MODE0 + 2, TOPMOST, HOTKEYS, PAUSE, 86, 87, 88))):
         if panel:
             hud.click(panel)
         at = {i: hud.send(2, i) & 0xFFFFFFFF for i in ids}
-        inside = all(p and left + 8 < (p & 0xFFFF) < right - 8 and top < (p >> 16) < bottom - 30 for p in at.values())
+        inside = all(p and left + 8 < (p & 0xFFFF) < right - 8 and top < (p >> 16) < bottom - 8 for p in at.values())
         apart = len({p for p in at.values()}) == len(at)
         check(a, f"smallest window: everything in {name} is on screen", inside and apart, "" if inside else {i: (p & 0xFFFF, p >> 16) for i, p in at.items()})
     hud.close()
