@@ -21,7 +21,7 @@ The test switched this file on in blocking mode, with one change that Microsoft 
 | The package, signed with a certificate that the rules do not know | runs | **blocked**, event 3077 |
 | Clipchamp, which came to the Windows 11 machine from the Store | not tried | **runs** |
 | The package, once its certificate is trusted by the rules | - | **runs**, and the whole app test passes |
-| An altered copy of `teleprompter.exe`, with the package's certificate trusted | runs | ALTERED |
+| An altered copy of `teleprompter.exe`, with the package's certificate trusted | runs | **blocked** |
 
 Clipchamp is the closest stand-in for this app that a test machine has. Its program file has no signature of its own, it is a full-trust desktop program as this one is, and the only signature is the one that the Store put on the package: issued by "Microsoft Marketplace CA G 022", under "Microsoft MarketPlace PCA 2011", for a publisher that is a number, as every developer gets.
 
@@ -37,6 +37,8 @@ On Windows Server 2022, Windows Server 2025 and Windows 11 (ARM64):
 - the Windows App Certification Kit reports PASS for the bundle on the two Servers; the Windows 11 machine does not have the kit;
 - the script and settings are kept in the package's own storage, and uninstalling removes them;
 - a script that the plain program saved before is picked up.
+
+A run on Windows 11 found a pause of 3.2 seconds when the first Hindi letters and emoji were typed, with one letter arriving wrong. The app now looks for those fonts in the background when it starts.
 
 In one of the runs on Server 2025, the check "the pointer stays an arrow over the hidden window" failed once. It passed in the runs before and after.
 
