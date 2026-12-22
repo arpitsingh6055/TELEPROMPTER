@@ -55,8 +55,8 @@ def voice(kind):
     if not d.exists(): tarfile.open(fileobj=io.BytesIO(fetch(f"https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/{kind}.tar.bz2"))).extractall(work, filter="data")
     return PiperVoice.load(next(d.glob("*.onnx")))
 
-def talk(tts, speaker, order, speed=1.0, gap=.6, seed=1):
-    """order: sentence numbers of SCRIPT, or a string to speak that is not in the script, or a pause in seconds as a float"""
+def talk(tts, speaker, order, speed=1.0, gap=.6, seed=1, SCRIPT=SCRIPT):
+    """order: sentence numbers of the script, or a string to speak that is not in the script, or a pause in seconds as a float"""
     rng = np.random.default_rng(seed); first = np.cumsum([0] + [len(s.split()) for s in SCRIPT]); parts = [np.zeros(RATE)]; t = 1.0; marks = []
     for o in order:
         if isinstance(o, float): parts.append(np.zeros(int(o * RATE))); t += o; continue
@@ -75,4 +75,20 @@ x, marks = talk(l2, hindi[0], list(range(12))); rng = np.random.default_rng(3); 
 while (t := t + int(rng.uniform(.08, .35) * RATE)) + 640 < len(x): keys[t:t + 640] += rng.normal(0, 1, 640) * np.exp(-np.arange(640) / 90) * rng.uniform(.4, 1)
 fan = np.convolve(rng.normal(0, 1, len(x)), np.ones(24) / 24, "same"); x = x + loud * .3 * keys / keys.std() + loud * .1 * fan / fan.std(); save("talk_typing_and_fan", x / np.abs(x).max() * .7, text, marks)
 us = voice("vits-piper-en_US-lessac-medium"); save("talk_fast_american", *(lambda r: (r[0], text, r[1]))(talk(us, None, whole, speed=1.25, gap=.3)))
+# Two talks with another script and other voices. They were added after the settings were chosen, and nothing was tuned on them.
+REPORT = """This report covers the energy use of our four campus buildings.
+We read the meters every hour between April and September.
+The library used more power at night than during the day, which surprised us.
+A faulty timer had kept the air conditioning running since March.
+Replacing that timer cost less than two thousand rupees.
+In the first month after the repair, the library saved eleven percent.
+The hostels show a different pattern.
+Their demand peaks at eight in the evening, when students return and switch on geysers.
+Solar panels cannot help at that hour unless we store the energy.
+We compared batteries with simple hot water tanks.
+Tanks store the same heat for a quarter of the price.
+We therefore recommend tanks for both hostels before next summer.
+The laboratory needs a separate study, because its machines run all night.""".split("\n")
+save("unseen_hindi_woman", *(lambda r: (r[0], "\n".join(REPORT), r[1]))(talk(l2, ids["TNI"], [0, 1, 2, 3, "Sorry, I think somebody is not on mute.", 4, 5, 3.0, 6, 7, 8, 9, 10, 11, 12], gap=.45, seed=7, SCRIPT=REPORT)))
+save("unseen_british_man", *(lambda r: (r[0], "\n".join(REPORT), r[1]))(talk(voice("vits-piper-en_GB-alan-medium"), None, [0, 1, 2, 5, 6, 7, 8, 9, 10, "Any questions so far? No? Good, then let me continue.", 11, 12], speed=1.1, gap=.4, seed=8, SCRIPT=REPORT)))
 print(sorted(p.name for p in out.iterdir()))
