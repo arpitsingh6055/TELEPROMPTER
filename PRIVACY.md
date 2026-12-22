@@ -8,7 +8,7 @@ The app does not send any information anywhere. It has no accounts, no advertisi
 
 - **Your script and speaking points.** The text you type, paste or open is saved on your PC so that it is there next time. Points you write for a PowerPoint deck are saved the same way, together with the name and folder of the deck. The app also remembers which file you opened last.
 - **Your settings.** Window position, text size, colours and speed.
-- **The microphone, only while Follow my voice is on.** The sound is used at once, on your PC, to find the words you are saying. It is not recorded, saved or sent. The words come from the speech recognizer that is part of Windows. Follow my voice is off when the app starts.
+- **The microphone, only while Follow my voice is on.** The sound is used at once, on your PC, to find the words you are saying. It is not recorded, saved or sent. The words come from the speech recognizer that is part of Windows, which may keep a small settings file of its own. Follow my voice is off when the app starts.
 - **PowerPoint, only while PowerPoint notes is on.** The app reads the speaker notes, titles and slide number of the open deck. It does not change the deck.
 - **The clipboard.** The app reads it only when you press Paste, and writes to it only when you copy or cut in the editor.
 - **One dot of the screen.** The app looks at the colour of a single dot, where its own status light is, in a screen capture. That tells it whether captures can see it. Nothing is saved.

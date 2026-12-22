@@ -4,7 +4,7 @@ A floating script window for Windows. You can read it; screen shares, recordings
 
 ![The teleprompter over a test pattern](docs/images/app.png)
 
-Native Win32, Direct2D and DirectComposition in two source files. No runtime, no installer, no network access.
+Native Win32, Direct2D and DirectComposition in two source files. No runtime, no network access. [Privacy policy](PRIVACY.md).
 
 ## Use it
 
@@ -67,4 +67,17 @@ Input methods that need a suggestion list (Chinese, Japanese, Korean, phonetic H
 - `probe/voice/follow.py` (in `.github/workflows/voice.yml`) plays talks into the app in place of the microphone and compares the reading line with the word being said.
 - `probe/probe.cpp` measures how Windows itself treats each window style, menu and lifecycle step. It is not part of the workflow; its results are in `docs/measurements.md`.
 
-Your script, your points for each deck, and settings are stored in `%LOCALAPPDATA%\Teleprompter`. The script that was replaced last is kept there as `script-previous.txt`.
+## Package for the Microsoft Store
+
+Windows 11 can block programs that are not signed (Smart App Control), and `teleprompter.exe` from this repository is not signed. The version for other people is therefore a Store package: Microsoft signs it, and Microsoft's own rule file for Smart App Control accepts that signature.
+
+`.github/workflows/store.yml` builds one bundle for x64 and ARM64 from `package/`, and then:
+
+- installs it on Windows Server 2022, Windows Server 2025 and Windows 11, and runs the whole app test on the installed copy;
+- runs the Windows App Certification Kit, saves, uninstalls, and checks what is left;
+- switches on the Smart App Control rules that ship with Windows and tries the plain program, the package, and an app that came from the Store;
+- takes the pictures for the listing.
+
+`package/store/submission.md` has the listing and the steps. What was measured is in `docs/smart-app-control.md`.
+
+Your script, your points for each deck, and settings are stored in `%LOCALAPPDATA%\Teleprompter`. The script that was replaced last is kept there as `script-previous.txt`. The Store version keeps new files in its own storage, which Windows deletes when you uninstall it; it uses the files of the plain program if they are there.
