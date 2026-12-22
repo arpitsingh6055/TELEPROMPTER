@@ -23,6 +23,11 @@ jobs:
         run: |
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.arch }}
           cl /nologo /std:c++20 /EHsc /W3 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS probe\probe.cpp /Fe:probe.exe
+      - name: Close the first-run screen that covers the desktop on fresh machines
+        shell: pwsh
+        run: |
+          Get-Process | Where-Object MainWindowTitle | Select-Object ProcessName, Id, MainWindowTitle | Format-Table | Out-String | Write-Host
+          Get-Process WWAHost, UserOOBEBroker, WebExperienceHostApp, CloudExperienceHostBroker, OOBENetworkConnectionFlow -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
       - name: Run
         shell: cmd
         timeout-minutes: 5
@@ -31,6 +36,12 @@ jobs:
         if: always()
         shell: pwsh
         run: if (Test-Path results.md) { Get-Content results.md | Add-Content $env:GITHUB_STEP_SUMMARY }
+      - name: Print a small contact sheet
+        if: always()
+        shell: pwsh
+        run: |
+          python -m pip install --quiet pillow
+          python probe/sheet.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
