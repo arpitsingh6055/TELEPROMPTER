@@ -68,9 +68,9 @@ static const Tint PAPERS[4] = {{L"Slate", .047f, .055f, .075f}, {L"Black", 0, 0,
 // The app has no way to show itself in captures. The tests need one to prove that their cameras work, so they build a
 // second program from this file with CAPTURE_CONTROL defined. In the app these are constants and the code behind them is gone.
 #ifdef CAPTURE_CONTROL
-static bool showInCaptures = false, pretendDuplicated = false;
+static bool showInCaptures = false, pretendDuplicated = false, listing = false;
 #else
-static constexpr bool showInCaptures = false, pretendDuplicated = false;
+static constexpr bool showInCaptures = false, pretendDuplicated = false, listing = false;
 #endif
 
 static struct {
@@ -544,7 +544,7 @@ static void draw() {
         float w = W(), h = H(); bool bar = !A.locked; auto full = D2D1::RoundedRect(D2D1::RectF(.5f, .5f, w - .5f, h - .5f), 16, 16);
         dc->FillRoundedRectangle(full, ink(PAPERS[A.paperId].r, PAPERS[A.paperId].g, PAPERS[A.paperId].b, A.alpha)); dc->DrawRoundedRectangle(full, white(.16f), 1);
         // status dot, always opaque because the capture check samples it
-        A.dot = D2D1::Point2F(26, bar ? BAR / 2 : h - FOOT / 2 - 2); br->SetColor(DOTS[A.shield][A.phase]); dc->FillEllipse(D2D1::Ellipse(A.dot, 5, 5), br.Get());
+        A.dot = D2D1::Point2F(26, bar ? BAR / 2 : h - FOOT / 2 - 2); br->SetColor(DOTS[listing ? HIDDEN : A.shield][A.phase]); dc->FillEllipse(D2D1::Ellipse(A.dot, 5, 5), br.Get());
         if (bar) {
             float x = 42;
             if (A.writing) drawWriteBar(w);
@@ -591,7 +591,7 @@ static void draw() {
         std::wstring left; if (GetTickCount64() < A.toastEnd) left = A.toast; else if (auto* t = hintFor(A.hover)) left = t; else if (A.locked) left = L"Locked. Clicks pass through. Ctrl+Alt+L unlocks";
         else if (A.playing && A.holding) left = L"End of this slide's notes. Next slide continues"; else if (A.playing && A.voice && !speaking) left = L"Waiting for your voice"; else if (A.playing && A.voice && !byWords()) left = L"Moving while you speak"; else if (A.playing && A.voice) left = !V.f.hits ? L"Listening for the first words" : V.since > 3 ? L"Paused until you are back in the script" : L"Following your words";
         else if (A.writing) left = writeStatus();
-        else left = showInCaptures ? L"Test build: this window can be captured" : A.shield == HIDDEN ? L"Not in screen capture" : A.shield == VISIBLE ? L"Visible in screen capture" : L"Checking screen capture";
+        else left = showInCaptures && !listing ? L"Test build: this window can be captured" : A.shield == HIDDEN ? L"Not in screen capture" : A.shield == VISIBLE ? L"Visible in screen capture" : L"Checking screen capture";
         label(left, fUi.Get(), D2D1::RectF(bar ? 20.f : 42.f, h - FOOT - 2, w - 230, h - 4), white(.82f));
         double leftS = talkSeconds() * (1 - std::clamp(A.scroll / A.layoutH, 0.f, 1.f)); wchar_t lb[40]; double behind = A.elapsed - std::clamp(A.scroll / A.layoutH, 0.f, 1.f) * A.length * 60; if (A.length >= 1 && A.started && std::fabs(behind) >= 5) swprintf(lb, 40, L"%ls %ls   %ls left", clock(std::fabs(behind)).c_str(), behind > 0 ? L"behind" : L"ahead", clock(leftS).c_str()); else swprintf(lb, 40, L"%ls left", clock(leftS).c_str()); if (A.writing) swprintf(lb, 40, L"%ls", writeCount().c_str()); else if (A.byPoint && A.length < 1) swprintf(lb, 40, L"Point %d of %d", pointNow(), A.points); fUi->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING); label(lb, fUi.Get(), D2D1::RectF(w - 226, h - FOOT - 2, w - 24, h - 4), white(.82f)); fUi->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         float pw = A.writing ? 0 : (w - 40) * std::clamp(A.scroll / A.layoutH, 0.f, 1.f); dc->FillRectangle(D2D1::RectF(20, bottom, w - 20, bottom + 1), white(.10f)); if (pw > 1) dc->FillRectangle(D2D1::RectF(20, bottom, 20 + pw, bottom + 1.5f), ink(1, .78f, .38f));
@@ -810,6 +810,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_DISPLAYCHANGE: checkDisplays(); rescue(); return 0;
     case WM_APP + 10: onDeck((Deck*)lp); return 0;
     case WM_APP + 14: { auto h = (voice::Heard*)lp; if (LOWORD(wp) == (WORD)micRun && HIWORD(wp) == (WORD)scriptRun) onHeard(*h); delete h; return 0; }
+    case WM_APP + 16: if (A.hidden) setHidden(false); if (A.locked) setLock(false); checkDisplays(); toast(L"Teleprompter is already open"); return 0;
     case WM_APP + 13: onDocument((std::wstring*)lp); return 0;
     case WM_APP + 12: onPaste(wp != 0, (std::wstring*)lp); return 0;
     case WM_APP + 11: if ((int)wp == micRun && A.voice) { A.voice = false; speaking = false; toast((HRESULT)lp == E_ACCESSDENIED ? L"Windows is blocking the microphone. Steady scrolling" : L"No microphone available. Steady scrolling"); } return 0;
@@ -837,10 +838,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
 #ifdef CAPTURE_CONTROL
     if (!GetEnvironmentVariableW(L"TELEPROMPTER_WAV", nullptr, 0))      // the voice tests run side by side
 #endif
-    if (twice) return 0;
+    if (twice) { if (HWND h = FindWindowW(L"TeleprompterHud", nullptr)) PostMessageW(h, WM_APP + 16, 0, 0); return 0; }      // opened again from the Start menu: bring back the one that is running
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); std::wstring file; int n; LPWSTR* av = CommandLineToArgvW(GetCommandLineW(), &n); for (int i = 1; i < n; i++) {
 #ifdef CAPTURE_CONTROL
         if (!wcscmp(av[i], L"--visible")) { showInCaptures = true; continue; }
+        if (!wcscmp(av[i], L"--listing")) { showInCaptures = listing = true; continue; }      // for pictures of the window as its user sees it
         if (!wcscmp(av[i], L"--duplicated")) { pretendDuplicated = true; continue; }
 #endif
         file = av[i];

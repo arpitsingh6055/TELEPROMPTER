@@ -1,0 +1,119 @@
+name: store-package
+on:
+  push:
+    paths: ["app/**", "package/**", ".github/workflows/store.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build both programs
+        shell: cmd
+        run: |
+          for %%a in (x64 arm64) do cmd /c package\compile.cmd %%a || exit /b 1
+      - name: Pack
+        shell: pwsh
+        run: package\build.ps1 -Exe @{ x64 = 'x64\teleprompter.exe'; arm64 = 'arm64\teleprompter.exe' } -Out out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: |
+            out
+            x64/teleprompter.exe
+            arm64/teleprompter.exe
+      - name: Print the bundle
+        shell: pwsh
+        run: |
+          $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes("out\teleprompter.msixbundle"))
+          for ($i = 0; $i -lt $b.Length; $i += 8000) { "BUNDLE " + $b.Substring($i, [Math]::Min(8000, $b.Length - $i)) }
+  test:
+    needs: build
+    name: package on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2022, arch: x64 }
+          - { os: windows-2025, arch: x64 }
+          - { os: windows-11-arm, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: package }
+      - name: Build the test programs
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.arch }}
+          cl /nologo /std:c++20 /EHsc /W3 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS probe\apptest.cpp /Fe:apptest.exe || exit /b 1
+          cl /nologo /std:c++17 /O2 /MT /EHsc /W3 /DCAPTURE_CONTROL /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS app\teleprompter.cpp /Fe:control.exe /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib shell32.lib ole32.lib oleaut32.lib d3d11.lib dxgi.lib d2d1.lib dwrite.lib dcomp.lib imm32.lib shlwapi.lib advapi32.lib || exit /b 1
+      - name: Quiet the desktop
+        shell: pwsh
+        run: |
+          reg add HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\AutoplayHandlers /v DisableAutoplay /t REG_DWORD /d 1 /f
+          reg add HKCU\Software\Microsoft\Windows\CurrentVersion\PushNotifications /v ToastEnabled /t REG_DWORD /d 0 /f
+          if ('${{ matrix.os }}' -eq 'windows-11-arm') {
+            Stop-Service ShellHWDetection -Force -ErrorAction SilentlyContinue
+            Get-Service WpnUserService* | Stop-Service -Force -ErrorAction SilentlyContinue
+            reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\wsl.exe" /v Debugger /t REG_SZ /d systray.exe /f
+            Get-Process WindowsTerminal, wsl -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep 1
+          }
+          Get-Process ShellExperienceHost, StartMenuExperienceHost, SearchHost, WWAHost, UserOOBEBroker, WebExperienceHostApp, CloudExperienceHostBroker, OOBENetworkConnectionFlow -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          exit 0
+      - name: Sign with a certificate made for this machine, and install
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $publisher = (Get-Content package\identity.json -Raw | ConvertFrom-Json).publisher
+          $c = New-SelfSignedCertificate -Type CodeSigningCert -Subject $publisher -CertStoreLocation Cert:\CurrentUser\My
+          Export-Certificate $c test.cer | Out-Null
+          Import-Certificate test.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+          $tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" | Select-Object -Last 1
+          & $tool sign /fd SHA256 /sha1 $c.Thumbprint out\teleprompter.msixbundle
+          if ($LASTEXITCODE) { exit 1 }
+          Add-AppxPackage out\teleprompter.msixbundle
+          Get-AppxPackage Teleprompter.Test | Format-List PackageFullName, PackageFamilyName, Architecture, SignatureKind, Status, InstallLocation
+          Get-ChildItem (Get-AppxPackage Teleprompter.Test).InstallLocation -Recurse -File | Where-Object Extension -ne .png | Format-Table Length, FullName -AutoSize
+      - name: The full app test, on the installed package
+        id: apptest
+        shell: pwsh
+        timeout-minutes: 9
+        run: |
+          python probe\report.py report.docx
+          $inside = (powershell -c "(Get-AppxPackage Teleprompter.Test).InstallLocation") + '\teleprompter.exe'
+          .\apptest.exe "$env:LOCALAPPDATA\Microsoft\WindowsApps\teleprompter.exe" $inside
+          exit $LASTEXITCODE
+      - name: Where the script is kept
+        if: always() && steps.apptest.outcome != 'skipped'
+        shell: powershell
+        run: |
+          "Outside the package: $(Test-Path $env:LOCALAPPDATA\Teleprompter)"
+          Get-ChildItem "$env:LOCALAPPDATA\Packages\Teleprompter.Test_*\LocalCache" -Recurse -File | Format-Table Length, FullName -AutoSize
+      - name: Windows App Certification Kit
+        if: always() && steps.apptest.outcome != 'skipped'
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $kit = "${env:ProgramFiles(x86)}\Windows Kits\10\App Certification Kit\appcert.exe"
+          if (!(Test-Path $kit)) { 'NOKIT'; exit 0 }
+          & $kit reset | Out-Null
+          & $kit test -appxpackagepath "$pwd\out\teleprompter.msixbundle" -reportoutputpath "$pwd\kit.xml"
+          if (Test-Path kit.xml) {
+            $r = [xml](Get-Content kit.xml -Raw)
+            "KIT overall $($r.REPORT.OVERALL_RESULT)"
+            $r.SelectNodes('//TEST') | ForEach-Object { "KIT $($_.RESULT.InnerText) | $($_.NAME) | optional $($_.OPTIONAL) | " + (($_.MESSAGES.MESSAGE | ForEach-Object TEXT) -join ' ; ') }
+          }
+          exit 0
+      - name: Smart App Control rules
+        if: always() && matrix.os != 'windows-2022' && steps.apptest.outcome != 'skipped'
+        shell: powershell
+        run: |
+          'RULES BEGIN'; Get-Content $env:windir\schemas\CodeIntegrity\ExamplePolicies\SmartAppControl.xml; 'RULES END'
+          Get-AppxPackage -AllUsers | Where-Object SignatureKind -eq 'Store' | ForEach-Object { "STOREAPP $($_.Name) | $($_.Publisher) | $($_.InstallLocation)" }
+          powershell -ExecutionPolicy Bypass -File package\smart-app-control.ps1 -Stage on

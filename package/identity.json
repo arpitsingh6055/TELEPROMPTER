@@ -1,0 +1,7 @@
+{
+  "name": "Teleprompter.Test",
+  "publisher": "CN=Teleprompter test build",
+  "publisherDisplayName": "Test build",
+  "displayName": "Teleprompter",
+  "version": "1.0.0.0"
+}
