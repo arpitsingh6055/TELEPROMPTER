@@ -8,7 +8,16 @@ Native Win32, Direct2D and DirectComposition in two source files. No runtime, no
 
 ## Use it
 
-Start `teleprompter.exe` and press **Write**. Type your speaking points, press **Done**, and read. What you type is saved as you go.
+Start `teleprompter.exe`. On a first start it asks what you want to read, and **Script** brings that choice back at any time:
+
+| You are | Choose | Then |
+| --- | --- | --- |
+| Presenting a PowerPoint | **PowerPoint** | Open the deck. The notes of each slide appear by themselves and follow your slides. |
+| Presenting a report | **Document** | Pick it from your newest Word, PDF and text files, or drop it on the window. Press **Write** to shorten it to points. |
+| Reading something you copied | **Paste** | Press play. |
+| Speaking from your own points | **Write** | Type them, press **Done**. What you type is saved as you go. |
+
+The list of documents is drawn inside this window, because the file window of Windows would show up in a shared screen. Rest the mouse on any button to see what it does and its shortcut.
 
 ![Writing speaking points](docs/images/write.png)
 
@@ -16,7 +25,7 @@ Start `teleprompter.exe` and press **Write**. Type your speaking points, press *
 
 - Start a line with `-` for a speaking point and with `#` for a section title, or use the Point and Section buttons. Enter continues a list; Enter on an empty point ends it. Text in `[brackets]` is a cue and is not counted as spoken words.
 - **New** offers outlines for a presentation and for a report. Type over the amber text; Tab goes to the next blank.
-- **PowerPoint:** choose Pace, PowerPoint notes, then Write. Every slide gets its own place, and the editor opens on the slide you are on. A slide without points of yours shows its PowerPoint notes. Your points stay in this app: the deck is never changed. They follow a slide when you move it, and come back when you open the deck again. Clear a slide's points to get its PowerPoint notes back.
+- **PowerPoint:** choose Script, PowerPoint, then Write. Every slide gets its own place, and the editor opens on the slide you are on. A slide without points of yours shows its PowerPoint notes. Your points stay in this app: the deck is never changed. They follow a slide when you move it, and come back when you open the deck again. Clear a slide's points to get its PowerPoint notes back.
 - Drop a `.txt` or `.md` file on the window to use it; edits to that file show up while it is open. A `.pdf` or `.docx` file loads as plain text; Word files need Office on the PC. `.rtf` and `.odt` files work if Windows has a reader for them. If a file does not load, copy its text and paste it. Editing in the app never changes your file.
 - While you write, this window has the keyboard, so a slide show behind it does not react to keys. Done gives the keyboard back.
 
@@ -35,9 +44,11 @@ When most of the script is points, it does not scroll by itself: Ctrl+Alt+Down g
 
 - **Text:** size up to 120, margins, left, centre or right.
 - **Look:** background strength, five text colours, four backgrounds, and mirror or flip for a glass teleprompter.
-- **Pace:** speed in words per minute, a talk length that sets the speed for you, a 3-2-1 countdown, and two ways to follow you:
+- **Speed:** words per minute, a talk length that sets the speed for you, a 3-2-1 countdown, and:
   - **Follow my voice** follows the words you say. It waits when you pause or talk off the script, and finds the place again when you skip ahead or go back. It uses the English speech recognizer that ships with Windows, on this PC. If that is missing, or the script is in another language, it scrolls while you speak. Audio is never stored or sent. Use a headset if other people in the call come out of your speakers.
-  - **PowerPoint notes** loads the speaker notes of the open deck and jumps to the notes of the slide you are on. Scrolling waits at the end of each slide's notes. Edits to the notes show up by themselves.
+- **Script, PowerPoint** loads the speaker notes of the open deck and jumps to the notes of the slide you are on. Scrolling waits at the end of each slide's notes. Edits to the notes show up by themselves.
+- **Settings:** float over your slides, a small strip, or a normal window with a taskbar button; always on top; shortcuts on or off; pause when you switch windows; and a log for a problem report, which holds none of your words and stays on this PC.
+- A locked or hidden window always keeps its own shortcut, also when shortcuts are off. If another app has taken that shortcut, the window does not lock or hide.
 - Click any line to continue from there.
 - The dot at the top left is live: green means the app looked for itself in a real screen capture and was not there. If it ever finds itself, it blanks the script and turns red.
 

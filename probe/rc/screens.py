@@ -30,11 +30,20 @@ def shot(hud, name, over=None):
         print(f"PIC {side}-{name} {t[i:i + 8000]}")
 
 
+def backdrop():
+    """a plain slide behind the window, so that the pictures show the window and not the test machine"""
+    p = subprocess.Popen([sys.executable, "-c", "import tkinter\nr=tkinter.Tk()\nr.overrideredirect(True)\nr.configure(bg='#dfe6ea')\nr.geometry('%dx%d+0+0'%(r.winfo_screenwidth(),r.winfo_screenheight()))\nr.mainloop()"])
+    time.sleep(2)
+    return p
+
+
 def go(script, settings):
     return Hud(exe, "--listing", settings=settings, script=script, TELEPROMPTER_NOMIC="1")
 
 
+DATA.mkdir(exist_ok=True)
 (DATA / "settings.ini").unlink(missing_ok=True)
+back = backdrop()
 hud = go("", None)
 shot(hud, "1-first-start")
 hud.close()
@@ -55,3 +64,4 @@ hud.close()
 hud = go("# Answers in minutes\n- Chat took the simple questions\n- Phone team has time for hard cases\n- Ask for one more team", "rect=100 60 760 330\n")
 hud.click(PLAY); shot(hud, "9-points-playing")
 hud.close()
+back.kill()

@@ -92,4 +92,4 @@ PLEASE TEST ON THE PC ITSELF, NOT THROUGH REMOTE DESKTOP. The app is a telepromp
 
 How to test: start the app. A window opens at the top of the screen with a sample script. Press the play button and it scrolls. Press Write (Ctrl+Alt+W), type some points, press Done. Press Windows+Shift+S and take a screenshot: the window is not in it. Ctrl+Alt+H hides and shows the window; so does opening the app again from the Start menu. The X closes it.
 
-The app has no taskbar button, so that it does not show up in a shared screen. The microphone is used only while the microphone check (Check mic, bottom left) or Pace, Follow my voice is on; the app processes sound on the PC and stores nothing. The app also works with the microphone blocked.
+The app has no taskbar button, so that it does not show up in a shared screen. The microphone is used only while the microphone check (Check mic, bottom left) or Speed, Follow my voice is on; the app processes sound on the PC and stores nothing. The app also works with the microphone blocked.
