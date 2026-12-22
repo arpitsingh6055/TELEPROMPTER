@@ -77,6 +77,7 @@ public:
         q.insert(q.end(), (const BYTE*)s, (const BYTE*)(s + n)); cv.notify_all();
     }
     void close() { std::lock_guard<std::mutex> l(m); closed = true; cv.notify_all(); }
+    bool ended() { std::lock_guard<std::mutex> l(m); return closed; }
     HRESULT __stdcall QueryInterface(REFIID i, void** p) override {
         if (i == __uuidof(IUnknown) || i == __uuidof(ISequentialStream) || i == __uuidof(IStream)) { *p = static_cast<IStream*>(this); AddRef(); return S_OK; }
         *p = nullptr; return E_NOINTERFACE;
@@ -133,12 +134,14 @@ public:
 };
 
 class Listener {
-    ComPtr<ISpRecognizer> rec; ComPtr<ISpRecoContext> ctx; ComPtr<ISpRecoGrammar> grammar; ComPtr<ISpStream> stream;
+    ComPtr<ISpRecognizer> rec; ComPtr<ISpRecoContext> ctx; ComPtr<ISpRecoGrammar> grammar; ComPtr<ISpStream> stream; ComPtr<Pipe> source; ULONGLONG last = 0, voiced = 0;
 public:
+    int restarts = 0;
     float jump = .005f; int pause = 200;      // how likely a jump is, and the silence in ms that ends a phrase; the best of six pairs tried
     ~Listener() { if (rec) rec->SetRecoState(SPRST_INACTIVE_WITH_PURGE); }      // close the pipe first, or this waits for it
     // Fails when this PC has no recognizer. The caller then goes by loudness alone.
     HRESULT start(Pipe* pipe) {
+        source = pipe;
         static const GUID waveFormat = {0xC31ADBAE, 0x527F, 0x4FF5, {0xA2, 0x30, 0xF6, 0x2B, 0xB6, 0x1F, 0xF7, 0x0C}};
         WAVEFORMATEX f{WAVE_FORMAT_PCM, 1, RATE, RATE * 2, 2, 16, 0}; HRESULT hr;
         if (FAILED(hr = CoCreateInstance(__uuidof(SpInprocRecognizer), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&rec)))) return hr;
@@ -175,17 +178,23 @@ public:
         if (SUCCEEDED(hr)) hr = rec->SetRecoState(SPRST_ACTIVE);
         return hr;
     }
+    // The recognizer sometimes drops a phrase and then says nothing for as long as the talk goes on without a pause: 36 seconds in
+    // one test. After three seconds of speech without a word from it, it starts afresh, which takes it a moment.
+    void wake(bool speaking) {
+        ULONGLONG now = GetTickCount64(); if (last && speaking) voiced += std::min<ULONGLONG>(now - last, 200); last = now;
+        if (voiced > 3000) { voiced = 0; restarts++; rec->SetRecoState(SPRST_INACTIVE_WITH_PURGE); rec->SetRecoState(SPRST_ACTIVE); }
+    }
     // Waits up to ms for news. Returns false when the audio has ended.
     bool poll(DWORD ms, const std::function<void(const Heard&)>& got) {
         ctx->WaitForNotifyEvent(ms); SPEVENT e; ULONG n; bool on = true;
         while (ctx->GetEvents(1, &e, &n) == S_OK && n) {
-            if (e.eEventId == SPEI_END_SR_STREAM) on = false;
+            if (e.eEventId == SPEI_END_SR_STREAM) on = !source->ended();
             if (e.elParamType != SPET_LPARAM_IS_OBJECT) continue;
             ComPtr<ISpRecoResult> r; r.Attach((ISpRecoResult*)e.lParam); SPPHRASE* p = nullptr;
             if (FAILED(r->GetPhrase(&p)) || !p) continue;
             Heard h; h.final = e.eEventId == SPEI_RECOGNITION; h.confidence = p->Rule.SREngineConfidence;
             for (ULONG k = 0; k < p->Rule.ulCountOfElements; k++) if (p->pElements[k].pszDisplayText) for (auto& w : split(p->pElements[k].pszDisplayText)) h.words.push_back(w);
-            CoTaskMemFree(p); got(h);
+            CoTaskMemFree(p); voiced = 0; got(h);
         }
         return on;
     }

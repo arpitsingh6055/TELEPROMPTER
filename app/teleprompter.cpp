@@ -288,7 +288,7 @@ static void listenThread(int run, HWND h, ComPtr<voice::Pipe> pipe) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     { voice::Listener l; int seen = -1; if (SUCCEEDED(l.start(pipe.Get()))) for (bool on = true; on && micRun == run;) {
         if (int now = scriptRun; now != seen) { std::vector<std::wstring> w; { std::lock_guard<std::mutex> g(wordLock); w = wordList; } bool ok = !w.empty() && SUCCEEDED(l.listenFor(w)); seen = now; if (micRun == run) listening = ok; }
-        on = l.poll(50, [&](const voice::Heard& x) { auto m = new voice::Heard(x); if (!PostMessageW(h, WM_APP + 14, MAKEWPARAM(run, seen), (LPARAM)m)) delete m; });
+        on = l.poll(50, [&](const voice::Heard& x) { auto m = new voice::Heard(x); if (!PostMessageW(h, WM_APP + 14, MAKEWPARAM(run, seen), (LPARAM)m)) delete m; }); if (on && listening && micRun == run) l.wake(speaking);
     } if (micRun == run) listening = false; }
     CoUninitialize();
 }
