@@ -295,6 +295,8 @@ int main(int argc, char** argv) {
     out("\nHUD area is %d px. Magenta = HUD content visible in the capture. Black = blanked area.\n", HUD_PX);
     g_backdrop = CreateWindowEx(WS_EX_TOPMOST | WS_EX_NOACTIVATE, L"ProbeBackdrop", L"probe-backdrop", WS_POPUP, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), nullptr, nullptr, wc.hInstance, nullptr); show(g_backdrop);
 
+    { HWND w = WindowFromPoint({400, 270}); if (w != g_backdrop) { w = GetAncestor(w, GA_ROOT); wchar_t c[128] = L"", t[128] = L"", e[MAX_PATH] = L"?"; DWORD pid = 0, n = MAX_PATH; GetClassName(w, c, 128); GetWindowText(w, t, 128); GetWindowThreadProcessId(w, &pid); HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid); if (p) QueryFullProcessImageName(p, 0, e, &n);
+      out("\nINVALID MONITOR RESULTS: the test area is covered by class `%ls`, title `%ls`, process `%ls`.\n", c, t, e); } }
     head("A. Window construction against capture path");
     struct V { const char* n; DWORD ex; Render r; } vs[] = {{"plain popup", BASE, GDI}, {"layered, uniform alpha", BASE, LWA}, {"layered, UpdateLayeredWindow", BASE, ULW}, {"DirectComposition, per-pixel alpha", BASE, DCOMP},
         {"layered + transparent (click-through)", BASE | WS_EX_TRANSPARENT, LWA}, {"DirectComposition + transparent", BASE | WS_EX_TRANSPARENT, DCOMP}};
