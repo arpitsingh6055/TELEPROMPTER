@@ -1,0 +1,31 @@
+name: glass
+# Which ways to frosted glass work on test machines without a graphics card, and whether Windows can be told to blur there anyway.
+on:
+  push:
+    paths: ["probe/glass.cpp", ".github/workflows/glass.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  glass:
+    strategy:
+      fail-fast: false
+      matrix: { include: [{ os: windows-2025, arch: x64 }, { os: windows-11-arm, arch: arm64 }] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.arch }}
+          cl /nologo /std:c++17 /EHsc /MT /DUNICODE /D_UNICODE probe\glass.cpp /Fe:glass.exe
+      - name: Look
+        shell: pwsh
+        run: |
+          package\quiet.ps1
+          "GLASS as the machine is"; .\glass.exe
+          reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" /v EnableTransparency /t REG_DWORD /d 1 /f
+          reg add "HKLM\SOFTWARE\Microsoft\Windows\Dwm" /v ForceEffectMode /t REG_DWORD /d 2 /f
+          Stop-Process -Name dwm -Force; Start-Sleep 5
+          "GLASS effects forced"; .\glass.exe

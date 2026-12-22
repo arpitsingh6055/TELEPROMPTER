@@ -749,7 +749,7 @@ static void jump(int dir) {
 static void step(int dir) {      // to the next or previous point or heading
     float best = dir > 0 ? A.layoutH : 0; for (auto p : A.stops) { float y = posY(p); if (dir > 0 && y > A.target + 2) { best = y; break; } if (dir < 0 && y < A.target - 2) best = y; } A.target = best; A.dirty = true;
 }
-static void readChapters() { if (chaptersRead || !script) return; chaptersRead = true; chapters.clear(); for (size_t i = 0; i < A.sections.size(); i++) chapters.push_back({posY(A.sections[i].pos) / A.layoutH, (int)i}); }
+static void readChapters() { if (chaptersRead || !script) return; chaptersRead = true; chapters.clear(); for (size_t i = 0; i < A.sections.size(); i++) if (!i || A.sections[i].pos != A.sections[i - 1].pos) chapters.push_back({posY(A.sections[i].pos) / A.layoutH, (int)i}); }
 static std::wstring chapterAt(float f) { readChapters(); std::wstring n; for (auto& c : chapters) if (c.first <= f + .001f && (size_t)c.second < A.sections.size()) n = A.sections[c.second].name; return n; }
 static void seekTo(float x) { if (concealed()) return; A.target = std::clamp((x - SEEK_X) / (W() - 2 * SEEK_X), 0.f, 1.f) * A.layoutH; A.dirty = true; }
 static void skip(int dir) { if (A.byPoint) step(dir); else if (A.sections.size() > 1) jump(dir); else scrollBy(dir * A.size * 1.42f * 3); }      // the next point, or section, or a few lines
@@ -1116,7 +1116,7 @@ static void bubble(const std::wstring& t, float cx, float y, float w, float ther
 static void drawTip(float w, float h) {      // says what a button does, next to the button and not at the other end of the window
     static Id last; static std::wstring t; if (A.hover != last) { last = A.hover; motion::set(TIP_, 0); } bool wait = GetTickCount64() - A.hoverAt < 430; if (A.press || A.hover == BODY || A.hover == NONE || wait) return; t = hintFor(A.hover);
     if (A.hover == SEEK) { t = chapterAt(std::clamp((A.mouse.x - SEEK_X) / (w - 2 * SEEK_X), 0.f, 1.f)); if (concealed() || t.empty()) return; } if (t.empty()) return;
-    for (auto& q : A.hits) if (q.id == A.hover) { float y = q.r.bottom + 6, k = motion::to(TIP_, 1, .26f, .1f); bool above = y + 30 > h - 4; if (above) y = q.r.top - 34; bubble(t, A.hover == SEEK ? A.mouse.x : mid(q.r).x, y, w, k, above ? 6.f : -6.f); return; }
+    for (auto& q : A.hits) if (q.id == A.hover) { float y = q.r.bottom + 6, k = motion::to(TIP_, 1, .26f, .1f); bool above = y + 30 > h - 4 || A.hover == SEEK; if (above) y = q.r.top - 34; bubble(t, A.hover == SEEK ? A.mouse.x : mid(q.r).x, y, w, k, above ? 6.f : -6.f); return; }
 }
 static void drawToast(float w, float bottom) {
     static std::wstring t; bool on = GetTickCount64() < A.toastEnd; if (on && t != A.toast) { t = A.toast; } float k = motion::to(HUD_, on ? 1.f : 0.f, .36f, .18f); if (k > .01f && !t.empty()) bubble(t, w / 2, bottom - 36, w, k, 16);
@@ -1172,7 +1172,7 @@ static void skipSign(D2D1_POINT_2F c, int dir, ID2D1Brush* b) { float d = (float
 static void drawSeek(float w, float y, float strength) {      // how far the script is, in pieces: one for each section. Press or drag to go there
     float x0 = SEEK_X, x1 = w - SEEK_X, done = std::clamp(A.scroll / A.layoutH, 0.f, 1.f), big = motion::to(SEEKING, A.hover == SEEK || A.press == SEEK ? 1.f : 0.f, .26f, .2f), t = 1.6f + 1.3f * big, at = x0 + done * (x1 - x0); A.hits.push_back({SEEK, D2D1::RectF(x0 - 8, y - 7, x1 + 8, y + 8)}); readChapters();
     auto piece = [&](float a, float b, bool lit) { if (b - a < .5f) return; auto r = D2D1::RectF(a, y - t, b, y + t); dc->FillRoundedRectangle(round(r, std::min(t, (b - a) / 2)), lit ? fill(D2D1::RectF(x0, y - t, x1, y + t), strength) : fg(.16f * strength)); };
-    std::vector<float> cut{0}; if (!concealed()) for (auto& c : chapters) if (c.first > .005f && (c.first - cut.back()) * (x1 - x0) > 14) cut.push_back(c.first); cut.push_back(1);
+    std::vector<float> cut{0}; if (!concealed()) for (auto& c : chapters) if (&c != &chapters[0] && (c.first - cut.back()) * (x1 - x0) > 14) cut.push_back(c.first); cut.push_back(1);
     for (size_t i = 0; i + 1 < cut.size(); i++) { float a = x0 + cut[i] * (x1 - x0) + (i ? 1.5f : 0), b = x0 + cut[i + 1] * (x1 - x0) - (i + 2 < cut.size() ? 1.5f : 0); piece(a, b, false); piece(a, std::min(b, at), true); }
     if (big > .02f) { float r = 6.5f * std::min(big, 1.15f); auto c = D2D1::Point2F(at, y); dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(at, y + 1), r + .5f, r + .5f), ink(0, 0, 0, .25f)); dc->FillEllipse(D2D1::Ellipse(c, r, r), ink(1, 1, 1)); }
 }
