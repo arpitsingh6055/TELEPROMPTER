@@ -149,9 +149,10 @@ static bool readFile(const std::wstring& p, std::wstring& out, FILETIME* ft) {
     out.resize(k); if (k) MultiByteToWideChar(cp, 0, b.data() + o, (int)(n - o), &out[0], k); return true;
 }
 static bool writeFile(const std::wstring& p, const std::wstring& t) {
+    static std::map<std::wstring, std::wstring> last; if (auto i = last.find(p); i != last.end() && i->second == t && GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) return true;      // settings are saved on every click, the script only when it changed
     int k = WideCharToMultiByte(CP_UTF8, 0, t.data(), (int)t.size(), nullptr, 0, nullptr, nullptr); std::string b(k, 0); if (k) WideCharToMultiByte(CP_UTF8, 0, t.data(), (int)t.size(), &b[0], k, nullptr, nullptr);
     std::wstring part = p + L".part"; HANDLE f = CreateFileW(part.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr); if (f == INVALID_HANDLE_VALUE) return false;
-    DWORD n = 0; bool ok = WriteFile(f, b.data(), (DWORD)b.size(), &n, nullptr) && n == b.size() && FlushFileBuffers(f); CloseHandle(f); return ok && MoveFileExW(part.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING);      // the old text survives a crash or a full disk
+    DWORD n = 0; bool ok = WriteFile(f, b.data(), (DWORD)b.size(), &n, nullptr) && n == b.size(); CloseHandle(f); if (ok) ok = MoveFileExW(part.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING) != 0; if (ok) last[p] = t; return ok;      // the old text survives a crash of the app or a full disk
 }
 static void leaveSlides(bool restore); static float posY(UINT32 pos); static void insertText(const std::wstring& t); static void remember(const std::wstring& old); static void finishWrite(); static bool commit();
 // Word, PDF and similar files are read with the text reader Windows itself uses to index them, on a worker thread. The file is only read.
