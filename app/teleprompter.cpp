@@ -117,7 +117,8 @@ static Parsed parse(const std::wstring& raw) {
             size_t k = line.find_first_not_of(L"# "); line = k == std::wstring::npos ? L"" : line.substr(k);
             P.sections.push_back({at, line}); P.ranges.push_back({at, (UINT32)line.size(), HEADS}); P.stops.push_back(at);
         } else {
-            size_t dot = bulletAt(line), c = 0; int before = P.words; if (dot != std::wstring::npos) { line[dot] = L'\u2022'; P.ranges.push_back({at + (UINT32)dot, 1, DOTS_}); P.stops.push_back(at); P.points++; c = dot + 1; }
+            size_t dot = bulletAt(line), c = 0; if (dot != std::wstring::npos && line.find_first_not_of(L" \t", dot + 1) == std::wstring::npos) { line.clear(); dot = std::wstring::npos; }      // a point that was not written yet
+            int before = P.words; if (dot != std::wstring::npos) { line[dot] = L'\u2022'; P.ranges.push_back({at + (UINT32)dot, 1, DOTS_}); P.stops.push_back(at); P.points++; c = dot + 1; }
             bool in = false, cue = false; size_t cs = 0;
             for (; c < line.size(); c++) {
                 if (line[c] == L'[') { cue = true; cs = c; } if (line[c] == L']' && cue) { cue = false; P.ranges.push_back({at + (UINT32)cs, (UINT32)(c - cs + 1), CUES}); in = false; continue; }
@@ -529,7 +530,7 @@ static void registerKeys(bool typing = false) {      // while you type, only hid
 struct Step { std::wstring text; UINT32 caret, anchor; };
 static struct {
     std::wstring text; UINT32 caret = 0, anchor = 0; float scroll = 0, goal = -1; bool deck = false, edited = false, unsaved = false; std::vector<Step> undo, redo; std::wstring stackOf;
-    int kind = 0; UINT32 at = 0; ULONGLONG when = 0, blink = 0, click = 0; int clicks = 0; POINT where{}; Parsed count; ComPtr<IDWriteTextLayout> lay; std::vector<std::wstring> heads;
+    int kind = 0; UINT32 at = 0; ULONGLONG when = 0, blink = 0, click = 0; int clicks = 0; bool fromTop = true; POINT where{}; Parsed count; ComPtr<IDWriteTextLayout> lay; std::vector<std::wstring> heads;
 } E;
 static const float WRITE_SIZE = 18, WRITE_LINE = 26;
 static float writeTop() { return BAR + 10; }
@@ -632,7 +633,7 @@ static void seedDeck(int slide) {
     if (E.text != was) { E.undo.clear(); E.redo.clear(); } E.caret = E.anchor = (UINT32)at; E.scroll = 0; layoutText(); if (at) { E.scroll = 1e6f; size_t s = lineStart(at); for (auto& h : headLines()) if (h.first <= at) s = h.first; E.scroll = 0; scrollText(spot((UINT32)s).y); showCaret(); }
 }
 static void beginWrite() {
-    if (A.writing || concealed()) return; A.playing = false; A.count = 0; A.panel = A.hover = NONE; A.writing = true; A.toastEnd = 0; protect();
+    if (A.writing || concealed()) return; A.playing = false; A.count = 0; A.panel = A.hover = NONE; A.writing = true; A.toastEnd = 0; E.fromTop = A.scroll <= 1; protect();
     if (A.slides && !D.cards.empty()) { seedDeck(A.slide); E.edited = false; }
     else {
         if (!E.stackOf.empty()) { E.undo.clear(); E.redo.clear(); E.stackOf.clear(); } E.deck = E.edited = E.unsaved = false; E.kind = 0; E.heads.clear(); std::wstring raw = A.slides ? A.ownRaw : A.raw; if (raw == SAMPLE) raw.clear(); E.text.clear(); for (auto c : raw) if (c != L'\r') E.text += c;
@@ -644,7 +645,7 @@ static void beginWrite() {
 static void finishWrite() {
     if (!A.writing) return; commit(); A.writing = false; A.hover = NONE; size_t line = std::count(E.text.begin(), E.text.begin() + E.caret, L'\n'); bool blank = E.text.find_first_not_of(L" \n\t") == std::wstring::npos;
     if (E.deck) { if (E.edited) { setScript(deckScript()); if (A.slide && A.slide <= (int)A.sections.size()) A.scroll = A.target = posY(A.sections[A.slide - 1].pos); } if (E.edited && !onDisk(D.name)) toast(L"Save your deck in PowerPoint to keep these points"); }
-    else if (A.slides) leaveSlides(true); else if (E.edited) { setScript(blank ? SAMPLE : E.text); if (!blank && line < A.lines.size()) A.scroll = A.target = std::min(posY(A.lines[line]), A.layoutH); }
+    else if (A.slides) leaveSlides(true); else if (E.edited) { setScript(blank ? SAMPLE : E.text); if (!blank && !E.fromTop && line < A.lines.size()) A.scroll = A.target = std::min(posY(A.lines[line]), A.layoutH); }
     E.lay.Reset(); registerKeys(false); SetWindowLongPtrW(A.h, GWL_EXSTYLE, GetWindowLongPtrW(A.h, GWL_EXSTYLE) | WS_EX_NOACTIVATE); if (GetForegroundWindow() == A.h && IsWindow(A.before)) SetForegroundWindow(A.before); A.before = nullptr;
     DWORD a = 0; if (!A.visibleMode && (!GetWindowDisplayAffinity(A.h, &a) || a != WDA_EXCLUDEFROMCAPTURE)) protect(); A.dirty = true;
 }
@@ -655,7 +656,7 @@ static void writeAct(Id id) {
     switch (id) {
     case DONE: finishWrite(); break; case HEADING: mark(L"# "); break; case BULLET: mark(L"- "); break; case CUE: if (lo() != hi()) replace(lo(), hi(), L"[" + E.text.substr(lo(), hi() - lo()) + L"]"); else replace(lo(), hi(), L"[pause]"); break;
     case FRESH: backup(E.text); replace(0, (UINT32)E.text.size(), L""); break; case UNDO: travel(E.undo, E.redo); break; case REDO: travel(E.redo, E.undo); break;
-    case TALK: case REPORT: if (replace(0, (UINT32)E.text.size(), id == TALK ? OUTLINE_TALK : OUTLINE_REPORT)) { E.caret = E.anchor = 0; nextBlank(false); toast(L"Type over the amber text. Tab goes to the next one"); } break;
+    case TALK: case REPORT: if (replace(0, (UINT32)E.text.size(), id == TALK ? OUTLINE_TALK : OUTLINE_REPORT)) { E.caret = E.anchor = 0; E.scroll = 0; nextBlank(false); toast(L"Type over the amber text. Tab goes to the next one"); } break;
     case DECK: commit(); if (!A.slides) setSlides(true); break; default: break;
     }
 }
