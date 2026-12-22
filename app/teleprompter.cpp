@@ -47,7 +47,7 @@ using Microsoft::WRL::ComPtr;
 #endif
 
 // ---------- state ----------
-enum Id { NONE, RESET, FONT, OPACITY, SPEED, PLAY, PASTE, SNAP, LOCK, HIDE, CLOSE, SLIDER, ACK, DRAG, SIZE_R, SIZE_B, SIZE_RB, BODY,
+enum Id { NONE, RESET, FONT, OPACITY, SPEED, PLAY, PASTE, SNAP, LOCK, HIDE, CLOSE, SLIDER, DRAG, SIZE_R, SIZE_B, SIZE_RB, BODY,
     SLIDER2, LEFT_, CENTER_, RIGHT_, MIRROR, FLIP, VOICE, SLIDES, CDOWN, INK0, INK4 = INK0 + 4, PAPER0, PAPER3 = PAPER0 + 3,
     WRITE, DONE, HEADING, BULLET, CUE, FRESH, UNDO, REDO, EDIT, TALK, REPORT, DECK };
 enum Shield { UNKNOWN, HIDDEN, VISIBLE };
@@ -64,15 +64,23 @@ struct Tint { const wchar_t* name; float r, g, b; };
 static const Tint INKS[5] = {{L"White", 1, 1, 1}, {L"Yellow", 1, .93f, .55f}, {L"Mint", .66f, .97f, .80f}, {L"Sky", .66f, .84f, 1}, {L"Pink", 1, .84f, .89f}};
 static const Tint PAPERS[4] = {{L"Slate", .047f, .055f, .075f}, {L"Black", 0, 0, 0}, {L"Navy", .02f, .045f, .13f}, {L"Plum", .075f, .03f, .09f}};
 
+// The app has no way to show itself in captures. The tests need one to prove that their cameras work, so they build a
+// second program from this file with CAPTURE_CONTROL defined. In the app these are constants and the code behind them is gone.
+#ifdef CAPTURE_CONTROL
+static bool showInCaptures = false, pretendDuplicated = false;
+#else
+static constexpr bool showInCaptures = false, pretendDuplicated = false;
+#endif
+
 static struct {
-    HWND h; UINT dpi = 96; bool visibleMode = false, test = false;
+    HWND h; UINT dpi = 96; bool test = false;
     float size = 30, alpha = 0.82f, wpm = 130;
     std::wstring raw, text, path; FILETIME stamp{}; int words = 0;
     std::vector<Section> sections; std::vector<Range> ranges; std::vector<UINT32> lines, stops; int points = 0; bool byPoint = false;      // lines: where each line of raw starts in text; stops: headings and points
     float scroll = 0, target = 0, layoutH = 1; bool playing = false, started = false; double elapsed = 0;
     bool locked = false, hidden = false; Id panel = NONE, hover = NONE, press = NONE;
     Shield shield = UNKNOWN; int phase = 0, seen = 0, unseen = 0; bool flagOk = false;
-    bool mirrored = false, remote = false, ack = false;
+    bool mirrored = false, remote = false;
     std::wstring toast; ULONGLONG toastEnd = 0;
     std::vector<Hit> hits; POINT grab{}; RECT grabRect{}; bool dirty = true;
     D2D1_POINT_2F dot{};
@@ -90,7 +98,7 @@ static std::wstring uiFont, iconFont;
 static float W() { RECT r; GetClientRect(A.h, &r); return r.right * 96.f / A.dpi; }
 static float H() { RECT r; GetClientRect(A.h, &r); return r.bottom * 96.f / A.dpi; }
 static void toast(const std::wstring& t) { A.toast = t; A.toastEnd = GetTickCount64() + 2600; A.dirty = true; }
-static bool concealed() { return !A.visibleMode && (!A.flagOk || A.shield == VISIBLE || ((A.mirrored || A.remote) && !A.ack)); }
+static bool concealed() { return A.mirrored || A.remote || (!showInCaptures && (!A.flagOk || A.shield == VISIBLE)); }
 
 // ---------- script ----------
 static const wchar_t* SAMPLE =
@@ -206,7 +214,8 @@ static void onPaste(bool open, std::wstring* p) {
 static void save() {
     if (A.writing) commit();
     std::wstring f = dataDir() + L"\\settings.ini"; RECT r; GetWindowRect(A.h, &r); wchar_t b[128];
-    auto put = [&](const wchar_t* k, const wchar_t* v) { WritePrivateProfileStringW(L"hud", k, v, f.c_str()); };
+    static std::map<std::wstring, std::wstring> saved;      // each write goes to the disk, so write only what changed
+    auto put = [&](const wchar_t* k, const wchar_t* v) { auto it = saved.find(k); if (it != saved.end() && it->second == v) return; if (WritePrivateProfileStringW(L"hud", k, v, f.c_str())) saved[k] = v; };
     swprintf(b, 128, L"%ld %ld %ld %ld", r.left, r.top, r.right - r.left, r.bottom - r.top); put(L"rect", b);
     swprintf(b, 128, L"%d", (int)A.size); put(L"size", b); swprintf(b, 128, L"%d", (int)std::lround(A.alpha * 100)); put(L"opacity", b); swprintf(b, 128, L"%d", (int)A.wpm); put(L"wpm", b);
     const struct { const wchar_t* k; int v; } more[] = {{L"margin", (int)A.margin}, {L"length", (int)A.length}, {L"align", A.align}, {L"ink", A.inkId}, {L"paper", A.paperId}, {L"mirror", A.mirror}, {L"flip", A.flip}, {L"countdown", A.countdown}};
@@ -216,7 +225,9 @@ static void save() {
 
 // ---------- capture protection ----------
 static void protect() {
-    if (A.visibleMode) { SetWindowDisplayAffinity(A.h, WDA_NONE); A.flagOk = false; return; }
+#ifdef CAPTURE_CONTROL
+    if (showInCaptures) { SetWindowDisplayAffinity(A.h, WDA_NONE); A.flagOk = false; return; }
+#endif
     DWORD a = 0; SetWindowDisplayAffinity(A.h, WDA_EXCLUDEFROMCAPTURE); A.flagOk = GetWindowDisplayAffinity(A.h, &a) && a == WDA_EXCLUDEFROMCAPTURE;
 }
 static const D2D1_COLOR_F DOTS[3][2] = {{{.60f, .64f, .70f, 1}, {.52f, .56f, .62f, 1}}, {{.24f, .86f, .60f, 1}, {.20f, .76f, .52f, 1}}, {{1, .36f, .34f, 1}, {.88f, .28f, .26f, 1}}};
@@ -230,19 +241,19 @@ static void checkCapture() {
             auto& d = DOTS[A.shield][A.phase]; auto near8 = [](float f, int v) { return std::abs((int)std::lround(f * 255) - v) <= 7; }; bool match = near8(d.r, GetRValue(c)) && near8(d.g, GetGValue(c)) && near8(d.b, GetBValue(c));
             if (match) { A.seen++; A.unseen = 0; } else { A.unseen++; A.seen = 0; }
             Shield was = A.shield; if (A.seen >= 2) A.shield = VISIBLE; else if (A.unseen >= 2) A.shield = HIDDEN;
-            if (was != A.shield) { A.seen = A.unseen = 0; if (A.shield == VISIBLE && !A.visibleMode) { protect(); A.playing = false; } }
+            if (was != A.shield) { A.seen = A.unseen = 0; if (A.shield == VISIBLE && !showInCaptures) { protect(); A.playing = false; } }
         }
     }
     A.phase ^= 1; A.dirty = true;
 }
 static void checkDisplays() {
-    UINT32 np = 0, nm = 0; bool mir = false;
+    UINT32 np = 0, nm = 0; bool mir = pretendDuplicated;
     if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) == ERROR_SUCCESS && np) {
         std::vector<DISPLAYCONFIG_PATH_INFO> p(np); std::vector<DISPLAYCONFIG_MODE_INFO> m(nm);
         if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, p.data(), &nm, m.data(), nullptr) == ERROR_SUCCESS)
             for (UINT32 i = 0; i < np; i++) for (UINT32 j = i + 1; j < np; j++) { auto &a = p[i].sourceInfo, &b = p[j].sourceInfo; if (a.id == b.id && a.adapterId.LowPart == b.adapterId.LowPart && a.adapterId.HighPart == b.adapterId.HighPart) mir = true; }
     }
-    bool rem = GetSystemMetrics(SM_REMOTESESSION) != 0; if (mir != A.mirrored || rem != A.remote) { A.mirrored = mir; A.remote = rem; A.ack = false; A.dirty = true; }
+    bool rem = GetSystemMetrics(SM_REMOTESESSION) != 0; if (mir != A.mirrored || rem != A.remote) { A.mirrored = mir; A.remote = rem; if (mir || rem) A.playing = false; A.dirty = true; }
 }
 
 // ---------- voice pacing ----------
@@ -364,7 +375,7 @@ static float slideEnd() { return A.slides && A.slide && A.slide < (int)A.section
 static void clickThrough(bool on) {
     LONG_PTR ex = GetWindowLongPtrW(A.h, GWL_EXSTYLE); const LONG_PTR bits = WS_EX_LAYERED | WS_EX_TRANSPARENT;
     SetWindowLongPtrW(A.h, GWL_EXSTYLE, on ? ex | bits : ex & ~bits); if (on) SetLayeredWindowAttributes(A.h, 0, 255, LWA_ALPHA);
-    DWORD a = 0; if (!A.visibleMode && (!GetWindowDisplayAffinity(A.h, &a) || a != WDA_EXCLUDEFROMCAPTURE)) protect();
+    DWORD a = 0; if (!showInCaptures && (!GetWindowDisplayAffinity(A.h, &a) || a != WDA_EXCLUDEFROMCAPTURE)) protect();
 }
 static void setLock(bool on) { finishWrite(); A.locked = on; A.panel = A.hover = A.press = NONE; clickThrough(on || A.hidden); if (!on) toast(L"Unlocked"); A.dirty = true; }
 static void setHidden(bool on) { finishWrite(); A.hidden = on; A.panel = A.hover = A.press = NONE; clickThrough(on || A.locked); A.seen = A.unseen = 0; A.dirty = true; }
@@ -403,7 +414,7 @@ static void writeAct(Id id);
 static void act(Id id) {
     switch (id) {
     case RESET: reset(); break; case PLAY: play(); break; case PASTE: paste(); break; case SNAP: snap(); break; case LOCK: setLock(true); break; case HIDE: setHidden(true); break;
-    case CLOSE: DestroyWindow(A.h); break; case ACK: A.ack = true; break; case FONT: case OPACITY: case SPEED: A.panel = A.panel == id ? NONE : id; break;
+    case CLOSE: DestroyWindow(A.h); break; case FONT: case OPACITY: case SPEED: A.panel = A.panel == id ? NONE : id; break;
     case LEFT_: case CENTER_: case RIGHT_: A.align = id - LEFT_; buildLayout(); break; case MIRROR: A.mirror = !A.mirror; break; case FLIP: A.flip = !A.flip; break;
     case VOICE: setVoice(!A.voice); break; case SLIDES: setSlides(!A.slides); break; case CDOWN: A.countdown = !A.countdown; break; default: if (id >= WRITE) writeAct(id); break;
     }
@@ -497,9 +508,8 @@ static void draw() {
         }
         if (!A.writing) A.hits.push_back({BODY, D2D1::RectF(8, top, w - 8, bottom)});
         if (concealed()) {
-            std::wstring n = !A.flagOk ? L"This version of Windows cannot hide the window from screen capture, so the script is not shown." : A.shield == VISIBLE ? L"This window is showing up in a screen capture, so the script is not shown." : A.mirrored ? L"This display is duplicated. A projector or capture card shows everything on it, including this window." : L"This is a remote session. The person at the other end may see this window.";
-            bool can = A.flagOk && A.shield != VISIBLE; float my = (top + bottom) / 2; label(n, fNotice.Get(), D2D1::RectF(PAD + 10, my - 64, w - PAD - 10, my + 12), white(1));
-            if (can) { auto r = D2D1::RectF(w / 2 - 78, my + 20, w / 2 + 78, my + 52); A.hits.push_back({ACK, r}); dc->FillRoundedRectangle(D2D1::RoundedRect(r, 8, 8), white(A.hover == ACK ? .26f : .16f)); label(L"Show it anyway", fUiBold.Get(), r, white(1)); }
+            std::wstring n = !A.flagOk ? L"This version of Windows cannot hide the window from screen capture, so the script is not shown." : A.shield == VISIBLE ? L"This window is showing up in a screen capture, so the script is not shown." : A.mirrored ? L"This display is duplicated, so the script is not shown. Press Windows+P and choose Extend to read it here." : L"This is a remote session, so the script is not shown. Whoever is at the other end could see it.";
+            float my = (top + bottom) / 2; label(n, fNotice.Get(), D2D1::RectF(PAD + 10, my - 64, w - PAD - 10, my + 12), white(1));
         } else if (A.writing) drawEditor(w, top, bottom);
         else if (script && bottom - top > 40) {
             float lh = A.size * 1.42f, ry = top + 12 + (bottom - top) * .10f; dc->PushAxisAlignedClip(D2D1::RectF(0, top + 1, w, bottom), D2D1_ANTIALIAS_MODE_ALIASED); const Tint& tc = INKS[A.inkId]; float dim = A.inkId ? .96f : .74f;
@@ -514,7 +524,7 @@ static void draw() {
         std::wstring left; if (GetTickCount64() < A.toastEnd) left = A.toast; else if (auto* t = hintFor(A.hover)) left = t; else if (A.locked) left = L"Locked. Clicks pass through. Ctrl+Alt+L unlocks";
         else if (A.playing && A.holding) left = L"End of this slide's notes. Next slide continues"; else if (A.playing && A.voice && !speaking) left = L"Waiting for your voice";
         else if (A.writing) left = writeStatus();
-        else left = A.visibleMode ? L"Demo mode: this window can be captured" : A.shield == HIDDEN ? L"Not in screen capture" : A.shield == VISIBLE ? L"Visible in screen capture" : L"Checking screen capture";
+        else left = showInCaptures ? L"Test build: this window can be captured" : A.shield == HIDDEN ? L"Not in screen capture" : A.shield == VISIBLE ? L"Visible in screen capture" : L"Checking screen capture";
         label(left, fUi.Get(), D2D1::RectF(bar ? 20.f : 42.f, h - FOOT - 2, w - 230, h - 4), white(.82f));
         double leftS = talkSeconds() * (1 - std::clamp(A.scroll / A.layoutH, 0.f, 1.f)); wchar_t lb[40]; double behind = A.elapsed - std::clamp(A.scroll / A.layoutH, 0.f, 1.f) * A.length * 60; if (A.length >= 1 && A.started && std::fabs(behind) >= 5) swprintf(lb, 40, L"%ls %ls   %ls left", clock(std::fabs(behind)).c_str(), behind > 0 ? L"behind" : L"ahead", clock(leftS).c_str()); else swprintf(lb, 40, L"%ls left", clock(leftS).c_str()); if (A.writing) swprintf(lb, 40, L"%ls", writeCount().c_str()); else if (A.byPoint && A.length < 1) swprintf(lb, 40, L"Point %d of %d", pointNow(), A.points); fUi->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING); label(lb, fUi.Get(), D2D1::RectF(w - 226, h - FOOT - 2, w - 24, h - 4), white(.82f)); fUi->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         float pw = A.writing ? 0 : (w - 40) * std::clamp(A.scroll / A.layoutH, 0.f, 1.f); dc->FillRectangle(D2D1::RectF(20, bottom, w - 20, bottom + 1), white(.10f)); if (pw > 1) dc->FillRectangle(D2D1::RectF(20, bottom, 20 + pw, bottom + 1.5f), ink(1, .78f, .38f));
@@ -657,7 +667,7 @@ static void finishWrite() {
     if (E.deck) { if (E.edited) { setScript(deckScript()); if (A.slide && A.slide <= (int)A.sections.size()) A.scroll = A.target = posY(A.sections[A.slide - 1].pos); } if (E.edited && !onDisk(D.name)) toast(L"Save your deck in PowerPoint to keep these points"); }
     else if (A.slides) leaveSlides(true); else if (E.edited) { setScript(blank ? SAMPLE : E.text); if (!blank && !E.fromTop && line < A.lines.size()) A.scroll = A.target = std::min(posY(A.lines[line]), A.layoutH); }
     E.lay.Reset(); registerKeys(false); SetWindowLongPtrW(A.h, GWL_EXSTYLE, GetWindowLongPtrW(A.h, GWL_EXSTYLE) | WS_EX_NOACTIVATE); if (GetForegroundWindow() == A.h && IsWindow(A.before)) { SetForegroundWindow(A.before); stayOnTop(); SetTimer(A.h, 3, 60, nullptr); } A.before = nullptr;
-    DWORD a = 0; if (!A.visibleMode && (!GetWindowDisplayAffinity(A.h, &a) || a != WDA_EXCLUDEFROMCAPTURE)) protect(); A.dirty = true;
+    DWORD a = 0; if (!showInCaptures && (!GetWindowDisplayAffinity(A.h, &a) || a != WDA_EXCLUDEFROMCAPTURE)) protect(); A.dirty = true;
 }
 static const wchar_t* OUTLINE_TALK = L"# Opening\n- [the one thing they should remember]\n- [why it matters to them today]\n\n# First point\n- [the point in one sentence]\n- [an example or a number]\n\n# Second point\n- [the point in one sentence]\n- [an example or a number]\n\n# Third point\n- [the point in one sentence]\n- [an example or a number]\n\n# Close\n- [the one thing again]\n- [what you want them to do]\n";
 static const wchar_t* OUTLINE_REPORT = L"# The question\n- [what the report set out to answer]\n- [who asked, and what they will decide]\n\n# What we found\n- [the main finding in one sentence]\n- [the number that shows it]\n\n# How we know\n- [the data or people behind it]\n- [what we could not check]\n\n# What we recommend\n- [the recommendation]\n- [what it costs and what it brings]\n\n# Next step\n- [who does what, by when]\n";
@@ -742,7 +752,9 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_APP + 6: if (!A.test) break; return wp == 0 ? A.slide : wp == 1 ? (int)A.wpm : wp == 2 ? A.voice | A.slides << 1 | A.mirror << 2 | A.flip << 3 | A.align << 4 | A.inkId << 8 | A.paperId << 12 : wp == 3 ? (int)A.sections.size() : wp == 4 ? (int)posY(A.slide ? A.sections[A.slide - 1].pos : 0) : wp == 5 ? (int)slideEnd() : wp == 6 ? A.holding : wp == 7 ? (int)A.target : editorState((int)wp);
     case WM_APP + 4: return A.test ? A.words : 0;
     case WM_APP + 7: return A.test ? editorChar((UINT)wp) : 0;      // the test reads the typed text back one character at a time
-    case WM_APP + 3: if (A.test) SetWindowDisplayAffinity(h, WDA_NONE); return 0;      // simulates Windows dropping the protection
+#ifdef CAPTURE_CONTROL
+    case WM_APP + 3: SetWindowDisplayAffinity(h, WDA_NONE); return 0;      // simulates Windows dropping the protection
+#endif
     case WM_APP + 2: if (!A.test) break; for (auto& t : A.hits) if (t.id == (Id)wp) { POINT p{(LONG)((t.r.left + t.r.right) / 2 / s), (LONG)((t.r.top + t.r.bottom) / 2 / s)}; ClientToScreen(h, &p); return MAKELRESULT(p.x, p.y); } return 0;
     case WM_CLOSE: DestroyWindow(h); return 0;
     case WM_QUERYENDSESSION: save(); return TRUE;
@@ -753,7 +765,14 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
 
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
     CreateMutexW(nullptr, FALSE, L"Local\\TeleprompterHud"); if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
-    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); std::wstring file; int n; LPWSTR* av = CommandLineToArgvW(GetCommandLineW(), &n); for (int i = 1; i < n; i++) if (!wcscmp(av[i], L"--visible")) A.visibleMode = true; else file = av[i]; LocalFree(av);
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); std::wstring file; int n; LPWSTR* av = CommandLineToArgvW(GetCommandLineW(), &n); for (int i = 1; i < n; i++) {
+#ifdef CAPTURE_CONTROL
+        if (!wcscmp(av[i], L"--visible")) { showInCaptures = true; continue; }
+        if (!wcscmp(av[i], L"--duplicated")) { pretendDuplicated = true; continue; }
+#endif
+        file = av[i];
+    }
+    LocalFree(av);
     A.test = GetEnvironmentVariableW(L"TELEPROMPTER_TEST", nullptr, 0) != 0;
     std::wstring ini = dataDir() + L"\\settings.ini"; auto num = [&](const wchar_t* k, int d) { return (float)GetPrivateProfileIntW(L"hud", k, d, ini.c_str()); };
     A.size = std::clamp(num(L"size", 30), TEXT_MIN, TEXT_MAX); A.alpha = std::clamp(num(L"opacity", 82) / 100, ALPHA_MIN, 1.f); A.wpm = std::clamp(num(L"wpm", 130), WPM_MIN, WPM_MAX);

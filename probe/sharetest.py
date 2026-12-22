@@ -4,7 +4,7 @@ browser: Chrome or Edge calls getDisplayMedia, the call Google Meet and the web 
          picture over a WebRTC connection. The page compares every frame with a baseline, both as captured and as decoded by the receiver.
 obs:     OBS Studio records the display. Lossless pictures of its scene and frames decoded from the recording are compared with a baseline.
 
-The same app started with --visible is the positive control. A blinking square in a corner of the test deck proves that the
+control.exe --visible, the same source built with CAPTURE_CONTROL, is the positive control. A blinking square in a corner of the test deck proves that the
 stream is live; that corner is left out of the comparison.
 """
 import base64, ctypes, http.server, io, json, os, pathlib, subprocess, sys, threading, time
@@ -47,8 +47,8 @@ def clear_desk():
 
 
 class App:
-    def __init__(self, *args):
-        self.process = subprocess.Popen(["teleprompter.exe", *args]); self.window = None
+    def __init__(self, *args, exe="teleprompter.exe"):
+        self.process = subprocess.Popen([exe, *args]); self.window = None
         for _ in range(100):
             self.window = user32.FindWindowW("TeleprompterHud", None)
             if self.window: break
@@ -121,7 +121,7 @@ def browser(channel, target):
 
         def picture(tag): (SHOTS / f"share_{channel}_{target}_{tag}.png").write_bytes(base64.b64decode(page.evaluate("shot('received')")))
 
-        look("no app, noise floor", 3); app = App("--visible"); look("**positive control**, protection off" if target == "screen" else "protection off: a window share holds only that window", want="visible" if target == "screen" else "clean"); picture("control"); app.close()
+        look("no app, noise floor", 3); app = App("--visible", exe="control.exe"); look("**positive control**, protection off" if target == "screen" else "protection off: a window share holds only that window", want="visible" if target == "screen" else "clean"); picture("control"); app.close()
         look("app closed, back to baseline"); app = App(); app.use(look); app.click("play"); time.sleep(1); picture("protected"); own = app.shield(); app.close()
         out(f"\nThe app's own check while shared: {'not in capture' if own == 1 else own}. {ok(own == 1)}"); b.close()
 
@@ -174,8 +174,8 @@ def obs():
             while time.time() < end: a = grab(); worst = max(worst, changed(a, base)); beats.add(beat(a)); n += 1; time.sleep(.13)
             out(f"| {state} | {worst} | {n} | {'yes' if len(beats) == 2 else 'NO'} | {ok(len(beats) == 2 and (worst == 0 if want == 'clean' else worst > 50000))} |")
 
-        look("no app, noise floor", 3); app = App("--visible"); look("**positive control**, protection off", want="visible"); Image.fromarray(grab()).save(SHOTS / f"obs_{method}_control.png"); app.close(); look("app closed, back to baseline")
-        call("StartRecord"); time.sleep(2); app = App(); app.use(look); app.click("play"); time.sleep(1); Image.fromarray(grab()).save(SHOTS / f"obs_{method}_protected.png"); app.close(); mark = time.time(); app = App("--visible"); time.sleep(2); app.close(); tail = time.time() - mark
+        look("no app, noise floor", 3); app = App("--visible", exe="control.exe"); look("**positive control**, protection off", want="visible"); Image.fromarray(grab()).save(SHOTS / f"obs_{method}_control.png"); app.close(); look("app closed, back to baseline")
+        call("StartRecord"); time.sleep(2); app = App(); app.use(look); app.click("play"); time.sleep(1); Image.fromarray(grab()).save(SHOTS / f"obs_{method}_protected.png"); app.close(); mark = time.time(); app = App("--visible", exe="control.exe"); time.sleep(2); app.close(); tail = time.time() - mark
         path = call("StopRecord")["outputPath"]; time.sleep(3); raw = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-i", path, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True).stdout
         frames = np.frombuffer(raw, np.uint8).reshape(-1, SH, SW, 3); fps = 10; cut = len(frames) - int((tail + 1.5) * fps); ref = frames[5]
         during = max((changed(f, ref, 48) for f in frames[5:cut]), default=-1); after = max((changed(f, ref, 48) for f in frames[cut:]), default=-1)
@@ -192,6 +192,6 @@ try:
 except Exception as e:
     import traceback; traceback.print_exc(); out(f"Stopped by an error: {e!r}. {ok(False)}")
 finally:
-    subprocess.run(["taskkill", "/f", "/im", "teleprompter.exe"], capture_output=True); deck.kill()
+    subprocess.run(["taskkill", "/f", "/im", "teleprompter.exe", "/im", "control.exe"], capture_output=True); deck.kill()
 out(f"\n{'FAILED' if fails else 'PASSED'}: {fails} failed checks.\n\nShare test finished.")
 os._exit(1 if fails else 0)
