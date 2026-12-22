@@ -1,9 +1,9 @@
 # Runs programs under the Smart App Control rules that Microsoft ships as an example policy with Windows. Needs an
 # administrator on a machine that will be thrown away: it switches on a policy that blocks unsigned programs.
 #   prepare : write two versions of the policy. 'on' is Microsoft's rules as they are. 'sign' also trusts the test
-#             certificate, which stands in for the signature that the Store puts on the package, and the test programs.
+#             certificate, which stands in for the signature that the Store puts on the package.
 #   on, sign: enforce that version. This runs in the restricted PowerShell that the policy leaves, so it only starts CiTool.
-param([Parameter(Mandatory)][ValidateSet('prepare', 'on', 'sign')][string]$Stage, [string]$Certificate, [string]$Tools)
+param([Parameter(Mandatory)][ValidateSet('prepare', 'on', 'sign')][string]$Stage, [string]$Certificate)
 $ErrorActionPreference = 'Stop'
 if ($Stage -ne 'prepare') {
     CiTool.exe --update-policy "$PWD\sac-$Stage.cip" -json
@@ -25,6 +25,4 @@ Set-RuleOption -FilePath $xml -Option 16             # replace it without a rest
 Set-CIPolicyIdInfo -FilePath $xml -PolicyName 'Smart App Control rules' -ResetPolicyID
 Copy-Item $xml sac-sign.xml
 Add-SignerRule -FilePath sac-sign.xml -CertificatePath $Certificate -User
-$rules = foreach ($t in $Tools.Split(',')) { New-CIPolicyRule -DriverFilePath $t -Level Hash }
-Merge-CIPolicy -PolicyPaths "$PWD\sac-sign.xml" -OutputFilePath "$PWD\sac-sign.xml" -Rules $rules | Out-Null
 foreach ($s in 'on', 'sign') { ConvertFrom-CIPolicy -XmlFilePath "$PWD\sac-$s.xml" -BinaryFilePath "$PWD\sac-$s.cip" }
