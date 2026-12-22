@@ -18,6 +18,10 @@
 #include <string>
 #include <vector>
 
+#ifndef VOICE_STEP
+#define VOICE_STEP(name) ((void)0)      // the listening test prints how far the start got
+#endif
+
 namespace voice {
 using Microsoft::WRL::ComPtr;
 constexpr int RATE = 16000;      // samples a second, one channel, 16 bits: what the recognizer wants
@@ -27,10 +31,11 @@ inline std::wstring plain(const std::wstring& s) {      // "Don't," and "dont" a
     for (wchar_t c : s) if (iswalnum(c)) o += (wchar_t)towlower(c);
     return o;
 }
+inline bool between(wchar_t c) { return iswspace(c) || c == L'-' || c == L'/' || c == L'\u2013' || c == L'\u2014'; }
 inline std::vector<std::wstring> split(const std::wstring& s) {
     std::vector<std::wstring> v; std::wstring w;
     for (wchar_t c : s + L" ") {
-        if (iswspace(c) || c == L'-' || c == L'\u2013' || c == L'\u2014' || c == L'/') { w = plain(w); if (!w.empty()) v.push_back(w); w.clear(); }
+        if (between(c)) { w = plain(w); if (!w.empty()) v.push_back(w); w.clear(); }
         else w += c;
     }
     return v;
@@ -136,15 +141,19 @@ public:
         static const GUID waveFormat = {0xC31ADBAE, 0x527F, 0x4FF5, {0xA2, 0x30, 0xF6, 0x2B, 0xB6, 0x1F, 0xF7, 0x0C}};
         WAVEFORMATEX f{WAVE_FORMAT_PCM, 1, RATE, RATE * 2, 2, 16, 0}; HRESULT hr;
         if (FAILED(hr = CoCreateInstance(__uuidof(SpInprocRecognizer), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&rec)))) return hr;
-        if (FAILED(hr = rec->SetRecognizer(nullptr))) return hr;
+        VOICE_STEP("created"); if (FAILED(hr = rec->SetRecognizer(nullptr))) return hr;
+        VOICE_STEP("recognizer");
         if (FAILED(hr = CoCreateInstance(__uuidof(SpStream), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&stream)))) return hr;
         ComPtr<ISpProperties> settings; if (SUCCEEDED(rec.As(&settings))) settings->SetPropertyNum(L"AdaptationOn", 0);      // or it would keep what it learns about the voice on disk
         if (FAILED(hr = stream->SetBaseStream(pipe, waveFormat, &f))) return hr;
+        VOICE_STEP("stream");
         if (FAILED(hr = rec->SetInput(stream.Get(), TRUE))) return hr;
+        VOICE_STEP("input");
         if (FAILED(hr = rec->CreateRecoContext(&ctx))) return hr;
         const ULONGLONG events = SPFEI(SPEI_RECOGNITION) | SPFEI(SPEI_HYPOTHESIS) | SPFEI(SPEI_END_SR_STREAM);
         if (FAILED(hr = ctx->SetInterest(events, events)) || FAILED(hr = ctx->SetNotifyWin32Event())) return hr;
         if (FAILED(hr = ctx->CreateGrammar(1, &grammar))) return hr;
+        VOICE_STEP("context");
         SPSTATEHANDLE s; if (FAILED(hr = grammar->GetRule(L"script", 1, SPRAF_TopLevel | SPRAF_Active | SPRAF_Dynamic, TRUE, &s))) return hr;
         if (FAILED(hr = grammar->AddRuleTransition(s, nullptr, SPRULETRANS_TEXTBUFFER, 1, nullptr)) || FAILED(hr = grammar->Commit(0))) return hr;
         return S_OK;
@@ -153,7 +162,9 @@ public:
     HRESULT listenFor(const std::vector<std::wstring>& words) {
         std::wstring t; for (auto& w : words) { if (!t.empty()) t += L' '; t += w; }
         t += L'\0'; t += L'\0'; SPTEXTSELECTIONINFO i{0, (ULONG)t.size(), 0, 0}; HRESULT hr = grammar->SetWordSequenceData(t.data(), (ULONG)t.size(), &i);
+        VOICE_STEP("words");
         if (SUCCEEDED(hr)) hr = grammar->SetRuleState(L"script", nullptr, SPRS_ACTIVE);
+        VOICE_STEP("rule");
         if (SUCCEEDED(hr)) hr = rec->SetRecoState(SPRST_ACTIVE);
         return hr;
     }

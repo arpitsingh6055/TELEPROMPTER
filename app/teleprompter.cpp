@@ -41,6 +41,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "voice.h"
 using Microsoft::WRL::ComPtr;
 #ifndef WDA_EXCLUDEFROMCAPTURE
 #define WDA_EXCLUDEFROMCAPTURE 0x00000011
@@ -107,6 +108,7 @@ L"# Add your words\nPress Write and type your speaking points here. You can also
 L"# Keep your eyes up\nThe bright line sits near the top on purpose. Press the camera button to park the window under your webcam.\n\n"
 L"# When you are ready\nLock the window and your clicks go straight through to whatever is behind it. Control, Alt and L unlocks it again.\n";
 
+static void rowsChanged(); static void collectWords();
 static void buildLayout() {
     if (!dw) return;
     float w = std::max(120.f, W() * (1 - 2 * A.margin / 100) - 2 * PAD - 8); float keep = A.layoutH > 1 ? A.scroll / A.layoutH : 0;
@@ -114,7 +116,7 @@ static void buildLayout() {
     f->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, A.size * 1.42f, A.size * 1.08f); f->SetTextAlignment(A.align == 1 ? DWRITE_TEXT_ALIGNMENT_CENTER : A.align == 2 ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING);
     script.Reset(); dw->CreateTextLayout(A.text.c_str(), (UINT32)A.text.size(), f.Get(), w, 1e6f, &script); if (!script) return;
     for (auto& r : A.ranges) { DWRITE_TEXT_RANGE t{r.pos, r.len}; script->SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, t); if (r.kind != DOTS_) script->SetFontSize(A.size * (r.kind == HEADS ? 0.62f : 0.72f), t); }
-    DWRITE_TEXT_METRICS m; script->GetMetrics(&m); A.layoutH = std::max(1.f, m.height); A.scroll = A.target = keep * A.layoutH; A.dirty = true;
+    DWRITE_TEXT_METRICS m; script->GetMetrics(&m); A.layoutH = std::max(1.f, m.height); A.scroll = A.target = keep * A.layoutH; A.dirty = true; rowsChanged();
 }
 static size_t bulletAt(const std::wstring& l) { size_t k = l.find_first_not_of(L" \t"); return k != std::wstring::npos && wcschr(L"-*\u2022\u2013", l[k]) && (k + 1 == l.size() || l[k + 1] == L' ') ? k : std::wstring::npos; }      // "- text" is a speaking point
 static Parsed parse(const std::wstring& raw) {
@@ -143,7 +145,7 @@ static Parsed parse(const std::wstring& raw) {
 static void setScript(const std::wstring& raw) {
     Parsed P = parse(raw); A.raw = raw; A.text = std::move(P.text); A.sections = std::move(P.sections); A.ranges = std::move(P.ranges); A.lines = std::move(P.lines); A.stops = std::move(P.stops); A.words = P.words; A.points = P.points;
     A.byPoint = P.points && P.pointWords * 2 >= P.words;      // mostly points: you talk around them, so words per minute says nothing about the time they take
-    A.scroll = A.target = 0; A.layoutH = 1; A.playing = false; buildLayout();
+    A.scroll = A.target = 0; A.layoutH = 1; A.playing = false; buildLayout(); if (A.voice) collectWords();
 }
 static double talkSeconds() { return A.byPoint ? A.length * 60. : A.words / A.wpm * 60.; }      // 0: nothing to scroll by
 static std::wstring dataDir() { wchar_t p[MAX_PATH]; if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, p))) return L"."; std::wstring d = std::wstring(p) + L"\\Teleprompter"; CreateDirectoryW(d.c_str(), nullptr); return d; }
@@ -256,31 +258,95 @@ static void checkDisplays() {
     bool rem = GetSystemMetrics(SM_REMOTESESSION) != 0; if (mir != A.mirrored || rem != A.remote) { A.mirrored = mir; A.remote = rem; if (mir || rem) A.playing = false; A.dirty = true; }
 }
 
-// ---------- voice pacing ----------
-// The microphone is read only while this is on. Each block is reduced to one loudness number and dropped: nothing is stored or sent.
-struct VoiceGate {      // speech is louder than the room by a margin; the room level is learned from the quiet moments
-    float floor = -50; ULONGLONG last = 0;
-    bool feed(float db, ULONGLONG now) { floor += (db - floor) * (db < floor ? .2f : .002f); floor = std::clamp(floor, -80.f, -30.f); if (db > floor + 10 && db > -55) last = now; return last && now - last < 700; }
-};
-static std::atomic<bool> speaking{false}; static std::atomic<int> micRun{0}; static VoiceGate testGate;
-static void micThread(int run, HWND h) {
-    CoInitializeEx(nullptr, COINIT_MULTITHREADED); { ComPtr<IMMDeviceEnumerator> en; ComPtr<IMMDevice> dev; ComPtr<IAudioClient> ac; ComPtr<IAudioCaptureClient> cc; WAVEFORMATEX* wf = nullptr; VoiceGate gate; HRESULT hr;
-    if (SUCCEEDED(hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en))) && SUCCEEDED(hr = en->GetDefaultAudioEndpoint(eCapture, eCommunications, &dev)) && SUCCEEDED(hr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)ac.GetAddressOf()))
-        && SUCCEEDED(hr = ac->GetMixFormat(&wf)) && SUCCEEDED(hr = ac->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 2000000, 0, wf, nullptr)) && SUCCEEDED(hr = ac->GetService(__uuidof(IAudioCaptureClient), (void**)cc.GetAddressOf()))) hr = ac->Start();
-    bool isFloat = wf && (wf->wFormatTag == WAVE_FORMAT_IEEE_FLOAT || (wf->wFormatTag == WAVE_FORMAT_EXTENSIBLE && ((WAVEFORMATEXTENSIBLE*)wf)->SubFormat.Data1 == WAVE_FORMAT_IEEE_FLOAT));
-    if (SUCCEEDED(hr) && !(isFloat && wf->wBitsPerSample == 32) && wf->wBitsPerSample != 16) hr = E_NOTIMPL;
-    double sum = 0; UINT64 n = 0; const UINT block = wf ? wf->nSamplesPerSec / 50 : 960;
-    while (SUCCEEDED(hr) && micRun == run) {
-        UINT32 packet = 0; if (FAILED(hr = cc->GetNextPacketSize(&packet))) break;
-        if (!packet) { Sleep(10); if (gate.last && GetTickCount64() - gate.last >= 700) speaking = false; continue; }
-        BYTE* d; UINT32 frames; DWORD fl; if (FAILED(hr = cc->GetBuffer(&d, &frames, &fl, nullptr, nullptr))) break;
-        for (UINT32 i = 0; i < frames; i++) { double v = fl & AUDCLNT_BUFFERFLAGS_SILENT ? 0 : isFloat ? ((float*)d)[i * wf->nChannels] : ((short*)d)[i * wf->nChannels] / 32768.0; sum += v * v; if (++n >= block) { speaking = gate.feed((float)(10 * std::log10(sum / n + 1e-10)), GetTickCount64()); sum = 0; n = 0; } }
-        cc->ReleaseBuffer(frames);
+// ---------- following the voice ----------
+// The microphone is read only while this is on. Nothing is stored or sent. With the recognizer that ships with Windows the
+// script follows the words; without one, or in a language it does not know, it moves while somebody speaks.
+static std::atomic<bool> speaking{false}, listening{false}; static std::atomic<int> micRun{0}, scriptRun{0}; static voice::SpeechGate testGate;
+static std::mutex wordLock; static std::vector<std::wstring> wordList;      // the words of the script, for the listening thread
+#ifdef CAPTURE_CONTROL
+static std::atomic<bool> testGo{false}; static std::atomic<ULONGLONG> testStart{0};
+#endif
+static struct { voice::Follower f; std::vector<UINT32> pos; std::vector<float> y; float line = 0, self = 0, rate = 2, since = 0, quiet = 0; int from = 0, said = 0, skip = 0; } V;      // self: where following put the script last; since: seconds of speech after the last known place
+
+static float slideEnd();
+static void collectWords() {      // titles and cues are not read out, so they are not listened for
+    std::vector<std::wstring> w; V.pos.clear(); V.y.clear(); size_t r = 0;
+    for (UINT32 i = 0; i < A.text.size() && w.size() < 6000;) {
+        while (r < A.ranges.size() && A.ranges[r].pos + A.ranges[r].len <= i) r++;
+        if (r < A.ranges.size() && A.ranges[r].pos <= i && A.ranges[r].kind != DOTS_) { i = A.ranges[r].pos + A.ranges[r].len; continue; }
+        UINT32 e = i; while (e < A.text.size() && !voice::between(A.text[e])) e++;
+        std::wstring t = voice::plain(A.text.substr(i, e - i)); if (!t.empty()) { w.push_back(t); V.pos.push_back(i); } i = std::max(e, i + 1);
     }
-    if (ac) ac->Stop(); if (wf) CoTaskMemFree(wf); if (FAILED(hr) && micRun == run) PostMessageW(h, WM_APP + 11, run, hr); }
+    { std::lock_guard<std::mutex> l(wordLock); wordList = w; } V.f.reset(std::move(w)); V.self = -1; V.rate = A.wpm / 60; V.since = V.quiet = 0; V.said = V.skip = 0; scriptRun++;
+}
+static void listenThread(int run, HWND h, ComPtr<voice::Pipe> pipe) {
+#ifdef CAPTURE_CONTROL
+    if (GetEnvironmentVariableW(L"TELEPROMPTER_NOWORDS", nullptr, 0)) return;      // to compare with following by loudness alone
+#endif
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    { voice::Listener l; int seen = -1; if (SUCCEEDED(l.start(pipe.Get()))) for (bool on = true; on && micRun == run;) {
+        if (int now = scriptRun; now != seen) { std::vector<std::wstring> w; { std::lock_guard<std::mutex> g(wordLock); w = wordList; } bool ok = !w.empty() && SUCCEEDED(l.listenFor(w)); seen = now; if (micRun == run) listening = ok; }
+        on = l.poll(50, [&](const voice::Heard& x) { auto m = new voice::Heard(x); if (!PostMessageW(h, WM_APP + 14, MAKEWPARAM(run, seen), (LPARAM)m)) delete m; });
+    } if (micRun == run) listening = false; }
     CoUninitialize();
 }
-static void setVoice(bool on) { A.voice = on; speaking = false; int run = ++micRun; if (on && !(A.test && GetEnvironmentVariableW(L"TELEPROMPTER_NOMIC", nullptr, 0))) std::thread(micThread, run, A.h).detach(); toast(on ? L"The script moves only while you speak" : L"Steady scrolling"); }
+static void micThread(int run, HWND h) {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED); HRESULT hr; ComPtr<voice::Pipe> pipe; pipe.Attach(new voice::Pipe); std::thread(listenThread, run, h, pipe).detach();
+    voice::SpeechGate gate; short block[voice::RATE / 50]; int n = 0;
+    auto take = [&](const short* d, UINT32 frames) { for (UINT32 i = 0; i < frames; i++) { block[n++] = d ? d[i] : 0; if (n == voice::RATE / 50) { n = 0; bool on = gate.feed(block); if (micRun == run) speaking = on; pipe->write(block, voice::RATE / 50); } } };
+#ifdef CAPTURE_CONTROL
+    wchar_t file[MAX_PATH]; if (GetEnvironmentVariableW(L"TELEPROMPTER_WAV", file, MAX_PATH)) {      // the tests play a recording in place of the microphone
+        std::vector<short> x; if (FILE* f = _wfopen(file, L"rb")) { short b[4096]; size_t k; fseek(f, 44, SEEK_SET); while ((k = fread(b, 2, 4096, f)) > 0) x.insert(x.end(), b, b + k); fclose(f); }
+        while (micRun == run && !testGo) { take(nullptr, 320); Sleep(20); }
+        ULONGLONG t0 = GetTickCount64(); testStart = t0; for (size_t i = 0; micRun == run; i += 320) { if (i + 320 <= x.size()) take(&x[i], 320); else take(nullptr, 320); while (GetTickCount64() < t0 + i / 16) Sleep(1); }
+        pipe->close(); CoUninitialize(); return;
+    }
+#endif
+    { ComPtr<IMMDeviceEnumerator> en; ComPtr<IMMDevice> dev; ComPtr<IAudioClient> ac; ComPtr<IAudioClient2> ac2; ComPtr<IAudioCaptureClient> cc; LPWSTR id = nullptr; WAVEFORMATEX f{WAVE_FORMAT_PCM, 1, voice::RATE, voice::RATE * 2, 2, 16, 0};
+    if (SUCCEEDED(hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en))) && SUCCEEDED(hr = en->GetDefaultAudioEndpoint(eCapture, eCommunications, &dev)) && SUCCEEDED(hr = dev->GetId(&id))
+        && SUCCEEDED(hr = en->GetDevice(id, &dev)) && SUCCEEDED(hr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)ac.GetAddressOf()))) {      // the microphone of the call, opened by name, so Windows does not take this for a second call and turn other sound down
+        if (SUCCEEDED(ac.As(&ac2))) { AudioClientProperties p{}; p.cbSize = sizeof p; p.eCategory = AudioCategory_Speech; ac2->SetClientProperties(&p); }
+        if (SUCCEEDED(hr = ac->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 5000000, 0, &f, nullptr)) && SUCCEEDED(hr = ac->GetService(__uuidof(IAudioCaptureClient), (void**)cc.GetAddressOf()))) hr = ac->Start();
+    }
+    CoTaskMemFree(id); ULONGLONG last = GetTickCount64();
+    while (SUCCEEDED(hr) && micRun == run) {
+        UINT32 packet = 0; if (FAILED(hr = cc->GetNextPacketSize(&packet))) break;
+        if (!packet) { if (GetTickCount64() - last > 200) { take(nullptr, voice::RATE / 50); last += 20; } Sleep(10); continue; }      // some devices send nothing at all while it is quiet
+        BYTE* d; UINT32 frames; DWORD fl; if (FAILED(hr = cc->GetBuffer(&d, &frames, &fl, nullptr, nullptr))) break;
+        take(fl & AUDCLNT_BUFFERFLAGS_SILENT ? nullptr : (const short*)d, frames); cc->ReleaseBuffer(frames); last = GetTickCount64();
+    }
+    if (ac) ac->Stop(); pipe->close(); if (FAILED(hr) && micRun == run) PostMessageW(h, WM_APP + 11, run, hr); }
+    CoUninitialize();
+}
+static void setVoice(bool on) { A.voice = on; speaking = listening = false; if (on) collectWords(); int run = ++micRun; if (on && !(A.test && GetEnvironmentVariableW(L"TELEPROMPTER_NOMIC", nullptr, 0))) std::thread(micThread, run, A.h).detach(); toast(on ? L"The script follows while you speak" : L"Steady scrolling"); }
+
+// Words lead once they have been recognized a few times. Until then a short silence of matches is taken for a voice or a
+// language that the recognizer does not get, and loudness leads.
+static bool byWords() { return A.voice && listening && !V.pos.empty() && (V.f.hits >= 3 || V.since < (V.f.hits ? 8 : 4)); }
+static void wordRows() {      // where each word is, going down evenly within a line so that the script glides and does not jump
+    size_t n = V.pos.size(); if (V.y.size() == n) return; V.y.resize(n); for (size_t i = 0; i < n; i++) V.y[i] = posY(V.pos[i]); V.line = A.size * 1.42f;
+    for (size_t a = 0, b; a < n; a = b) { for (b = a + 1; b < n && std::fabs(V.y[b] - V.y[a]) < 1; b++) {} float top = V.y[a]; for (size_t k = a; k < b; k++) V.y[k] = top + V.line * (k - a) / (b - a); }
+}
+static int wordAtTop() { wordRows(); return (int)(std::upper_bound(V.y.begin(), V.y.end(), A.target + .5f) - V.y.begin()); }      // for the tests: how many words are above the reading line
+static void rowsChanged() { V.y.clear(); }
+static void takePlace() {      // after a click, a shortcut or a new slide, go on from there and forget the words said before
+    wordRows(); if (std::fabs(A.target - V.self) <= 1) return; V.f.at = (int)(std::lower_bound(V.y.begin(), V.y.end(), A.target - 1) - V.y.begin()); V.self = A.target; V.since = 0; V.skip = V.said;
+}
+static void onHeard(const voice::Heard& all) {
+    voice::Heard h = all; int n = (int)h.words.size(); if (n < V.skip) V.skip = 0; h.words.erase(h.words.begin(), h.words.begin() + V.skip); V.said = h.final ? 0 : n; if (h.final) V.skip = 0;
+    if (!A.voice || !A.playing || A.count > 0 || V.pos.empty()) return; takePlace(); int from = 0, to = (int)V.pos.size(), was = V.f.at;
+    if (A.slides && A.slide) { auto in = [](size_t s) { return s < A.sections.size() ? (int)(std::lower_bound(V.pos.begin(), V.pos.end(), A.sections[s].pos) - V.pos.begin()) : (int)V.pos.size(); }; from = in(A.slide - 1); to = in(A.slide); }
+    if (!V.f.hear(h, from, to) || V.f.at == was) return;
+    int d = V.f.at - was; if (d > 0 && d <= 25 && V.since > .3f) V.rate += (std::clamp(d / V.since, 1.f, 5.f) - V.rate) * std::min(.5f, d * .06f); V.since = 0; V.quiet = 0; A.dirty = true;
+}
+static void followWords(float dt) {
+    takePlace(); if (speaking) { V.since += dt; V.quiet = 0; } else V.quiet += dt; if (!V.f.hits) return;
+    float to = V.f.at + std::min(6.f, V.rate * std::min(V.since + (speaking ? .4f : 0), 2.5f)); int n = (int)V.y.size(), i = std::min((int)to, n - 1); float y;
+    if (A.byPoint) { y = 0; UINT32 p = V.pos[std::clamp(V.f.at - 1, 0, n - 1)]; for (auto s : A.stops) if (s <= p) y = posY(s); }
+    else { float a = V.y[i], b = i + 1 < n ? V.y[i + 1] : a + V.line; y = a + (b - a) * std::min(1.f, to - i); }
+    y = std::min(y, slideEnd()); if (y > A.target || A.target - y > V.line * 1.5f) { A.target += (y - A.target) * (1 - std::exp(-dt * 4)); A.dirty = true; } V.self = A.target;
+    if (V.f.at >= n && V.quiet > 1.5f && !A.slides) { A.target = A.layoutH; A.playing = false; A.dirty = true; }
+}
 
 // ---------- PowerPoint notes ----------
 // PowerPoint is only read, and only on a worker thread, so a busy PowerPoint can never freeze the script.
@@ -432,7 +498,7 @@ static const wchar_t* hintFor(Id id) {
     case RESET: return L"Back to the start and clear the timer   Ctrl+Alt+R"; case WRITE: return L"Type your speaking points   Ctrl+Alt+W"; case DONE: return L"Back to reading   Esc"; case HEADING: return L"Make this line a section title"; case BULLET: return L"Make this line a speaking point"; case CUE: return L"Add a note to yourself. It is not counted as spoken"; case FRESH: return L"Start a new script. Undo brings this one back";
     case UNDO: return L"Undo   Ctrl+Z"; case REDO: return L"Redo   Ctrl+Y"; case TALK: return L"Opening, three points, close"; case REPORT: return L"Question, finding, evidence, recommendation, next step"; case DECK: return L"One place to write for each slide of the open deck";
     case FONT: return L"Size, margins and alignment"; case OPACITY: return L"Colours, background, mirror and flip"; case SPEED: return L"Speed, talk length, voice and PowerPoint";
-    case MIRROR: return L"Left to right, for a glass teleprompter"; case FLIP: return L"Upside down, for a glass teleprompter"; case VOICE: return L"Scroll only while you speak. Audio is never stored"; case SLIDES: return L"Show the notes of the slide you are on"; case CDOWN: return L"Count 3, 2, 1 before the script starts";
+    case MIRROR: return L"Left to right, for a glass teleprompter"; case FLIP: return L"Upside down, for a glass teleprompter"; case VOICE: return L"Follow the words you say. Audio stays on this PC and is never stored"; case SLIDES: return L"Show the notes of the slide you are on"; case CDOWN: return L"Count 3, 2, 1 before the script starts";
     case PLAY: return L"Play or pause   Ctrl+Alt+Space"; case BODY: return A.playing ? nullptr : L"Click a line to continue from there"; case PASTE: return A.writing ? L"Paste here   Ctrl+V" : L"Use the copied text as the script"; case SNAP: return L"Park under the camera   Ctrl+Alt+C"; case LOCK: return L"Let clicks pass through   Ctrl+Alt+L";
     case HIDE: return L"Hide or show this window   Ctrl+Alt+H"; case CLOSE: return L"Close the teleprompter"; default: return id >= INK0 && id <= INK4 ? INKS[id - INK0].name : id >= PAPER0 && id <= PAPER3 ? PAPERS[id - PAPER0].name : nullptr;
     }
@@ -522,7 +588,7 @@ static void draw() {
         }
         // footer
         std::wstring left; if (GetTickCount64() < A.toastEnd) left = A.toast; else if (auto* t = hintFor(A.hover)) left = t; else if (A.locked) left = L"Locked. Clicks pass through. Ctrl+Alt+L unlocks";
-        else if (A.playing && A.holding) left = L"End of this slide's notes. Next slide continues"; else if (A.playing && A.voice && !speaking) left = L"Waiting for your voice";
+        else if (A.playing && A.holding) left = L"End of this slide's notes. Next slide continues"; else if (A.playing && A.voice && !speaking) left = L"Waiting for your voice"; else if (A.playing && A.voice && !byWords()) left = L"Moving while you speak"; else if (A.playing && A.voice) left = !V.f.hits ? L"Listening for the first words" : V.since > 3 ? L"Paused until you are back in the script" : L"Following your words";
         else if (A.writing) left = writeStatus();
         else left = showInCaptures ? L"Test build: this window can be captured" : A.shield == HIDDEN ? L"Not in screen capture" : A.shield == VISIBLE ? L"Visible in screen capture" : L"Checking screen capture";
         label(left, fUi.Get(), D2D1::RectF(bar ? 20.f : 42.f, h - FOOT - 2, w - 230, h - 4), white(.82f));
@@ -704,7 +770,7 @@ static std::wstring writeStatus() {
     if (!A.focus) return L"Click here to keep writing"; if (E.deck) { auto v = headLines(); int k = 0; for (auto& h : v) if (h.first <= E.caret) k++; return L"Slide " + std::to_wstring(k) + L" of " + std::to_wstring(v.size()) + (E.unsaved ? L"" : E.edited ? L". Saved here, your deck is unchanged" : L". Your deck stays unchanged"); } return E.unsaved ? L"Writing" : E.edited ? L"Saved" : L"Esc or Done goes back to reading";
 }
 static std::wstring writeCount() { wchar_t b[64]; if (E.count.points) swprintf(b, 64, L"%d point%ls, %d words", E.count.points, E.count.points == 1 ? L"" : L"s", E.count.words); else swprintf(b, 64, L"%d words, %ls to read", E.count.words, clock(E.count.words / A.wpm * 60).c_str()); return std::wstring(b).substr(0, 39); }
-static int editorState(int what) { return what == 8 ? A.writing | A.focus << 1 | E.deck << 2 | E.unsaved << 3 : what == 9 ? (int)E.text.size() : what == 10 ? (int)E.caret : what == 11 ? A.points | A.byPoint << 16 : what == 12 ? pointNow() : what == 13 ? (int)(hi() - lo()) : 0; }
+static int editorState(int what) { return what == 8 ? A.writing | A.focus << 1 | E.deck << 2 | E.unsaved << 3 : what == 9 ? (int)E.text.size() : what == 10 ? (int)E.caret : what == 11 ? A.points | A.byPoint << 16 : what == 12 ? pointNow() : what == 13 ? (int)(hi() - lo()) : what == 14 ? V.f.at : what == 15 ? V.f.hits : what == 16 ? speaking | listening << 1 | byWords() << 2 | A.playing << 3 : what == 17 ? wordAtTop() : 0; }
 static int editorChar(UINT i) { const std::wstring& t = A.writing ? E.text : A.raw; return i < t.size() ? t[i] : 0; }
 
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
@@ -742,17 +808,19 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_DISPLAYCHANGE: checkDisplays(); rescue(); return 0;
     case WM_APP + 10: onDeck((Deck*)lp); return 0;
+    case WM_APP + 14: { auto h = (voice::Heard*)lp; if (LOWORD(wp) == (WORD)micRun && HIWORD(wp) == (WORD)scriptRun) onHeard(*h); delete h; return 0; }
     case WM_APP + 13: onDocument((std::wstring*)lp); return 0;
     case WM_APP + 12: onPaste(wp != 0, (std::wstring*)lp); return 0;
     case WM_APP + 11: if ((int)wp == micRun && A.voice) { A.voice = false; speaking = false; toast((HRESULT)lp == E_ACCESSDENIED ? L"Windows is blocking the microphone. Steady scrolling" : L"No microphone available. Steady scrolling"); } return 0;
     case WM_DPICHANGED: { A.dpi = HIWORD(wp); RECT* r = (RECT*)lp; SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE); buildLayout(); layoutText(); return 0; }
     case WM_SIZE: if (chain && LOWORD(lp)) { dc->SetTarget(nullptr); chain->ResizeBuffers(0, LOWORD(lp), HIWORD(lp), DXGI_FORMAT_UNKNOWN, 0); buildLayout(); layoutText(); draw(); } return 0;
     case WM_APP + 1: if (!A.test) break; return A.shield | (A.playing << 4) | (A.locked << 5) | (A.hidden << 6) | (concealed() << 7) | ((int)A.scroll << 8);      // read by the test harness
-    case WM_APP + 5: if (!A.test) break; speaking = testGate.feed(-(float)(int)wp, GetTickCount64()); return speaking;      // feeds one loudness value to the voice gate
+    case WM_APP + 5: if (!A.test) break; { static int at = 0; short b[voice::RATE / 50]; for (short& v : b) v = (short)(std::pow(10.f, -(float)(int)wp / 20) * 46000 * ((at++ % 107) / 107.f - .5f) * 1.2f); speaking = testGate.feed(b); return speaking; }      // feeds 20 ms of a hum at this loudness to the speech detector
     case WM_APP + 6: if (!A.test) break; return wp == 0 ? A.slide : wp == 1 ? (int)A.wpm : wp == 2 ? A.voice | A.slides << 1 | A.mirror << 2 | A.flip << 3 | A.align << 4 | A.inkId << 8 | A.paperId << 12 : wp == 3 ? (int)A.sections.size() : wp == 4 ? (int)posY(A.slide ? A.sections[A.slide - 1].pos : 0) : wp == 5 ? (int)slideEnd() : wp == 6 ? A.holding : wp == 7 ? (int)A.target : editorState((int)wp);
     case WM_APP + 4: return A.test ? A.words : 0;
     case WM_APP + 7: return A.test ? editorChar((UINT)wp) : 0;      // the test reads the typed text back one character at a time
 #ifdef CAPTURE_CONTROL
+    case WM_APP + 15: testGo = true; return testStart ? (LRESULT)(GetTickCount64() - testStart) : -1;      // starts the recording, and tells how far it is
     case WM_APP + 3: SetWindowDisplayAffinity(h, WDA_NONE); return 0;      // simulates Windows dropping the protection
 #endif
     case WM_APP + 2: if (!A.test) break; for (auto& t : A.hits) if (t.id == (Id)wp) { POINT p{(LONG)((t.r.left + t.r.right) / 2 / s), (LONG)((t.r.top + t.r.bottom) / 2 / s)}; ClientToScreen(h, &p); return MAKELRESULT(p.x, p.y); } return 0;
@@ -764,7 +832,11 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
 }
 
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
-    CreateMutexW(nullptr, FALSE, L"Local\\TeleprompterHud"); if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
+    CreateMutexW(nullptr, FALSE, L"Local\\TeleprompterHud"); const bool twice = GetLastError() == ERROR_ALREADY_EXISTS;
+#ifdef CAPTURE_CONTROL
+    if (!GetEnvironmentVariableW(L"TELEPROMPTER_WAV", nullptr, 0))      // the voice tests run side by side
+#endif
+    if (twice) return 0;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); std::wstring file; int n; LPWSTR* av = CommandLineToArgvW(GetCommandLineW(), &n); for (int i = 1; i < n; i++) {
 #ifdef CAPTURE_CONTROL
         if (!wcscmp(av[i], L"--visible")) { showInCaptures = true; continue; }
@@ -791,7 +863,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
         while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { if (m.message == WM_QUIT) return 0; TranslateMessage(&m); DispatchMessageW(&m); }
         QueryPerformanceCounter(&t1); float dt = std::min(.1f, (float)(t1.QuadPart - t0.QuadPart) / f.QuadPart); t0 = t1;
         if (A.playing && A.count > 0) { A.count = std::max(0.f, A.count - dt); A.dirty = true; }
+        else if (A.playing && byWords()) { A.elapsed += dt; A.pace = 0; A.holding = false; followWords(dt); }
         else if (A.playing) {
+            if (A.voice && listening && speaking) V.since += dt;
             A.elapsed += dt; A.pace += ((!A.voice || speaking ? 1.f : 0.f) - A.pace) * (1 - std::exp(-dt * 6)); double secs = talkSeconds(); float v = secs > 0 ? (float)(A.layoutH / secs) * A.pace : 0, end = slideEnd(); A.holding = A.slides && A.slide < (int)A.sections.size() && A.target >= end - 1;
             if (A.target < end) { float step = std::min(v * dt, end - A.target); A.scroll += step; A.target += step; } if (A.target >= A.layoutH) { A.target = A.scroll = A.layoutH; A.playing = false; } A.dirty = true;
         }

@@ -1,9 +1,10 @@
 // What does the recognizer that ships with Windows make of real and synthetic speech, given only the script?
 // listen.exe audio.wav script.txt   plays the file into the app's own Listener at the speed of speech and prints what it hears.
 #define NOMINMAX
+#include <cstdio>
+#define VOICE_STEP(name) (printf("step %s\n", name), fflush(stdout))
 #include "../../app/voice.h"
 #include <chrono>
-#include <cstdio>
 #include <fstream>
 #include <sstream>
 #include <thread>
@@ -22,6 +23,7 @@ int wmain(int c, wchar_t** v) {
         for (int i = 0; i < 100; i++) { pipe->write(silence.data(), 320); wait(); }
         over = true; pipe->close();
     });
+    std::thread([&] { std::this_thread::sleep_for(std::chrono::milliseconds(n / 16 + 25000)); printf("STUCK\n"); fflush(stdout); std::_Exit(3); }).detach();
     voice::Listener l; HRESULT hr = l.start(pipe.Get()); double started = now(); if (SUCCEEDED(hr)) hr = l.listenFor(words);
     printf("## %ls: %.1f s, %zu words, start 0x%08lX after %.2f s, listening after %.2f s\n", v[1], n / 16000., words.size(), hr, started, now()); fflush(stdout); if (FAILED(hr)) { ready = true; std::_Exit(1); }
     ready = true;
