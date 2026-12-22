@@ -41,4 +41,7 @@ jobs:
           Get-WindowsCapability -Online -Name 'Language.Speech*en-*' -ErrorAction SilentlyContinue | Select-Object Name, State | Format-Table | Out-String
       - name: Listen
         shell: pwsh
-        run: Get-ChildItem speech/*.wav | ForEach-Object { ./listen.exe $_.FullName ($_.FullName -replace 'wav$', 'txt') }
+        timeout-minutes: 5
+        run: |
+          Get-ChildItem speech/*.wav | ForEach-Object -ThrottleLimit 5 -Parallel { & ./listen.exe $_.FullName ($_.FullName -replace 'wav$', 'txt') > "$($_.BaseName).log" }
+          Get-ChildItem *.log | ForEach-Object { Get-Content $_ }
