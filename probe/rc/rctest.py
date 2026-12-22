@@ -228,6 +228,16 @@ def core(exe):
             keys(0x20)
             check(a, "Standard mode: Space plays and pauses while the window has the keyboard", (hud.send(1) >> 4 & 1) != before)
             keys(0x20)
+            hud.click(WRITE)
+            keys(17, 18, ord("L"))
+            check(a, "Standard mode: while writing, Ctrl+Alt+L types and does not lock", hud.ask(WRITING) & 1 and not hud.send(1) >> 5 & 1)
+            if hud.send(1) >> 5 & 1:
+                keys(17, 18, ord("L"))
+            if hud.ask(WRITING) & 1:
+                hud.click(DONE)
+            hud.click(OPACITY)
+        if want == 2:
+            check(a, "leaving Standard mode gives the keyboard back", until(lambda: u.GetForegroundWindow() != hud.h, 2))
     hud.click(TOPMOST)
     off = not u.GetWindowLongPtrW(hud.h, -20) & 8
     time.sleep(1.3)

@@ -700,7 +700,9 @@ static void snap() {
     SetWindowPos(A.h, insertAfter, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
     toast(L"Parked under the camera");
 }
+static HWND beforeMode = nullptr;      // who had the keyboard before Standard mode took it
 static void cyclePresentationMode() {
+    const bool wasStandard = A.mode == compat::MODE_STANDARD_WIN;
     A.mode = (compat::PresentationMode)(((int)A.mode + 1) % 3);
     if (A.mode == compat::MODE_STANDARD_WIN) {
         A.alwaysOnTop = false;
@@ -714,8 +716,12 @@ static void cyclePresentationMode() {
     }
     applyModeStyles();
     if (A.mode == compat::MODE_STANDARD_WIN) {
+        HWND f = GetForegroundWindow(); beforeMode = f != A.h ? f : nullptr;
         SetForegroundWindow(A.h);
         SetFocus(A.h);
+    } else if (wasStandard) {      // the other modes never keep the keyboard, or the slides would not react to keys
+        if (GetForegroundWindow() == A.h && IsWindow(beforeMode) && IsWindowVisible(beforeMode) && !IsIconic(beforeMode)) { SetForegroundWindow(beforeMode); SetTimer(A.h, 3, 60, nullptr); }
+        beforeMode = nullptr;
     }
     A.log.record("info", "presentation_mode", std::string("Switched mode to ") + diag::Logger::narrow(compat::modeName(A.mode)));
     syncDiagSnapshot();
@@ -825,16 +831,28 @@ static bool initGraphics() {
     DXGI_SWAP_CHAIN_DESC1 d{}; d.Width = std::max(1L, r.right); d.Height = std::max(1L, r.bottom); d.Format = DXGI_FORMAT_B8G8R8A8_UNORM; d.SampleDesc.Count = 1; d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; d.BufferCount = 2; d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL; d.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
     if (FAILED(hr = xf->CreateSwapChainForComposition(d3d.Get(), &d, nullptr, &chain))) { A.log.record("error", "graphics", "CreateSwapChainForComposition failed", 0, hr); return false; }
     if (FAILED(hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), nullptr, (void**)d2f.ReleaseAndGetAddressOf()))) { A.log.record("error", "graphics", "D2D1CreateFactory failed", 0, hr); return false; }
-    d2f->CreateDevice(xd.Get(), &d2d); d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc); dc->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1), &br); dc->CreateSolidColorBrush(D2D1::ColorF(1, .78f, .38f), &amberBr);
+    if (FAILED(hr = d2f->CreateDevice(xd.Get(), &d2d)) || FAILED(hr = d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc)) || FAILED(hr = dc->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1), &br)) || FAILED(hr = dc->CreateSolidColorBrush(D2D1::ColorF(1, .78f, .38f), &amberBr))) { A.log.record("error", "graphics", "Direct2D device creation failed", 0, hr); return false; }
     gradInkId = -1; scriptGrad.Reset(); amberGrad.Reset(); gradScriptDirty = true;
     if (FAILED(hr = DCompositionCreateDevice(xd.Get(), __uuidof(IDCompositionDevice), (void**)comp.ReleaseAndGetAddressOf()))) { A.log.record("error", "graphics", "DCompositionCreateDevice failed", 0, hr); return false; }
-    comp->CreateTargetForHwnd(A.h, TRUE, &compTarget); comp->CreateVisual(&visual); visual->SetContent(chain.Get()); compTarget->SetRoot(visual.Get()); comp->Commit();
+    if (FAILED(hr = comp->CreateTargetForHwnd(A.h, TRUE, &compTarget)) || FAILED(hr = comp->CreateVisual(&visual))) { A.log.record("error", "graphics", "DirectComposition target creation failed", 0, hr); return false; }
+    visual->SetContent(chain.Get()); compTarget->SetRoot(visual.Get()); comp->Commit();
     if (!dw) DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)dw.ReleaseAndGetAddressOf());
     uiFont = hasFont(L"Segoe UI Variable Text") ? L"Segoe UI Variable Text" : L"Segoe UI"; iconFont = hasFont(L"Segoe Fluent Icons") ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets";
     auto mk = [&](ComPtr<IDWriteTextFormat>& f, const std::wstring& fam, float sz, DWRITE_FONT_WEIGHT w, DWRITE_TEXT_ALIGNMENT al) { dw->CreateTextFormat(fam.c_str(), nullptr, w, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, sz, L"", &f); f->SetTextAlignment(al); f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP); };
     mk(fUi, uiFont, 13, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING); mk(fUiBold, uiFont, 13, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER); mk(fIcon, iconFont, 15, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER);
     mk(fBig, uiFont, 32, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER); mk(fTimer, uiFont, 17, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER); mk(fNotice, uiFont, 17, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER); fNotice->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
     { ComPtr<IDWriteInlineObject> dots; DWRITE_TRIMMING t{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0}; dw->CreateEllipsisTrimmingSign(fUi.Get(), &dots); fUi->SetTrimming(&t, dots.Get()); } return true;      // a long name ends in dots
+}
+static void paintText();
+static void dropGraphics() {      // everything that belongs to the lost device; whatever is left behind would make the next frame fail
+    scriptGrad.Reset(); amberGrad.Reset(); amberBr.Reset(); br.Reset(); dc.Reset(); d2d.Reset(); d2f.Reset(); visual.Reset(); compTarget.Reset(); comp.Reset(); chain.Reset(); d3d.Reset();
+}
+static void recoverGraphics() {      // after a failure the timer tries again, and after the fifth the app closes
+    dropGraphics(); A.dirty = true;
+    if (initGraphics()) { A.gfxFailCount = 0; paintText(); A.log.record("recovery", "graphics", "D3D11/D2D graphics pipeline recovered"); return; }
+    dropGraphics(); A.gfxFailCount++; A.lastGfxRetry = GetTickCount64();
+    A.log.record("error", "graphics", "Graphics pipeline could not be recreated");
+    if (A.gfxFailCount >= 5) DestroyWindow(A.h);
 }
 static ID2D1SolidColorBrush* ink(float r, float g, float b, float a = 1) { br->SetColor(D2D1::ColorF(r, g, b, a)); return br.Get(); }
 static ID2D1SolidColorBrush* white(float a) { return ink(1, 1, 1, a); }
@@ -873,6 +891,7 @@ static float drawMicPanel(float w, float bottom) {      // returns where the pan
 static std::wstring clock(double s) { wchar_t b[24]; int t = (int)s; if (t >= 3600) swprintf(b, 24, L"%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60); else swprintf(b, 24, L"%02d:%02d", t / 60, t % 60); return b; }
 static void drawWriteBar(float w); static void drawEditor(float w, float top, float bottom); static std::wstring writeStatus(); static std::wstring writeCount();
 static void draw() {
+    if (!chain || !dc) return;      // the device is lost and not back yet
     LARGE_INTEGER tf0, tf1; QueryPerformanceCounter(&tf0);
     ComPtr<IDXGISurface> s; if (FAILED(chain->GetBuffer(0, IID_PPV_ARGS(&s)))) return; ComPtr<ID2D1Bitmap1> bm; auto bp = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), (float)A.dpi, (float)A.dpi);
     if (FAILED(dc->CreateBitmapFromDxgiSurface(s.Get(), &bp, &bm))) return; dc->SetTarget(bm.Get()); dc->SetDpi((float)A.dpi, (float)A.dpi); dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE); dc->BeginDraw(); dc->Clear(D2D1::ColorF(0, 0, 0, 0)); A.hits.clear(); if (A.hits.capacity() < 64) A.hits.reserve(64);
@@ -983,17 +1002,7 @@ static void draw() {
     QueryPerformanceCounter(&tf1); A.lastFrameRenderMs = qpcMs(tf0, tf1);
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == (HRESULT)D2DERR_RECREATE_TARGET) {
         A.log.record("warning", "graphics", "D3D11/D2D target lost; resetting graphics pipeline", 0, hr);
-        scriptGrad.Reset(); amberGrad.Reset(); amberBr.Reset(); br.Reset(); dc.Reset(); d2d.Reset(); d2f.Reset(); visual.Reset(); compTarget.Reset(); comp.Reset(); chain.Reset(); d3d.Reset();
-        if (initGraphics()) {
-            A.gfxFailCount = 0;
-            A.log.record("recovery", "graphics", "D3D11/D2D graphics pipeline recovered");
-        } else {
-            A.gfxFailCount++;
-            A.lastGfxRetry = GetTickCount64();
-            A.log.record("error", "graphics", "initGraphics failed during device reset recovery", 0, hr);
-            if (A.gfxFailCount >= 5) DestroyWindow(A.h);
-        }
-        A.dirty = true;
+        recoverGraphics();
     }
 }
 
@@ -1002,11 +1011,11 @@ static Id hitTest(float x, float y) {
     float w = W(), h = H(); if (x > w - 16 && y > h - 16) return SIZE_RB; if (x > w - 6) return SIZE_R; if (y > h - 6) return SIZE_B;
     for (auto& t : A.hits) if (x >= t.r.left && x < t.r.right && y >= t.r.top && y < t.r.bottom) return t.id; return DRAG;
 }
-static void registerKeys(bool typing) {      // while you type, unregister Ctrl+Alt hotkeys so AltGr works cleanly on all keyboard layouts
+static void registerKeys(bool typing) {      // while you type, only hide stays: Ctrl+Alt is also AltGr, which types letters on many keyboards
     const UINT m = MOD_CONTROL | MOD_ALT; struct { int id; UINT mod, vk; } k[] = {{1, m | MOD_NOREPEAT, VK_SPACE}, {2, m, VK_UP}, {3, m, VK_DOWN}, {4, m | MOD_NOREPEAT, 'L'}, {5, m | MOD_NOREPEAT, 'H'}, {6, m | MOD_NOREPEAT, 'R'}, {7, m, VK_OEM_PLUS}, {8, m, VK_OEM_MINUS}, {9, m, VK_NEXT}, {10, m, VK_PRIOR}, {11, m | MOD_NOREPEAT, 'C'}, {12, m | MOD_NOREPEAT, 'V'}, {13, m | MOD_NOREPEAT, 'N'}, {14, m | MOD_NOREPEAT, 'W'}, {15, m | MOD_NOREPEAT, 'M'}};
     static bool have[16]; static bool told; int okCount = 0, bad = 0; DWORD lastErr = 0; std::wstring which; static const wchar_t* names[] = {L"", L"Space", L"Up", L"Down", L"L", L"H", L"R", L"Plus", L"Minus", L"Page Down", L"Page Up", L"C", L"V", L"N", L"W", L"M"};
     for (auto& x : k) {
-        bool want = A.globalHotkeys && !typing;
+        bool want = A.globalHotkeys && (!typing || x.id == 5);
         if (want && !have[x.id]) {
             SetLastError(0);
             have[x.id] = RegisterHotKey(A.h, x.id, x.mod, x.vk) != 0;
@@ -1047,6 +1056,9 @@ static size_t lineEnd(size_t p);
 static void layoutText() {
     if (!A.writing || !dw) return; E.count = parse(E.text); ComPtr<IDWriteTextFormat> f; dw->CreateTextFormat(uiFont.c_str(), nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, WRITE_SIZE, L"", &f); f->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, WRITE_LINE, WRITE_LINE * .74f);
     E.lay.Reset(); dw->CreateTextLayout(E.text.c_str(), (UINT32)E.text.size(), f.Get(), std::max(120.f, W() - 2 * PAD), 1e6f, &E.lay);
+    paintText(); showCaret();
+}
+static void paintText() {      // titles, dots and cues are amber here too; the colour belongs to the graphics device, so this runs again when that is replaced
     if (E.lay && amberBr) {
         size_t a = 0;
         while (a <= E.text.size()) {
@@ -1057,7 +1069,6 @@ static void layoutText() {
             a = e + 1;
         }
     }
-    showCaret();
 }
 static size_t lineStart(size_t p) { return p ? E.text.rfind(L'\n', p - 1) + 1 : 0; }      // npos + 1 is 0
 static size_t lineEnd(size_t p) { return std::min(E.text.find(L'\n', p), E.text.size()); }
@@ -1179,7 +1190,7 @@ static void beginWrite() {
         size_t line = 0, at = 0; if (script && A.scroll > 1) { BOOL t, in; DWRITE_HIT_TEST_METRICS m{}; script->HitTestPoint(0, A.scroll + 2, &t, &in, &m); while (line + 1 < A.lines.size() && A.lines[line + 1] <= m.textPosition) line++; } while (line-- && at < E.text.size()) at = lineEnd(at) + 1;      // start on the line being read
         E.caret = E.anchor = (UINT32)std::min(A.scroll > 1 ? at : E.text.size(), E.text.size()); E.scroll = 0; layoutText();
     }
-    takeFocus();
+    takeFocus(); if (A.focus) registerKeys(true);      // a window that already had the keyboard is not told again that it got it
 }
 static void finishWrite() {
     if (!A.writing) return; commit(); A.writing = false; A.hover = NONE; size_t line = std::count(E.text.begin(), E.text.begin() + E.caret, L'\n'); bool blank = E.text.find_first_not_of(L" \n\t") == std::wstring::npos;
@@ -1294,9 +1305,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (wp == 2) {
             checkDisplays(); stayOnTop();
             if (A.gfxFailCount > 0 && A.gfxFailCount < 5 && GetTickCount64() - A.lastGfxRetry >= 1500) {
-                A.lastGfxRetry = GetTickCount64();
-                if (initGraphics()) { A.gfxFailCount = 0; A.log.record("recovery", "graphics", "Delayed graphics recovery succeeded"); A.dirty = true; }
-                else { A.gfxFailCount++; if (A.gfxFailCount >= 5) DestroyWindow(A.h); }
+                recoverGraphics();
             }
             if (A.writing) commit(); else if (!A.path.empty()) { WIN32_FILE_ATTRIBUTE_DATA d; if (GetFileAttributesExW(A.path.c_str(), GetFileExInfoStandard, &d) && CompareFileTime(&d.ftLastWriteTime, &A.stamp) != 0) openPath(A.path, true); }
         }
@@ -1310,17 +1319,19 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_APP + 13: onDocument((std::wstring*)lp); return 0;
     case WM_APP + 12: onPaste(wp != 0, (std::wstring*)lp); return 0;
     case WM_APP + 11: if ((int)wp == micRun && A.voice) { A.voice = false; startMic(); toast((HRESULT)lp == E_ACCESSDENIED ? L"Windows is blocking the microphone. Steady scrolling" : L"No microphone available. Steady scrolling"); } return 0;
-    case WM_DPICHANGED: { A.dpi = HIWORD(wp); RECT* r = (RECT*)lp; SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE); buildLayout(); layoutText(); return 0; }
+    case WM_DPICHANGED: { A.dpi = HIWORD(wp); RECT* r = (RECT*)lp; SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE); buildLayout(); layoutText(); if (A.press != DRAG) rescue(); return 0; }
     case WM_SIZE:
-        if (chain && LOWORD(lp) > 0 && HIWORD(lp) > 0) {
-            dc->SetTarget(nullptr);
-            HRESULT rhr = chain->ResizeBuffers(0, LOWORD(lp), HIWORD(lp), DXGI_FORMAT_UNKNOWN, 0);
+        if (LOWORD(lp) > 0 && HIWORD(lp) > 0) {
+            if (chain && dc) {
+                dc->SetTarget(nullptr);
+                HRESULT rhr = chain->ResizeBuffers(0, LOWORD(lp), HIWORD(lp), DXGI_FORMAT_UNKNOWN, 0);
 #ifdef CAPTURE_CONTROL
-            if (testLose == 2) { testLose = 0; rhr = DXGI_ERROR_DEVICE_REMOVED; }
+                if (testLose == 2) { testLose = 0; rhr = DXGI_ERROR_DEVICE_REMOVED; }
 #endif
-            if (rhr == DXGI_ERROR_DEVICE_REMOVED || rhr == DXGI_ERROR_DEVICE_RESET) {
-                br.Reset(); dc.Reset(); d2d.Reset(); d2f.Reset(); visual.Reset(); compTarget.Reset(); comp.Reset(); chain.Reset(); d3d.Reset();
-                initGraphics();
+                if (rhr == DXGI_ERROR_DEVICE_REMOVED || rhr == DXGI_ERROR_DEVICE_RESET) {
+                    A.log.record("warning", "graphics", "Device lost while resizing; resetting graphics pipeline", 0, rhr);
+                    recoverGraphics();
+                }
             }
             buildLayout(); layoutText(); draw();
         }
