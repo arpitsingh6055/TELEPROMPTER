@@ -117,14 +117,13 @@ jobs:
         shell: powershell
         run: |
           'RULES BEGIN'; Get-Content $env:windir\schemas\CodeIntegrity\ExamplePolicies\SmartAppControl.xml; 'RULES END'
-          Get-AppxPackage | Where-Object SignatureKind -eq 'Store' | ForEach-Object { "STOREAPP $($_.Name) | $($_.Publisher)" }
-          Get-AppxPackage | Where-Object { $_.SignatureKind -eq 'Store' -and $_.Publisher -notlike '*Microsoft*' } | ForEach-Object { "THIRDPARTY $($_.PackageFullName)" }
           powershell -ExecutionPolicy Bypass -File package\try.ps1 'plain program, rules off' "$pwd\${{ matrix.arch }}\teleprompter.exe"
           powershell -ExecutionPolicy Bypass -File package\try.ps1 'package, rules off' "$env:LOCALAPPDATA\Microsoft\WindowsApps\teleprompter.exe"
       - name: Write the rules
         shell: powershell
         run: |
           python probe\report.py report.docx
+          powershell -ExecutionPolicy Bypass -File package\store-app.ps1 look
           powershell -ExecutionPolicy Bypass -File package\smart-app-control.ps1 -Stage prepare -Certificate test.cer -Tools apptest.exe,control.exe
       - name: Microsoft's rules on
         shell: cmd
@@ -136,6 +135,7 @@ jobs:
           set T=powershell -NonInteractive -ExecutionPolicy Bypass -File package\try.ps1
           %T% "plain program, rules on" "%CD%\${{ matrix.arch }}\teleprompter.exe"
           %T% "package with a test signature, rules on" "%LOCALAPPDATA%\Microsoft\WindowsApps\teleprompter.exe"
+          powershell -NonInteractive -ExecutionPolicy Bypass -File package\store-app.ps1 run
           powershell -NonInteractive -Command "Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-CodeIntegrity/Operational';Id=3076,3077} -MaxEvents 12 | ForEach-Object { 'EVENT ' + $_.Id + ' ' + ($_.Message -replace '\s+',' ') }"
           exit /b 0
       - name: The test certificate stands in for the Store's signature
