@@ -578,11 +578,22 @@ def player(exe):
     moved = hud.ask(25)
     check(a, "the controls move", moved)
     check(a, "everything comes to rest, so that nothing is drawn while nothing happens", until(lambda: not hud.ask(25), 4))
-    k32.GetProcessTimes.argtypes = [w.HANDLE] + [ctypes.c_void_p] * 4
-    def used():
-        t = [ctypes.c_uint64() for _ in range(4)]
-        k32.GetProcessTimes(int(hud.p._handle), *(ctypes.byref(i) for i in t))
-        return (t[2].value + t[3].value) / 1e4
+    # Counted in processor cycles. The usual process times count whole clock ticks of 16 ms, and a timer always wakes on a tick, so they
+    # gave 0 ms on one system and 170 ms on another for the same work.
+    k32.QueryProcessCycleTime.argtypes = [w.HANDLE, ctypes.c_void_p]
+    k32.QueryThreadCycleTime.argtypes = [w.HANDLE, ctypes.c_void_p]
+    k32.GetCurrentThread.restype = w.HANDLE
+    def cycles(ask, handle):
+        n = ctypes.c_uint64()
+        assert ask(handle, ctypes.byref(n))
+        return n.value
+    def speed():      # cycles in one millisecond of work, from a thread that does nothing else
+        c0, t0 = cycles(k32.QueryThreadCycleTime, k32.GetCurrentThread()), time.perf_counter()
+        while time.perf_counter() - t0 < .1:
+            pass
+        return (cycles(k32.QueryThreadCycleTime, k32.GetCurrentThread()) - c0) / (time.perf_counter() - t0) / 1000
+    per_ms = max(speed() for _ in range(5))
+    used = lambda: cycles(k32.QueryProcessCycleTime, int(hud.p._handle)) / per_ms
     u.SetCursorPos(4, 900)
     time.sleep(1)
     t0 = used()
