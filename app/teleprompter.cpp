@@ -52,7 +52,7 @@ static const float BAR = 48, FOOT = 30, ROW = 38, PAD = 28, MIN_W = 600, MIN_H =
 static const float TEXT_MIN = 20, TEXT_MAX = 120, WPM_MIN = 60, WPM_MAX = 240, MARGIN_MAX = 30, LENGTH_MAX = 90;
 static const float ALPHA_MIN = 0.70f;    // white and amber text stay at 4.5:1 or better even over a pure white page
 struct Tint { const wchar_t* name; float r, g, b; };
-static const Tint INKS[5] = {{L"White", 1, 1, 1}, {L"Yellow", 1, .93f, .55f}, {L"Mint", .66f, .97f, .80f}, {L"Sky", .72f, .91f, 1}, {L"Pink", 1, .84f, .89f}};
+static const Tint INKS[5] = {{L"White", 1, 1, 1}, {L"Yellow", 1, .93f, .55f}, {L"Mint", .66f, .97f, .80f}, {L"Sky", .66f, .84f, 1}, {L"Pink", 1, .84f, .89f}};
 static const Tint PAPERS[4] = {{L"Slate", .047f, .055f, .075f}, {L"Black", 0, 0, 0}, {L"Navy", .02f, .045f, .13f}, {L"Plum", .075f, .03f, .09f}};
 
 static struct {
@@ -282,7 +282,7 @@ static void clickThrough(bool on) {
 static void setLock(bool on) { A.locked = on; A.panel = A.hover = A.press = NONE; clickThrough(on || A.hidden); if (!on) toast(L"Unlocked"); A.dirty = true; }
 static void setHidden(bool on) { A.hidden = on; A.panel = A.hover = A.press = NONE; clickThrough(on || A.locked); A.seen = A.unseen = 0; A.dirty = true; }
 static void reset() { A.scroll = A.target = 0; A.elapsed = A.count = 0; A.playing = A.started = false; toast(L"Back to the start, timer cleared"); }
-static void play() { if (concealed()) return; if (!A.playing && A.target >= A.layoutH - 1) { A.scroll = A.target = 0; } A.playing = !A.playing; A.count = A.playing && A.countdown && A.elapsed == 0 ? 3.f : 0; A.started = true; A.dirty = true; }
+static void play() { if (concealed()) return; if (!A.playing && A.target >= A.layoutH - 1) { A.scroll = A.target = 0; } A.playing = !A.playing; A.count = A.playing && A.countdown && A.elapsed == 0 ? 3.f : 0; A.pace = A.voice && !speaking ? 0.f : 1.f; A.started = true; A.dirty = true; }
 static void scrollBy(float d) { A.target = std::clamp(A.target + d, 0.f, A.layoutH); A.dirty = true; }
 static float posY(UINT32 pos) { if (!script) return 0; FLOAT x, y; DWRITE_HIT_TEST_METRICS m; script->HitTestTextPosition(pos, FALSE, &x, &y, &m); return y; }
 static void jump(int dir) {
@@ -402,7 +402,7 @@ static void draw() {
             bool can = A.flagOk && A.shield != VISIBLE; float my = (top + bottom) / 2; label(n, fNotice.Get(), D2D1::RectF(PAD + 10, my - 64, w - PAD - 10, my + 12), white(1));
             if (can) { auto r = D2D1::RectF(w / 2 - 78, my + 20, w / 2 + 78, my + 52); A.hits.push_back({ACK, r}); dc->FillRoundedRectangle(D2D1::RoundedRect(r, 8, 8), white(A.hover == ACK ? .26f : .16f)); label(L"Show it anyway", fUiBold.Get(), r, white(1)); }
         } else if (script && bottom - top > 40) {
-            float lh = A.size * 1.42f, ry = top + 12 + (bottom - top) * .10f; dc->PushAxisAlignedClip(D2D1::RectF(0, top + 1, w, bottom), D2D1_ANTIALIAS_MODE_ALIASED); const Tint& tc = INKS[A.inkId]; float dim = A.inkId ? .90f : .74f;
+            float lh = A.size * 1.42f, ry = top + 12 + (bottom - top) * .10f; dc->PushAxisAlignedClip(D2D1::RectF(0, top + 1, w, bottom), D2D1_ANTIALIAS_MODE_ALIASED); const Tint& tc = INKS[A.inkId]; float dim = A.inkId ? .96f : .74f;
             A.area = D2D1::RectF(0, top, w, bottom); A.textX = PAD + w * A.margin / 100; A.textY = ry; dc->SetTransform(D2D1::Matrix3x2F(A.mirror ? -1.f : 1.f, 0, 0, A.flip ? -1.f : 1.f, A.mirror ? w : 0, A.flip ? top + bottom : 0));
             float fade = 1 - std::min(.3f, A.size * .9f / (bottom - top)); D2D1_GRADIENT_STOP st[6] = {{0, {1, 1, 1, .0f}}, {std::max(.01f, (ry - top - 4) / (bottom - top)), {1, 1, 1, dim}}, {std::min(.98f, (ry - top + 2) / (bottom - top)), {1, 1, 1, 1}}, {std::min(fade - .01f, (ry - top + 2 * lh) / (bottom - top)), {1, 1, 1, 1}}, {fade, {1, 1, 1, dim}}, {1, {1, 1, 1, .0f}}};
             for (auto& q : st) { q.color.r = tc.r; q.color.g = tc.g; q.color.b = tc.b; } ComPtr<ID2D1GradientStopCollection> sc; ComPtr<ID2D1LinearGradientBrush> gb; dc->CreateGradientStopCollection(st, 6, &sc); dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, top), D2D1::Point2F(0, bottom)), sc.Get(), &gb);
