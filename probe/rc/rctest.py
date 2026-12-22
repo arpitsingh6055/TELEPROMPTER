@@ -541,6 +541,61 @@ def ease(exe):
         check(a, f"smallest window: everything in {name} is on screen", inside and apart, "" if inside else {i: (p & 0xFFFF, p >> 16) for i, p in at.items()})
     hud.close()
     (docs / "Quarterly report.txt").unlink()
+    player(exe)
+
+
+def player(exe):
+    """the player under the text, the window buttons, the themes and the movement"""
+    a = "9 controls"
+    text = "".join(f"# Part {i}\n" + "Words to read out loud in this part. " * 30 + "\n" for i in range(1, 5))
+    hud = Hud(exe, settings="rect=100 60 800 420\n", script=text, TELEPROMPTER_NOMIC="1")
+    at = lambda: hud.ask(7)
+    hud.click(SEEK + 2)
+    first = at()
+    hud.click(SEEK + 2)
+    second = at()
+    hud.click(SEEK + 1)
+    check(a, "next and previous go from section to section", 0 < first < second and at() == first, f"{first}, {second}, back to {at()}")
+    hud.click(SEEK)
+    half = at()
+    check(a, "a press in the middle of the progress line goes to the middle", second < half * 2 and abs(half - second) < half * .5, f"{half} px")
+    x, y = (p := hud.send(2, SEEK) & 0xFFFFFFFF) & 0xFFFF, p >> 16
+    u.SetCursorPos(x, y); time.sleep(.1); u.mouse_event(2, 0, 0, 0, 0)
+    for i in range(1, 9):
+        u.SetCursorPos(x - 40 * i, y); time.sleep(.02)
+    u.mouse_event(4, 0, 0, 0, 0); time.sleep(.2)
+    check(a, "dragging along it scrolls", at() < half * .5, f"{half} to {at()} px")
+    high = lambda: rect(hud.h)[3] - rect(hud.h)[1]
+    was = high()
+    hud.click(SEEK + 3)
+    small = high()
+    hud.click(SEEK + 3)
+    check(a, "the green button makes the window low, and brings the size back", small < was and high() == was and affinity(hud.h) == 0x11, f"{was}, {small}, {high()} px")
+    hud.click(OPACITY)
+    hud.click(SEEK + 4)
+    hud.click(OPACITY)
+    check(a, "everything comes to rest, so that nothing is drawn while nothing happens", until(lambda: not hud.ask(25), 4))
+    k32.GetProcessTimes.argtypes = [w.HANDLE] + [ctypes.c_void_p] * 4
+    def used():
+        t = [ctypes.c_uint64() for _ in range(4)]
+        k32.GetProcessTimes(int(hud.p._handle), *(ctypes.byref(i) for i in t))
+        return (t[2].value + t[3].value) / 1e4
+    u.SetCursorPos(4, 900)
+    time.sleep(1)
+    t0 = used()
+    time.sleep(4)
+    ms = used() - t0
+    check(a, "at rest it needs under 3 percent of one processor", ms < 120, f"{ms:.0f} ms in 4 s")
+    hud.close()
+    hud = Hud(exe, settings=None, script=text)
+    check(a, "the light theme is still there after a restart", hud.ask(2) >> 12 & 15 == 4)
+    hud.close()
+    u.SystemParametersInfoW(0x1043, 0, None, 0)      # animations off, as in the accessibility settings
+    hud = Hud(exe, settings=None, script=text)
+    hud.click(SETTINGS)
+    check(a, "animations switched off in Windows: the panel is there at once", hud.has(HOTKEYS) and not hud.ask(25))
+    hud.close()
+    u.SystemParametersInfoW(0x1043, 0, ctypes.c_void_p(1), 0)
 
 
 def main(exe, control):

@@ -69,6 +69,7 @@ jobs:
           - { os: windows-2022, arch: x64 }
           - { os: windows-2025, arch: x64 }
           - { os: windows-11-arm, arch: arm64 }
+          - { os: windows-2025, arch: x64, test: glass }      # the app test again, with Windows blurring behind the window
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -78,6 +79,10 @@ jobs:
       - name: Quiet the desktop
         shell: pwsh
         run: package\quiet.ps1
+      - name: Switch the blur on
+        if: matrix.test == 'glass'
+        shell: pwsh
+        run: package\glass.ps1
       - name: Release-candidate checks
         if: matrix.test == 'rc'
         shell: pwsh
@@ -86,7 +91,7 @@ jobs:
           python probe\rc\rctest.py rc\${{ matrix.arch }}\teleprompter.exe rc\${{ matrix.arch }}\control.exe
           exit $LASTEXITCODE
       - name: The full app test
-        if: matrix.test == 'app'
+        if: matrix.test == 'app' || matrix.test == 'glass'
         shell: cmd
         timeout-minutes: 9
         run: |

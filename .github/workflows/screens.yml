@@ -30,5 +30,6 @@ jobs:
         shell: pwsh
         run: |
           package\quiet.ps1
+          if ('${{ matrix.os }}' -ne 'windows-2022') { package\glass.ps1 }
           python -m pip install --quiet pillow
           python probe\rc\screens.py x64\teleprompter.exe ${{ matrix.side }}
