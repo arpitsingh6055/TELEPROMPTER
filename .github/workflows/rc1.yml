@@ -1,0 +1,141 @@
+name: release-candidate
+# One set of programs is built once, and every later job tests exactly those files.
+on:
+  push:
+    paths: ["app/**", "package/**", "probe/rc/**", "probe/apptest.cpp", ".github/workflows/rc1.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  BEFORE: 91f495d0a38cd66c7168941076f511e6fede5cdb      # version 1.1, for the comparison of speed
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Build x64 and ARM64
+        shell: pwsh
+        run: |
+          New-Item rc\logs -ItemType Directory -Force | Out-Null
+          foreach ($a in 'x64', 'arm64') {
+            cmd /c "package\compile.cmd $a 2>&1" | Tee-Object rc\logs\build-$a.log
+            if ($LASTEXITCODE) { throw "the $a build failed" }
+            New-Item rc\$a -ItemType Directory -Force | Out-Null
+            Copy-Item $a\teleprompter.exe rc\$a\
+          }
+          $warnings = @(Select-String -Path rc\logs\*.log -Pattern 'warning [A-Z]+\d+')
+          "$($warnings.Count) compiler warnings"; $warnings.Line
+      - name: Build the test programs and the timed programs
+        shell: cmd
+        run: |
+          set LIBS=user32.lib gdi32.lib shell32.lib ole32.lib oleaut32.lib d3d11.lib dxgi.lib d2d1.lib dwrite.lib dcomp.lib imm32.lib shlwapi.lib advapi32.lib
+          set FLAGS=/nologo /std:c++17 /O2 /MT /EHsc /W3 /GS /guard:cf /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS
+          mkdir before
+          git archive %BEFORE% app | tar -x -C before
+          python probe\rc\instrument.py before\app\teleprompter.cpp before\app\timed.cpp || exit /b 1
+          python probe\rc\instrument.py app\teleprompter.cpp app\timed.cpp || exit /b 1
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set VS=%%i
+          for %%a in (x64 arm64) do (
+            setlocal
+            if %%a==x64 (call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" x64) else (call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" x64_arm64)
+            cl %FLAGS% /DCAPTURE_CONTROL app\teleprompter.cpp /Fe:rc\%%a\control.exe /link /SUBSYSTEM:WINDOWS /GUARD:CF %LIBS% || exit /b 1
+            cl %FLAGS% app\timed.cpp /Fe:rc\%%a\timed-after.exe /link /SUBSYSTEM:WINDOWS /GUARD:CF %LIBS% || exit /b 1
+            cl %FLAGS% before\app\timed.cpp /Fe:rc\%%a\timed-before.exe /link /SUBSYSTEM:WINDOWS /GUARD:CF %LIBS% || exit /b 1
+            cl /nologo /std:c++20 /EHsc /W3 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS probe\apptest.cpp /Fe:rc\%%a\apptest.exe || exit /b 1
+            endlocal
+          )
+      - name: Protections in the built programs
+        shell: pwsh
+        run: |
+          python probe\rc\pe.py x64 rc\x64\teleprompter.exe arm64 rc\arm64\teleprompter.exe
+          $code = $LASTEXITCODE
+          Get-Content pe-results.md | Add-Content $env:GITHUB_STEP_SUMMARY
+          Copy-Item pe-results.* rc\logs\
+          exit $code
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: rc, path: rc }
+  check:
+    needs: build
+    name: ${{ matrix.test }} on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025, windows-11-arm]
+        test: [rc, app, perf]
+        include:
+          - { os: windows-2022, arch: x64 }
+          - { os: windows-2025, arch: x64 }
+          - { os: windows-11-arm, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: rc, path: rc }
+      - name: Quiet the desktop
+        shell: pwsh
+        run: package\quiet.ps1
+      - name: Release-candidate checks
+        if: matrix.test == 'rc'
+        shell: pwsh
+        run: |
+          python -m pip install --quiet pillow
+          python probe\rc\rctest.py rc\${{ matrix.arch }}\teleprompter.exe rc\${{ matrix.arch }}\control.exe
+          exit $LASTEXITCODE
+      - name: The full app test
+        if: matrix.test == 'app'
+        shell: cmd
+        timeout-minutes: 9
+        run: |
+          copy rc\${{ matrix.arch }}\*.exe . >nul
+          python probe\report.py report.docx || exit /b 1
+          apptest.exe teleprompter.exe
+      - name: Speed before and after
+        if: matrix.test == 'perf'
+        shell: pwsh
+        run: |
+          python probe\rc\perf.py rc\${{ matrix.arch }}\timed-before.exe rc\${{ matrix.arch }}\timed-after.exe
+          exit $LASTEXITCODE
+      - name: Summary
+        if: always()
+        shell: pwsh
+        run: Get-ChildItem rc-results.md, app-results.md, perf-results.md -ErrorAction SilentlyContinue | Get-Content | Add-Content $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.test }}-results-${{ matrix.os }}
+          path: |
+            *-results.*
+            perf.json
+            shots/*
+  package:
+    needs: build
+    name: signed package on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, arch: x64 }
+          - { os: windows-11-arm, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: rc, path: rc }
+      - name: Pack, sign with a certificate made here, check, install and start
+        shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File probe\rc\package.ps1 -Arch ${{ matrix.arch }}
+      - if: always()
+        shell: pwsh
+        run: if (Test-Path package-results.md) { Get-Content package-results.md | Add-Content $env:GITHUB_STEP_SUMMARY }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: package-${{ matrix.os }}
+          path: |
+            package-results.md
+            out
