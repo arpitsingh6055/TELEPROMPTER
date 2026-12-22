@@ -261,7 +261,7 @@ static void checkDisplays() {
 // ---------- following the voice ----------
 // The microphone is read only while this is on. Nothing is stored or sent. With the recognizer that ships with Windows the
 // script follows the words; without one, or in a language it does not know, it moves while somebody speaks.
-static std::atomic<bool> speaking{false}, listening{false}; static std::atomic<int> micRun{0}, scriptRun{0}; static voice::SpeechGate testGate;
+static std::atomic<bool> speaking{false}, listening{false}; static std::atomic<float> micLevel{-100}; static std::atomic<int> micRun{0}, scriptRun{0}; static voice::SpeechGate testGate;
 static std::mutex wordLock; static std::vector<std::wstring> wordList;      // the words of the script, for the listening thread
 #ifdef CAPTURE_CONTROL
 static std::atomic<bool> testGo{false}; static std::atomic<ULONGLONG> testStart{0};
@@ -293,7 +293,7 @@ static void listenThread(int run, HWND h, ComPtr<voice::Pipe> pipe) {
 static void micThread(int run, HWND h) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED); HRESULT hr; ComPtr<voice::Pipe> pipe; pipe.Attach(new voice::Pipe); std::thread(listenThread, run, h, pipe).detach();
     voice::SpeechGate gate; short block[voice::RATE / 50]; int n = 0;
-    auto take = [&](const short* d, UINT32 frames) { for (UINT32 i = 0; i < frames; i++) { block[n++] = d ? d[i] : 0; if (n == voice::RATE / 50) { n = 0; bool on = gate.feed(block); if (micRun == run) speaking = on; pipe->write(block, voice::RATE / 50); } } };
+    auto take = [&](const short* d, UINT32 frames) { for (UINT32 i = 0; i < frames; i++) { block[n++] = d ? d[i] : 0; if (n == voice::RATE / 50) { n = 0; bool on = gate.feed(block); if (micRun == run) { speaking = on; micLevel = gate.level; } pipe->write(block, voice::RATE / 50); } } };
 #ifdef CAPTURE_CONTROL
     wchar_t file[MAX_PATH]; if (GetEnvironmentVariableW(L"TELEPROMPTER_WAV", file, MAX_PATH)) {      // the tests play a recording in place of the microphone
         std::vector<short> x; if (FILE* f = _wfopen(file, L"rb")) { short b[4096]; size_t k; fseek(f, 44, SEEK_SET); while ((k = fread(b, 2, 4096, f)) > 0) x.insert(x.end(), b, b + k); fclose(f); }
@@ -770,7 +770,7 @@ static std::wstring writeStatus() {
     if (!A.focus) return L"Click here to keep writing"; if (E.deck) { auto v = headLines(); int k = 0; for (auto& h : v) if (h.first <= E.caret) k++; return L"Slide " + std::to_wstring(k) + L" of " + std::to_wstring(v.size()) + (E.unsaved ? L"" : E.edited ? L". Saved here, your deck is unchanged" : L". Your deck stays unchanged"); } return E.unsaved ? L"Writing" : E.edited ? L"Saved" : L"Esc or Done goes back to reading";
 }
 static std::wstring writeCount() { wchar_t b[64]; if (E.count.points) swprintf(b, 64, L"%d point%ls, %d words", E.count.points, E.count.points == 1 ? L"" : L"s", E.count.words); else swprintf(b, 64, L"%d words, %ls to read", E.count.words, clock(E.count.words / A.wpm * 60).c_str()); return std::wstring(b).substr(0, 39); }
-static int editorState(int what) { return what == 8 ? A.writing | A.focus << 1 | E.deck << 2 | E.unsaved << 3 : what == 9 ? (int)E.text.size() : what == 10 ? (int)E.caret : what == 11 ? A.points | A.byPoint << 16 : what == 12 ? pointNow() : what == 13 ? (int)(hi() - lo()) : what == 14 ? V.f.at : what == 15 ? V.f.hits : what == 16 ? speaking | listening << 1 | byWords() << 2 | A.playing << 3 : what == 17 ? wordAtTop() : 0; }
+static int editorState(int what) { return what == 8 ? A.writing | A.focus << 1 | E.deck << 2 | E.unsaved << 3 : what == 9 ? (int)E.text.size() : what == 10 ? (int)E.caret : what == 11 ? A.points | A.byPoint << 16 : what == 12 ? pointNow() : what == 13 ? (int)(hi() - lo()) : what == 14 ? V.f.at : what == 15 ? V.f.hits : what == 16 ? speaking | listening << 1 | byWords() << 2 | A.playing << 3 : what == 17 ? wordAtTop() : what == 18 ? (int)(-10 * micLevel) : 0; }
 static int editorChar(UINT i) { const std::wstring& t = A.writing ? E.text : A.raw; return i < t.size() ? t[i] : 0; }
 
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
