@@ -75,6 +75,7 @@ static Frame bg, bd, bw; static int sent;
 static bool deckKey() { LONG k = sh->keys; keys({VK_RIGHT}); sent++; return sh->keys == k + 1; }
 static void check(const char* name, bool shot = false) {
     Frame a = gdi(), b = dup(), c = wgcap(); int x = diff(a, bg), y = diff(b, bd), z = diff(c, bw); Wins w = wins(); bool key = deckKey(), fg = GetForegroundWindow() == sh->h;
+    if (!fg) { HWND f = GetForegroundWindow(); wchar_t c[96] = L"", t[96] = L"", e[MAX_PATH] = L"?"; DWORD pid = 0, n = MAX_PATH; if (f) { GetClassName(f, c, 96); GetWindowText(f, t, 96); GetWindowThreadProcessId(f, &pid); if (HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) QueryFullProcessImageName(p, 0, e, &n); } out("| foreground is now class `%ls`, title `%ls`, process `%ls` | | | | | | | |\n", c, t, e); }
     out("| %s | %d | %d | %d | %d, unprotected %d | %s | %s | %s |\n", name, x, y, z, w.n, w.bad, key ? "yes" : "no", fg ? "deck" : "LOST", ok(!x && !y && !z && w.n == 1 && !w.bad && key && fg)); if (shot || x || y || z) bmp((std::string("app_") + (x || y || z ? "LEAK" : "protected")).c_str(), b);
 }
 int main(int argc, char** argv) {
