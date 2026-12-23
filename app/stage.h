@@ -99,7 +99,7 @@ static void drawTitle(const Scene& s, const Title& t, const Palette& p, float x,
 static void drawStage(float h) {
     const float x0 = STAGE, t = stageTime(), e = 2 - 0.f, bend = 9 * std::sin(std::clamp(t / .9f, 0.f, 1.f) * 3.1415927f); const Palette &a = PALETTES[G.was.palette], &b = PALETTES[G.now.palette];
     ComPtr<ID2D1PathGeometry> block; ComPtr<ID2D1GeometrySink> s; if (FAILED(d2f->CreatePathGeometry(&block)) || FAILED(block->Open(&s))) return; auto P = [](float x, float y) { return D2D1::Point2F(x, y); };
-    s->BeginFigure(P(-x0, ROUND), D2D1_FIGURE_BEGIN_FILLED); s->AddArc(D2D1::ArcSegment(P(-x0 + ROUND, 0), D2D1::SizeF(ROUND, ROUND), 0, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL)); s->AddLine(P(e - 62, 0));
+    s->BeginFigure(P(-x0, corner()), D2D1_FIGURE_BEGIN_FILLED); s->AddArc(D2D1::ArcSegment(P(-x0 + corner(), 0), D2D1::SizeF(corner(), corner()), 0, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL)); s->AddLine(P(e - 62, 0));
     s->AddBezier({P(e - 22, 0), P(e + 2, 30), P(e - 1, 74)}); s->AddLine(P(e - 24 + bend, h - 158)); s->AddBezier({P(e - 28 + bend, h - 112), P(e - 54, h - 92), P(e - 96, h - 85)}); s->AddLine(P(-x0, h - 42)); s->EndFigure(D2D1_FIGURE_END_CLOSED); if (FAILED(s->Close())) return;
     bool changing = t < .9f; if (auto brush = blockBrush(changing ? a : b, h, x0)) dc->FillGeometry(block.Get(), brush.Get());
     if (changing) if (auto brush = blockBrush(b, h, x0)) {      // the new colour sweeps down from the top right

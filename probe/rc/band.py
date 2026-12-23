@@ -46,6 +46,16 @@ def go(size, paper):
 
 
 u.SystemParametersInfoW(0x1043, 0, ctypes.c_void_p(1), 0)
+
+
+class Mode(ctypes.Structure):
+    _fields_ = [("name", ctypes.c_wchar * 32), ("ver", ctypes.c_ushort * 2), ("size", ctypes.c_ushort), ("extra", ctypes.c_ushort), ("fields", wintypes.DWORD), ("union", ctypes.c_byte * 16), ("shorts", ctypes.c_short * 5),
+                ("form", ctypes.c_wchar * 32), ("log", ctypes.c_ushort), ("bits", wintypes.DWORD), ("w", wintypes.DWORD), ("h", wintypes.DWORD), ("rest", wintypes.DWORD * 10)]
+
+
+m = Mode()      # a screen of a usual size; the test machines start with a small one
+m.size, m.w, m.h, m.fields = ctypes.sizeof(Mode), 1920, 1080, 0x80000 | 0x100000
+print("resolution", u.ChangeDisplaySettingsW(ctypes.byref(m), 0), u.GetSystemMetrics(0), u.GetSystemMetrics(1))
 page = subprocess.Popen([sys.executable, "-c", PAGE])
 time.sleep(2)
 for paper, name in ((4, "light"), (0, "dark")):
@@ -59,8 +69,10 @@ for paper, name in ((4, "light"), (0, "dark")):
     u.SendMessageW(wintypes.HWND(hud.h), 0x8000 + 24, 1, 1); time.sleep(.3); facts(hud, "after a call"); shot(hud, name + "-by-itself")
     hud.click(PLAY); shot(hud, name + "-playing", 2.5); hud.click(OPENLY); shot(hud, name + "-asks", .8); hud.click(PLAY)
     if paper == 4:
-        hud.click(WRITE); shot(hud, "write")
+        hud.click(SETTINGS); shot(hud, "settings"); hud.click(SETTINGS); hud.click(WRITE); shot(hud, "write", 5)
     hud.close()
+hud = go("800 480", 4)
+shot(hud, "middle-hidden", 2.5); hud.close()
 hud = go("700 308", 4)
 shot(hud, "low-hidden", 2.5); hud.click(OPENLY); shot(hud, "low-normal", 2); hud.close()
 page.kill()

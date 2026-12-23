@@ -971,7 +971,7 @@ static bool noSigns() { return A.test && GetEnvironmentVariableW(L"TELEPROMPTER_
 static watch::Seen signsNow() { auto s = noSigns() ? watch::Seen{} : watch::look(); if (A.mirrored || A.remote) s.add(watch::SCREEN, L""); if (A.slides && D.live) s.add(watch::SHOW, L""); return s; }
 static void setOpen(bool on, unsigned why) {
     if (on == A.open) return; A.armed = 0; A.open = on;
-    if (on) { A.openFrom = A.mode; A.openTop = A.alwaysOnTop; A.whyEnd = 0; protect(); setMode(compat::MODE_STANDARD_WIN); taskbar(true); ++watchRun; if (!noSigns()) std::thread(watchThread, (int)watchRun, A.h).detach(); toast(L"A normal window now. It hides itself when a call or a slide show starts"); }
+    if (on) { A.openFrom = A.mode; A.openTop = A.alwaysOnTop; protect(); setMode(compat::MODE_STANDARD_WIN); taskbar(true); ++watchRun; if (!noSigns()) std::thread(watchThread, (int)watchRun, A.h).detach(); A.toastEnd = 0; A.whyEnd = GetTickCount64() + 8000; SetTimer(A.h, 6, 8050, nullptr); }
     else {
         ++watchRun; protect();      // first of all, out of the picture
         if (IsIconic(A.h) || IsZoomed(A.h)) ShowWindow(A.h, SW_SHOWNOACTIVATE);      // a hidden window has no taskbar button to come back from
@@ -1220,14 +1220,14 @@ static void arc(D2D1_POINT_2F c, float r, float part, ID2D1Brush* b, float thick
     part = std::clamp(part, .001f, .999f); float a = part * 6.2831853f; ComPtr<ID2D1PathGeometry> g; ComPtr<ID2D1GeometrySink> s; if (FAILED(d2f->CreatePathGeometry(&g)) || FAILED(g->Open(&s))) return;
     s->BeginFigure(D2D1::Point2F(c.x, c.y - r), D2D1_FIGURE_BEGIN_HOLLOW); s->AddArc(D2D1::ArcSegment(D2D1::Point2F(c.x + r * std::sin(a), c.y - r * std::cos(a)), D2D1::SizeF(r, r), 0, D2D1_SWEEP_DIRECTION_CLOCKWISE, part > .5f ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL)); s->EndFigure(D2D1_FIGURE_END_OPEN); if (SUCCEEDED(s->Close())) dc->DrawGeometry(g.Get(), b, thick, roundLine.Get());
 }
-static const float ROUND = 32;
+static float corner() { return IsZoomed(A.h) ? 0.f : 32.f; }      // filling the screen it is square, or the desktop would show in the corners
 static ID2D1Geometry* sheetShape(float w, float h) {      // the outline of the window
     static float gw, gh, gx; auto& g = sheetIs; const float x = X0(); if (!g || gw != w || gh != h || gx != x) { gw = w; gh = h; gx = x; g.Reset(); d2f->CreateRoundedRectangleGeometry(D2D1::RoundedRect(D2D1::RectF(1 - x, 1, w - 1, h - 1), 32, 32), &g); }
     return g.Get();
 }
 static float sheetAlpha() { return mix(A.alpha, A.glass, clear_); }
 static void paintPane(float w, float h) {      // the sheet itself, drawn once and kept, because its lights and grain are the same in every frame
-    auto all = round(D2D1::RectF(.5f, .5f, w - .5f, h - .5f), ROUND); auto stops = [&](std::initializer_list<D2D1_GRADIENT_STOP> s) { ComPtr<ID2D1GradientStopCollection> c; dc->CreateGradientStopCollection(s.begin(), (UINT32)s.size(), &c); return c; };
+    auto all = round(D2D1::RectF(.5f, .5f, w - .5f, h - .5f), corner()); auto stops = [&](std::initializer_list<D2D1_GRADIENT_STOP> s) { ComPtr<ID2D1GradientStopCollection> c; dc->CreateGradientStopCollection(s.begin(), (UINT32)s.size(), &c); return c; };
     auto line = [&](D2D1_POINT_2F a, D2D1_POINT_2F b, std::initializer_list<D2D1_GRADIENT_STOP> s) { ComPtr<ID2D1LinearGradientBrush> g; dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(a, b), stops(s).Get(), &g); return g; };
     auto light = [&](D2D1_POINT_2F c, float rx, float ry, Rgb q) { Rgb none = q, half = q; none.a = 0; half.a = q.a * .4f; ComPtr<ID2D1RadialGradientBrush> g; dc->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties(c, D2D1::Point2F(0, 0), rx, ry), stops({{0, q}, {.5f, half}, {1, none}}).Get(), &g); if (g) dc->FillRoundedRectangle(all, g.Get()); };
     Rgb top = T.top, low = T.low; top.a = low.a = sheetAlpha(); dc->Clear(D2D1::ColorF(0, 0, 0, 0)); auto body = line(D2D1::Point2F(0, 0), D2D1::Point2F(w * .15f, h), {{0, top}, {1, low}}); if (body) dc->FillRoundedRectangle(all, body.Get());
@@ -1240,8 +1240,8 @@ static void paintPane(float w, float h) {      // the sheet itself, drawn once a
     const float L = T.light; auto sheen = line(D2D1::Point2F(0, 0), D2D1::Point2F(0, 46), {{0, {1, 1, 1, mix(.05f, .55f, L)}}, {1, {1, 1, 1, 0}}}); if (sheen) dc->FillRoundedRectangle(all, sheen.Get());
     // the edge: bright where the light meets it, at the top left, and again where it leaves, at the bottom right
     if (L > .02f) { br->SetColor(D2D1::ColorF(0, 0, 0, .16f * L)); dc->DrawRoundedRectangle(all, br.Get(), 1); }
-    auto wide = line(D2D1::Point2F(0, 0), D2D1::Point2F(w, h), {{0, {1, 1, 1, .16f}}, {.4f, {1, 1, 1, .03f}}, {.7f, {1, 1, 1, .02f}}, {1, {1, 1, 1, .12f}}}); if (wide) dc->DrawRoundedRectangle(round(D2D1::RectF(2, 2, w - 2, h - 2), ROUND - 1.5f), wide.Get(), 3);
-    auto rim = line(D2D1::Point2F(0, 0), D2D1::Point2F(w, h), {{0, {1, 1, 1, mix(.62f, .95f, L)}}, {.35f, {1, 1, 1, mix(.16f, .60f, L)}}, {.65f, {1, 1, 1, mix(.10f, .40f, L)}}, {1, {1, 1, 1, mix(.42f, .90f, L)}}}); if (rim) dc->DrawRoundedRectangle(round(D2D1::RectF(1, 1, w - 1, h - 1), ROUND - .5f), rim.Get(), 1);
+    auto wide = line(D2D1::Point2F(0, 0), D2D1::Point2F(w, h), {{0, {1, 1, 1, .16f}}, {.4f, {1, 1, 1, .03f}}, {.7f, {1, 1, 1, .02f}}, {1, {1, 1, 1, .12f}}}); if (wide) dc->DrawRoundedRectangle(round(D2D1::RectF(2, 2, w - 2, h - 2), corner() - 1.5f), wide.Get(), 3);
+    auto rim = line(D2D1::Point2F(0, 0), D2D1::Point2F(w, h), {{0, {1, 1, 1, mix(.62f, .95f, L)}}, {.35f, {1, 1, 1, mix(.16f, .60f, L)}}, {.65f, {1, 1, 1, mix(.10f, .40f, L)}}, {1, {1, 1, 1, mix(.42f, .90f, L)}}}); if (rim) dc->DrawRoundedRectangle(round(D2D1::RectF(1, 1, w - 1, h - 1), corner() - .5f), rim.Get(), 1);
 }
 static void sheet(float w, float h, ID2D1Image* back) {
     if (!pane || paneIs.w != w || paneIs.h != h || paneIs.alpha != sheetAlpha() || paneIs.dpi != A.dpi || paneIs.version != themeVersion) {
@@ -1251,7 +1251,7 @@ static void sheet(float w, float h, ID2D1Image* back) {
     }
     const float x0 = X0(); auto r = D2D1::RectF(-x0, 0, w - x0, h); dc->DrawBitmap(pane.Get(), &r, ga, D2D1_INTERPOLATION_MODE_LINEAR);
     // the edge lights up near the pointer
-    float n = motion::to(NEAR_, A.hover != NONE && !A.playing ? 1.f : 0.f, .5f); if (n > .01f) dc->DrawRoundedRectangle(round(D2D1::RectF(1 - x0, 1, w - x0 - 1, h - 1), ROUND - .5f), glow(lightBr.Get(), A.mouse, 190, 150, .75f * n), 1.4f);
+    float n = motion::to(NEAR_, A.hover != NONE && !A.playing ? 1.f : 0.f, .5f); if (n > .01f) dc->DrawRoundedRectangle(round(D2D1::RectF(1 - x0, 1, w - x0 - 1, h - 1), corner() - .5f), glow(lightBr.Get(), A.mouse, 190, 150, .75f * n), 1.4f);
 }
 
 // ---------- controls ----------
@@ -1398,10 +1398,10 @@ static std::wstring clock(double s) { wchar_t b[24]; int t = (int)s; if (t >= 36
 static void drawWriteBar(float w); static void drawEditor(float w, float top, float bottom); static std::wstring writeStatus(); static std::wstring writeCount();
 
 static void drawLights() {      // close, hide and small, where a Mac has them; the signs show when the pointer is near
-    const struct { Id id; Rgb c; } all[] = {{CLOSE, {1, .373f, .341f, 1}}, {HIDE, {.996f, .737f, .18f, 1}}, {ZOOM, {.157f, .784f, .251f, 1}}}; const float cy = A.stage ? 30.f : barMid(), left = A.stage ? 41 - STAGE : 25; const Rgb quiet = PALETTES[G.now.palette].on; float near_ = motion::to(LIGHTS, A.hover == CLOSE || A.hover == HIDE || A.hover == ZOOM ? 1.f : 0.f, .2f);
+    const struct { Id id; Rgb c; } all[] = {{CLOSE, {1, .373f, .341f, 1}}, {HIDE, {.996f, .737f, .18f, 1}}, {ZOOM, {.157f, .784f, .251f, 1}}}; const float cy = A.stage ? 30.f : barMid(), left = A.stage ? 41 - STAGE : 25; float near_ = motion::to(LIGHTS, A.hover == CLOSE || A.hover == HIDE || A.hover == ZOOM ? 1.f : 0.f, .2f);
     for (int i = 0; i < 3; i++) {
         auto& q = all[i]; auto c = D2D1::Point2F(left + i * 23.f, cy); A.hits.push_back({q.id, D2D1::RectF(c.x - 11.5f, cy - 15, c.x + 11.5f, cy + 15)}); float r = 6.6f + .7f * heat(q.id); Place p(scaled(1 - .12f * pressed(q.id), c));
-        Rgb rest = quiet; rest.a = .30f; dc->FillEllipse(D2D1::Ellipse(c, r, r), ink(A.stage ? mix(rest, q.c, near_) : q.c)); if (!A.stage) dc->DrawEllipse(D2D1::Ellipse(c, r, r), ink(0, 0, 0, .16f), .8f); if (near_ < .02f) continue; auto b = ink(.12f, .05f, .02f, .78f * near_); const float k = 2.7f; auto line = [&](float x0, float y0, float x1, float y1) { dc->DrawLine(D2D1::Point2F(c.x + x0, cy + y0), D2D1::Point2F(c.x + x1, cy + y1), b, 1.5f, roundLine.Get()); };
+        dc->FillEllipse(D2D1::Ellipse(c, r, r), ink(q.c)); dc->DrawEllipse(D2D1::Ellipse(c, r, r), ink(0, 0, 0, A.stage ? .30f : .16f), .8f); if (near_ < .02f) continue; auto b = ink(.12f, .05f, .02f, .78f * near_); const float k = 2.7f; auto line = [&](float x0, float y0, float x1, float y1) { dc->DrawLine(D2D1::Point2F(c.x + x0, cy + y0), D2D1::Point2F(c.x + x1, cy + y1), b, 1.5f, roundLine.Get()); };
         if (i == 0) { line(-k, -k, k, k); line(-k, k, k, -k); } else { line(-k - .4f, 0, k + .4f, 0); if (i == 2) line(0, -k - .4f, 0, k + .4f); }
     }
 }
@@ -1419,24 +1419,27 @@ static void drawQuick(float cy) {      // what one wants to change in the middle
 // Two halves, one of them lit: who can see this window, and the way to change it. A single switch would leave open whether its word
 // is the state or what a press does. It says it with a word, a sign, a colour and a place, so that no one of them has to carry it.
 static void drawBand(float w, float h, float calm) {
-    const float tall = band() - 12, wide = std::min(w - 48, A.locked ? 270.f : tall < 40 ? 470.f : 540.f), x = (w - wide) / 2, y = 8, half = wide / 2, k = tall / 2; const bool big = tall >= 40, single = A.locked, armed = GetTickCount64() < A.armed, told = GetTickCount64() < A.whyEnd, leak = !A.open && concealed(), sure = listing || A.shield == HIDDEN; const Rgb green{.055f, .50f, .31f, 1}, amber{1, .70f, .20f, 1}, red{.80f, .14f, .13f, 1}, grey{.36f, .40f, .47f, 1};
-    if (A.open) for (int i = 0; i < 2; i++) dc->DrawRoundedRectangle(round(D2D1::RectF(2 - X0(), 2, w - 2, h - 2), ROUND - 2), ink(amber, i ? 1.f : .35f), i ? 2.5f : 6.f);      // the whole window says so
+    const bool single = A.locked, big = band() > 50, armed = GetTickCount64() < A.armed, told = GetTickCount64() < A.whyEnd, leak = !A.open && concealed(), sure = listing || A.shield == HIDDEN;
+    const float tall = band() - (big ? 14 : 12), wide = std::min(w - 48, single ? 270.f : big ? 480.f : 440.f), x = (w - wide) / 2, y = big ? 9.f : 8.f, half = wide / 2, k = tall / 2; const Rgb green{.055f, .50f, .31f, 1}, amber{1, .72f, .22f, 1}, red{.80f, .14f, .13f, 1}, grey{.36f, .40f, .47f, 1};
+    if (A.open) for (int i = 0; i < 2; i++) dc->DrawRoundedRectangle(round(D2D1::RectF(1.5f - X0(), 1.5f, w - 1.5f, h - 1.5f), std::max(0.f, corner() - 1.5f)), ink(amber, i ? 1.f : .30f), i ? 2.f : 5.f);      // the whole window says so
     const float rest = 1 - .85f * calm, at = motion::to(OPEN_, A.open ? 1.f : 0.f, .38f, .10f), other = single ? 0 : armed ? 1 : rest;      // while the script runs, only what is true now stays
-    auto all = D2D1::RectF(x, y, x + wide, y + tall); { Fade f(other); dc->FillRoundedRectangle(round(all, k), ink(.06f, .06f, .085f, mix(.62f, .80f, clear_))); dc->DrawRoundedRectangle(round(all, k), ink(1, 1, 1, .20f), 1); }
-    const float px = single ? x + 3 : x + 3 + at * (half - 3); auto lit = D2D1::RectF(px, y + 3, px + (single ? wide - 6 : half - 3), y + tall - 3); const Rgb c = A.open ? amber : leak ? red : sure ? green : grey, sign = A.open ? Rgb{.14f, .08f, 0, 1} : Rgb{1, 1, 1, 1};
-    dc->FillRoundedRectangle(round(lit, k - 3), ink(c)); dc->DrawRoundedRectangle(round(lit, k - 3), ink(1, 1, 1, .30f), 1);
+    auto all = D2D1::RectF(x, y, x + wide, y + tall); { Fade f(other); if (clear_ > .01f) dc->FillRoundedRectangle(round(all, k), ink(.06f, .06f, .085f, .72f * clear_)); dc->FillRoundedRectangle(round(all, k), fg(.075f)); dc->DrawRoundedRectangle(round(all, k), fg(.10f), 1); }
+    const float px = single ? x + 3 : x + 3 + at * (half - 3); auto lit = D2D1::RectF(px, y + 3, px + (single ? wide - 6 : half - 3), y + tall - 3); const Rgb c = A.open ? amber : leak ? red : sure ? green : grey, sign = A.open ? Rgb{.16f, .09f, 0, 1} : Rgb{1, 1, 1, 1};
+    for (int i = 3; i > 0; i--) dc->FillRoundedRectangle(round(D2D1::RectF(lit.left - i, lit.top + 1, lit.right + i, lit.bottom + i * 1.6f), k + i - 3), ink(0, 0, 0, .035f));
+    dc->FillRoundedRectangle(round(lit, k - 3), ink(c)); dc->DrawRoundedRectangle(round(D2D1::RectF(lit.left + .5f, lit.top + .5f, lit.right - .5f, lit.bottom - .5f), k - 3.5f), ink(1, 1, 1, .22f), 1);
     for (int i = 0; i < 2; i++) {
         const bool on = (i == 1) == A.open; if (single && !on) continue; const Id id = i ? OPENLY : HUSH; auto r = single ? lit : D2D1::RectF(x + i * half, y, x + (i + 1) * half, y + tall); if (!single) A.hits.push_back({id, r});
-        Fade f(on ? 1 : other); Place p(scaled(1 - .04f * pressed(id), mid(r))); auto b = on ? ink(sign) : ink(1, 1, 1, .92f); if (!on && !single) hot(D2D1::RectF(r.left + 3, r.top + 3, r.right - 3, r.bottom - 3), k - 3, id);
-        const bool ask = i && armed && !A.open; if (ask) { dc->FillRoundedRectangle(round(D2D1::RectF(r.left + 3, r.top + 3, r.right - 3, r.bottom - 3), k - 3), ink(amber, .30f)); b = ink(1, .86f, .56f); }
-        const std::wstring head = ask ? L"Press again to show it" : i ? L"Normal" : leak ? L"Not hidden" : L"Hidden", more = ask ? L"Careful: " + A.whyHid : i ? (on ? L"Everyone can see it" : L"Show it like any window") : !on ? L"Hide it from others" : told ? L"By itself: " + A.whyHid : leak ? L"The script is blanked" : sure ? L"Others can't see it" : L"Checking";
-        const float ix = r.left + (big ? 16.f : 12.f), tx = ix + 32; label(i ? L"\uE890" : leak ? L"\uE7BA" : L"\uED1A", fIcon.Get(), D2D1::RectF(ix, r.top, ix + 24, r.bottom), b); const float my = (r.top + r.bottom) / 2;
-        if (big) { { Place q(D2D1::Matrix3x2F::Scale(1.16f, 1.16f, D2D1::Point2F(tx, my - 9))); leading(head, D2D1::RectF(tx, my - 21, tx + (r.right - tx) / 1.16f, my + 3), b); } label(more, fSmall.Get(), D2D1::RectF(tx, my + 2, r.right - 8, my + 20), b); }
-        else leading(ask ? L"Press again to show" : !on ? head : i ? L"Normal: everyone sees it" : told && !leak ? std::wstring(L"Hidden: ") + watch::why(A.sign, true) : leak ? L"Not hidden: script blanked" : sure ? L"Hidden from others" : L"Hidden: checking", D2D1::RectF(tx, my - 12, r.right - 6, my + 12), b);
+        Fade f(on ? 1 : other); Place p(scaled(1 - .03f * pressed(id), mid(r))); auto in = D2D1::RectF(r.left + 3, r.top + 3, r.right - 3, r.bottom - 3); if (!on && !single) hot(in, k - 3, id);
+        const bool ask = i && armed && !A.open; if (ask) dc->FillRoundedRectangle(round(in, k - 3), ink(amber, .92f)); const Rgb dark{.16f, .09f, 0, 1};
+        const std::wstring head = big ? (ask ? L"Press again to show" : i ? L"Normal" : leak ? L"Not hidden" : L"Hidden") : ask ? std::wstring(L"Press again to show") : !on ? (i ? L"Normal" : L"Hidden") : i ? L"Normal: everyone sees it" : told && !leak ? std::wstring(L"Hidden: ") + watch::why(A.sign, true) : leak ? L"Not hidden: script blanked" : sure ? L"Hidden from others" : L"Hidden: checking";
+        const std::wstring more = !big ? L"" : ask ? A.whyHid : i ? (!on ? L"Like any other window" : told ? L"Hides itself when a call starts" : L"Everyone can see it") : !on ? L"Only you can see it" : told && !leak ? A.whyHid : leak ? L"The script is blanked" : sure ? L"Only you can see it" : L"Checking";
+        const float zoom = big ? 1.14f : 1.f, room = r.right - r.left - 24, sw = big ? 34.f : 28.f, tw = std::min(room - sw, std::max(wideOf(head, fUiBold.Get()) * zoom, more.empty() ? 0.f : wideOf(more, fSmall.Get())) + 3), ix = mid(r).x - (sw + tw) / 2, tx = ix + sw, my = mid(r).y; auto paint = [&] { return on ? ink(sign) : ask ? ink(dark) : fg(.90f); };      // the brush is shared, so it is asked for each time
+        { Place q(scaled(big ? 1.25f : 1.f, D2D1::Point2F(ix + 12, my))); label(i ? L"\uE890" : leak ? L"\uE7BA" : L"\uED1A", fIcon.Get(), D2D1::RectF(ix, my - 12, ix + 24, my + 12), paint()); }
+        if (big) { { Place q(D2D1::Matrix3x2F::Scale(zoom, zoom, D2D1::Point2F(tx, my - 8))); leading(head, D2D1::RectF(tx, my - 20, tx + tw / zoom + 2, my + 4), paint()); } label(more, fSmall.Get(), D2D1::RectF(tx, my + 1, tx + tw + 4, my + 19), paint()); } else leading(head, D2D1::RectF(tx, my - 12, tx + tw + 4, my + 12), paint());
     }
 }
 static void drawCorners(float w, float h) {      // shows that the window can be made larger or smaller from any corner
-    const float l = -X0(), near_ = motion::to(GRIPS, A.hover != NONE ? 1.f : 0.f, .4f); if (near_ < .01f) return; const Id ids[4] = {SIZE_LT, SIZE_RT, SIZE_LB, SIZE_RB}; auto all = round(D2D1::RectF(l + 4, 4, w - 4, h - 4), ROUND - 4);
+    const float l = -X0(), near_ = motion::to(GRIPS, A.hover != NONE ? 1.f : 0.f, .4f); if (near_ < .01f) return; const Id ids[4] = {SIZE_LT, SIZE_RT, SIZE_LB, SIZE_RB}; auto all = round(D2D1::RectF(l + 4, 4, w - 4, h - 4), corner() - 4);
     for (int i = 0; i < 4; i++) { const bool right = i & 1, low = i > 1; const float k = heat(ids[i]), z = 26 + 8 * k, cx = right ? w - 4 : l + 4, cy = low ? h - 4 : 4; dc->PushAxisAlignedClip(D2D1::RectF(right ? cx - z : cx - 3, low ? cy - z : cy - 3, right ? cx + 3 : cx + z, low ? cy + 3 : cy + z), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE); dc->DrawRoundedRectangle(all, fg((.34f + .60f * k) * near_), 2.2f + 1.4f * k, roundLine.Get()); dc->PopAxisAlignedClip(); }
 }
 static void drawBar(float w) {
@@ -1498,7 +1501,7 @@ static void draw(bool dotOnly = false) {
     if (FAILED(dc->CreateBitmapFromDxgiSurface(s.Get(), &bp, &bm))) return; dc->SetTarget(bm.Get()); dc->SetDpi((float)A.dpi, (float)A.dpi); dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE); dc->BeginDraw(); A.hits.clear(); if (A.hits.capacity() < 64) A.hits.reserve(64);
     clear_ = motion::to(CLEAR_, glassy() ? 1.f : 0.f, .7f); clear_ = std::clamp(clear_, 0.f, 1.f); blendTheme(); ga = 1; const float x0 = X0(); if (A.stage != (x0 > 0)) { A.stage = x0 > 0; buildLayout(); layoutText(); part = false; same = 0; } stageColours(); lookBrushes(); world = D2D1::Matrix3x2F::Translation(x0, 0); dc->SetTransform(world); if (!roundLine) d2f->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND), nullptr, 0, &roundLine);
     float w = W(), h = H(); static bool fresh = true; if (A.hidden || fresh) { fresh = false; motion::set(APPEAR, 0); } float there = A.hidden ? 0 : std::clamp(motion::to(APPEAR, 1, .42f), 0.f, 1.f);
-    { static ULONGLONG asked; if (ULONGLONG now = GetTickCount64(); !asked || now - asked > 2000) { asked = now; const bool was = frost; frost = glass::allowed(A.dxgiSoftwareAdapter) && SUCCEEDED(glass::error) && glass::error != S_FALSE; if (frost != was) { part = false; same = 0; } } glass::fit((w + x0) * A.dpi / 96, h * A.dpi / 96, ROUND * A.dpi / 96, frost ? there * (1 - .80f * clear_) : 0); }
+    { static ULONGLONG asked; if (ULONGLONG now = GetTickCount64(); !asked || now - asked > 2000) { asked = now; const bool was = frost; frost = glass::allowed(A.dxgiSoftwareAdapter) && SUCCEEDED(glass::error) && glass::error != S_FALSE; if (frost != was) { part = false; same = 0; } } glass::fit((w + x0) * A.dpi / 96, h * A.dpi / 96, corner() * A.dpi / 96, frost ? there * (1 - .80f * clear_) : 0); }
     if (part) dc->PushAxisAlignedClip(D2D1::RectF(A.dot.x - 10, A.dot.y - 10, A.dot.x + 10, A.dot.y + 10), D2D1_ANTIALIAS_MODE_ALIASED); dc->Clear(D2D1::ColorF(0, 0, 0, 0));
     if (!A.hidden) {
         const bool chrome = !A.locked; const float foot = footNow(), bottom = h - foot, home = chrome ? barEnd() : band() + 4; Fade whole(there); Place grow(scaled(.965f + .035f * there, D2D1::Point2F(w / 2, h / 2)));
@@ -1567,8 +1570,8 @@ static void draw(bool dotOnly = false) {
         else if (A.playing && A.holding) left = L"Waiting for the next slide"; else if (A.playing && A.voice && waking) left = L"Getting ready to listen"; else if (A.playing && A.voice && !speaking && !byWords()) left = L"Waiting for your voice"; else if (A.playing && A.voice && !byWords()) left = L"Moving while you speak"; else if (A.playing && A.voice && V.f.hits && V.quiet > 1) left = L"Paused with you"; else if (A.playing && A.voice) left = !V.f.hits ? (V.since > 6 ? L"No match yet. Read a line you can see" : L"Read any line you can see") : offScript() ? L"Off script. I'll wait here" : L"Following you";
         else if (A.writing) left = writeStatus();
         else if (A.playing && A.byPoint && A.length < 1 && A.globalHotkeys) left = L"Ctrl+Alt+Down: next point"; else if (A.slides && !A.slide) left = L"Open your deck in PowerPoint"; else if (A.playing && A.slides) left = L"Following your slides";
-        else left = A.open ? L"Everyone can see this window" : showInCaptures && !listing ? L"Test build: can be captured" : listing || A.shield == HIDDEN ? L"Hidden from screen sharing" : A.shield == VISIBLE ? L"Screen sharing can see this" : L"Checking screen sharing";
-        if (A.log.isEnabled() && left == L"Hidden from screen sharing") left += w > 860 ? L"    Log on" : L"";      // the answer in words, not by colour alone
+        else left = A.open ? L"In screen shares and screenshots" : showInCaptures && !listing ? L"Test build: can be captured" : listing || A.shield == HIDDEN ? L"Checked: not in captures" : A.shield == VISIBLE ? L"Screen sharing can see this" : L"Checking screen sharing";
+        if (A.log.isEnabled() && left == L"Checked: not in captures") left += w > 860 ? L"    Log on" : L"";      // the answer in words, not by colour alone
         if (clear_ > .01f) { const float lw = std::min(wideOf(left, fUi.Get()) + 40, player ? w / 2 - 122 - 12 : w - 330 - 12); dc->FillRoundedRectangle(round(D2D1::RectF(12, cy - 16, 12 + lw, cy + 16), 16), ink(.03f, .03f, .042f, .66f * clear_)); if (player) dc->FillRoundedRectangle(round(D2D1::RectF(w - 152, cy - 26, w - 14, cy + 26), 20), ink(.03f, .03f, .042f, .66f * clear_)); }      // what stays is readable over anything
         const float cx = w / 2; label(left, fUi.Get(), D2D1::RectF(41, cy - 14, player ? cx - 122 : w - 330, cy + 14), alarm && (left == heard.head || left == heard.more) ? ink(warn()) : A.shield == VISIBLE && !shown() ? ink(bad()) : fg(.86f));
         const float done = std::clamp(A.scroll / A.layoutH, 0.f, 1.f); double leftS = talkSeconds() * (1 - done), behind = A.elapsed - done * A.length * 60; wchar_t lb[48];
