@@ -39,13 +39,15 @@ static const Palette PALETTES[5] = {
     {{1, .710f, .820f, 1}, {.945f, .460f, .640f, 1}, {.220f, .024f, .110f, 1}, {.600f, .070f, .335f, 1}, {1, .665f, .780f, 1}}};
 
 struct Scene { int key = -1, art = 0, palette = 0; std::wstring number, name; bool operator==(const Scene& o) const { return key == o.key && name == o.name; } };
+static int artOf(const Scene& s) { return s.key > 2000 && slidePicture(s.key - 2000) ? -1 : s.art; }      // the picture of the slide takes the place of the drawing
 static int sectionNow() { readChapters(); int n = 0; for (size_t i = 0; i < chapters.size(); i++) if (chapters[i].first * A.layoutH <= A.target + A.size) n = (int)i; return n; }
 static Scene sceneNow() {
     Scene s; if (concealed()) { s.key = 1001; s.art = MIC_ART; s.palette = 4; s.name = L"Not shown here"; return s; }
-    if (A.writing && E_deck() && deckSlide()) { s.key = 2000 + deckSlide(); s.art = slidePicture(deckSlide()) ? -1 : PENCIL_ART; s.palette = 3; wchar_t b[32]; swprintf(b, 32, L"%02d / %02d", deckSlide(), (int)D.cards.size()); s.number = b; s.name = nameOf(D.cards[deckSlide() - 1]); if (s.name.empty()) s.name = L"Slide " + std::to_wstring(deckSlide()); return s; }
+    if (A.writing && E_deck() && deckSlide()) { s.key = 2000 + deckSlide(); s.art = PENCIL_ART; s.palette = 3; wchar_t b[32]; swprintf(b, 32, L"%02d / %02d", deckSlide(), (int)D.cards.size()); s.number = b; s.name = nameOf(D.cards[deckSlide() - 1]); if (s.name.empty()) s.name = L"Slide " + std::to_wstring(deckSlide()); return s; }
     if (A.writing) { s.key = 1000; s.art = PENCIL_ART; s.palette = 3; s.name = E_deck() ? L"Your points" : L"Write your script"; return s; }
     int i = sectionNow(); s.key = i; s.art = i % 5; s.palette = i % 5; if (chapters.empty()) { s.name = L"Your script"; return s; }
-    wchar_t b[32]; swprintf(b, 32, L"%02d / %02d", i + 1, (int)chapters.size()); s.number = b; s.name = A.sections[chapters[i].second].name; if (s.name.empty()) s.name = A.slides ? L"Slide " + std::to_wstring(i + 1) : L"Your script"; return s;
+    wchar_t b[32]; swprintf(b, 32, L"%02d / %02d", i + 1, (int)chapters.size()); s.number = b; s.name = A.sections[chapters[i].second].name; if (A.slides) if (size_t k = s.name.find(L"   "); k < 5) s.name.erase(0, k + 3);      // the number is above it already
+    if (s.name.empty()) s.name = A.slides ? L"Slide " + std::to_wstring(i + 1) : L"Your script"; return s;
 }
 struct Title { std::wstring of; float wide = 0; ComPtr<IDWriteTextLayout> thin, heavy; float thinH = 0, heavyH = 0, w = 0; };
 static void setTitle(Title& t, const std::wstring& name, float wide) {      // the last word heavy, the ones before it thin
@@ -105,8 +107,8 @@ static void drawStage(float h) {
     const float left = -x0 + 34, wide = x0 - 62; float size = std::clamp(h - 300, 170.f, 336.f), cx = -x0 * .47f, cy = 200 + (h - 96 - 200) / 2 + 8;
     setTitle(G.title, G.now.name, wide); if (t < .3f && G.old.heavy) drawTitle(G.was, G.old, a, left, 62, 1 - t / .28f, true); if (t > .4f) drawTitle(G.now, G.title, b, left, 62, (t - .42f) / .5f, false);
     dc->PushAxisAlignedClip(D2D1::RectF(-x0, 0, 22, h), D2D1_ANTIALIAS_MODE_ALIASED);      // never over the script
-    if (t < .55f) { float q = easeIn(t / .5f); Place p(D2D1::Matrix3x2F::Rotation(-60 * q, P(cx, cy)) * D2D1::Matrix3x2F::Translation(-q * 520, q * 170)); drawArt(G.was.art, true, P(cx, cy), size); }
-    if (t > .22f) { float q = t >= CHANGE ? 1 : settle((t - .22f) / .95f), k = mix(.82f, 1, q); Place p(D2D1::Matrix3x2F::Scale(k, k, P(cx, cy)) * D2D1::Matrix3x2F::Rotation(48 * (1 - q), P(cx, cy)) * D2D1::Matrix3x2F::Translation((1 - q) * 60, (1 - q) * -(cy + size))); drawArt(G.now.art, true, P(cx, cy), size); }
+    if (t < .55f) { float q = easeIn(t / .5f); Place p(D2D1::Matrix3x2F::Rotation(-60 * q, P(cx, cy)) * D2D1::Matrix3x2F::Translation(-q * 520, q * 170)); drawArt(artOf(G.was), true, P(cx, cy), size); }
+    if (t > .22f) { float q = t >= CHANGE ? 1 : settle((t - .22f) / .95f), k = mix(.82f, 1, q); Place p(D2D1::Matrix3x2F::Scale(k, k, P(cx, cy)) * D2D1::Matrix3x2F::Rotation(48 * (1 - q), P(cx, cy)) * D2D1::Matrix3x2F::Translation((1 - q) * 60, (1 - q) * -(cy + size))); drawArt(artOf(G.now), true, P(cx, cy), size); }
     if (G.now.key > 2000) if (auto b = slidePicture(G.now.key - 2000)) { const float q = easeOut((t - .15f) / .5f), wide_ = x0 - 74, tall = std::min(wide_ * .75f, h - 330); auto r = D2D1::RectF(left, cy - tall / 2, left + wide_, cy + tall / 2); Fade f(q); Place p(D2D1::Matrix3x2F::Translation(0, 14 * (1 - q)));      // the slide itself, to have it in view while writing
         auto z = b->GetSize(); const float k = std::min(wide_ / z.width, tall / z.height), hw = z.width * k / 2, hh = z.height * k / 2; auto c = mid(r); for (int i = 5; i > 0; i--) dc->FillRoundedRectangle(round(D2D1::RectF(c.x - hw - i * 1.5f, c.y - hh + 3, c.x + hw + i * 1.5f, c.y + hh + 3 + i * 2.2f), 12.f + i), ink(.06f, .03f, .20f, .05f)); drawSlidePicture(b, r, 12); }
     // the sections, to go to one of them

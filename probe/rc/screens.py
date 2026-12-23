@@ -171,6 +171,7 @@ def wait(f, seconds, what):
 SPEECH = "\n\n".join(f"**Slide {i + 1}: {t}**\n{x}" for i, (t, x) in enumerate((
     ("Welcome", "Good morning, and thank you for coming. I have ten minutes and one request."), ("Why customers wait", "Most of the wait has one cause. The simple questions and the hard ones stand in the same line."), ("What we tried", "We moved the simple questions to chat, for one region, for six weeks."),
     ("What changed", "The wait went from two days to four hours. Nobody was hired for it."), ("What it costs", "One licence, and two days of training for each team."), ("What we ask", "Please let us keep it running until spring, with one more team."))))
+clip(SPEECH)
 hud = go(TALK, PLACE.replace("1040 640", "800 360") + "paper=4\n"); c = hud.click
 c(SCRIPT); c(SLIDES); wait(lambda: hud.ask(3) == 6, 8, "six slides"); time.sleep(1); c(WRITE); c(PICS0 + 3); shot(hud, "n8-low", rest=1.4); c(6); wait(lambda: hud.ask(42) & 255 == 6, 5, "an offer in a low window"); shot(hud, "n9-low-paste", rest=1); hud.close()
 hud = go(TALK, PLACE.replace("1040 640", "720 600") + "paper=1\n"); c = hud.click
@@ -179,7 +180,7 @@ hud = go(TALK, LIGHT); c = hud.click
 c(SCRIPT); c(SLIDES); wait(lambda: hud.ask(3) == 6, 8, "six slides"); time.sleep(1.5); c(SCRIPT); shot(hud, "n1-choices", rest=1); c(WRITE)
 wait(lambda: hud.ask(43) == 6, 15, "six pictures"); shot(hud, "n2-first-slide", rest=1.4)
 c(PICS0 + 3); shot(hud, "n3-empty-slide", rest=1.4); c(SLIDE_WORDS); shot(hud, "n4-words-of-the-slide", rest=1)
-clip(SPEECH); c(6); wait(lambda: hud.ask(42) & 255 == 6, 5, "an offer for six slides"); shot(hud, "n5-paste-a-talk", rest=1.2)
+c(6); wait(lambda: hud.ask(42) & 255 == 6, 5, "an offer for six slides"); shot(hud, "n5-paste-a-talk", rest=1.2)
 film(hud, "slides", paced((lambda: time.sleep(.4), 0), (lambda: c(SPREAD), 1.2), (lambda: c(149), 1.2), (lambda: c(149), 1.2), (lambda: c(PICS0 + 5), 1.2)), 6)
 shot(hud, "n6-all-ready", rest=1); c(36); shot(hud, "n7-reading-slides", rest=1.4); hud.close()
 fake.kill(); back.kill()
