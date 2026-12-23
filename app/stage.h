@@ -6,7 +6,7 @@
 enum Art { MIC_ART, STACK_ART, BUBBLE_ART, COIL_ART, FLAG_ART, PENCIL_ART, PAGE_ART, CLIP_ART, DECK_ART, ARTS };      // resources: 200 + n is the large picture, 220 + n the small one
 static ComPtr<ID2D1Bitmap1> artBig[ARTS], artSmall[ARTS]; static bool artTried[2][ARTS];
 static ID2D1Bitmap1* art(int n, bool big) {
-    auto& b = (big ? artBig : artSmall)[n]; bool& tried = artTried[big][n]; if (b || tried) return b.Get(); tried = true;
+    if (n < 0) return nullptr; auto& b = (big ? artBig : artSmall)[n]; bool& tried = artTried[big][n]; if (b || tried) return b.Get(); tried = true;
     HRSRC found = FindResourceW(nullptr, MAKEINTRESOURCEW((big ? 200 : 220) + n), RT_RCDATA); if (!found) return nullptr;      // without the pictures everything still works
     HGLOBAL loaded = LoadResource(nullptr, found); void* data = loaded ? LockResource(loaded) : nullptr; if (!data) return nullptr;
     static const GUID factory = {0xcacaf262, 0x9370, 0x4615, {0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a}}, premultiplied = {0x6fddc324, 0x4e03, 0x4bfe, {0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x10}};
@@ -16,7 +16,16 @@ static ID2D1Bitmap1* art(int n, bool big) {
         || FAILED(c->Initialize(frame.Get(), premultiplied, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) return nullptr;
     dc->CreateBitmapFromWicBitmap(c.Get(), nullptr, &b); return b.Get();
 }
-static void dropArt() { for (auto& b : artBig) b.Reset(); for (auto& b : artSmall) b.Reset(); memset(artTried, 0, sizeof artTried); }
+static void dropArt() { for (auto& p : D.pics) p.second.b.Reset(); for (auto& b : artBig) b.Reset(); for (auto& b : artSmall) b.Reset(); memset(artTried, 0, sizeof artTried); }
+static int deckSlide();
+static ID2D1Bitmap1* slidePicture(int slide) {      // the slide as PowerPoint draws it
+    if (slide < 1 || slide > (int)D.cards.size()) return nullptr; auto f = D.pics.find(D.cards[slide - 1].id); if (f == D.pics.end()) return nullptr; auto& p = f->second;
+    if (!p.b && !p.px.empty()) dc->CreateBitmap(D2D1::SizeU(p.w, p.h), p.px.data(), p.w * 4, D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)), &p.b); return p.b.Get();
+}
+static void drawSlidePicture(ID2D1Bitmap1* b, D2D1_RECT_F r, float k) {      // the whole slide, inside r, with round corners
+    auto z = b->GetSize(); const float f = std::min((r.right - r.left) / z.width, (r.bottom - r.top) / z.height), w = z.width * f / 2, h = z.height * f / 2; auto c = mid(r); r = D2D1::RectF(c.x - w, c.y - h, c.x + w, c.y + h);
+    ComPtr<ID2D1BitmapBrush1> q; if (FAILED(dc->CreateBitmapBrush(b, D2D1::BitmapBrushProperties1(D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_CLAMP, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC), D2D1::BrushProperties(ga, D2D1::Matrix3x2F::Scale(f, f) * D2D1::Matrix3x2F::Translation(r.left, r.top)), &q))) return; dc->FillRoundedRectangle(round(r, k), q.Get());
+}
 static void drawArt(int n, bool big, D2D1_POINT_2F c, float size, float strength = 1) {
     auto r = D2D1::RectF(c.x - size / 2, c.y - size / 2, c.x + size / 2, c.y + size / 2); if (auto b = art(n, big)) dc->DrawBitmap(b, &r, ga * strength, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
 }
@@ -33,6 +42,7 @@ struct Scene { int key = -1, art = 0, palette = 0; std::wstring number, name; bo
 static int sectionNow() { readChapters(); int n = 0; for (size_t i = 0; i < chapters.size(); i++) if (chapters[i].first * A.layoutH <= A.target + A.size) n = (int)i; return n; }
 static Scene sceneNow() {
     Scene s; if (concealed()) { s.key = 1001; s.art = MIC_ART; s.palette = 4; s.name = L"Not shown here"; return s; }
+    if (A.writing && E_deck() && deckSlide()) { s.key = 2000 + deckSlide(); s.art = slidePicture(deckSlide()) ? -1 : PENCIL_ART; s.palette = 3; wchar_t b[32]; swprintf(b, 32, L"%02d / %02d", deckSlide(), (int)D.cards.size()); s.number = b; s.name = nameOf(D.cards[deckSlide() - 1]); if (s.name.empty()) s.name = L"Slide " + std::to_wstring(deckSlide()); return s; }
     if (A.writing) { s.key = 1000; s.art = PENCIL_ART; s.palette = 3; s.name = E_deck() ? L"Your points" : L"Write your script"; return s; }
     int i = sectionNow(); s.key = i; s.art = i % 5; s.palette = i % 5; if (chapters.empty()) { s.name = L"Your script"; return s; }
     wchar_t b[32]; swprintf(b, 32, L"%02d / %02d", i + 1, (int)chapters.size()); s.number = b; s.name = A.sections[chapters[i].second].name; if (s.name.empty()) s.name = A.slides ? L"Slide " + std::to_wstring(i + 1) : L"Your script"; return s;
@@ -97,6 +107,8 @@ static void drawStage(float h) {
     dc->PushAxisAlignedClip(D2D1::RectF(-x0, 0, 22, h), D2D1_ANTIALIAS_MODE_ALIASED);      // never over the script
     if (t < .55f) { float q = easeIn(t / .5f); Place p(D2D1::Matrix3x2F::Rotation(-60 * q, P(cx, cy)) * D2D1::Matrix3x2F::Translation(-q * 520, q * 170)); drawArt(G.was.art, true, P(cx, cy), size); }
     if (t > .22f) { float q = t >= CHANGE ? 1 : settle((t - .22f) / .95f), k = mix(.82f, 1, q); Place p(D2D1::Matrix3x2F::Scale(k, k, P(cx, cy)) * D2D1::Matrix3x2F::Rotation(48 * (1 - q), P(cx, cy)) * D2D1::Matrix3x2F::Translation((1 - q) * 60, (1 - q) * -(cy + size))); drawArt(G.now.art, true, P(cx, cy), size); }
+    if (G.now.key > 2000) if (auto b = slidePicture(G.now.key - 2000)) { const float q = easeOut((t - .15f) / .5f), wide_ = x0 - 74, tall = std::min(wide_ * .75f, h - 330); auto r = D2D1::RectF(left, cy - tall / 2, left + wide_, cy + tall / 2); Fade f(q); Place p(D2D1::Matrix3x2F::Translation(0, 14 * (1 - q)));      // the slide itself, to have it in view while writing
+        auto z = b->GetSize(); const float k = std::min(wide_ / z.width, tall / z.height), hw = z.width * k / 2, hh = z.height * k / 2; auto c = mid(r); for (int i = 5; i > 0; i--) dc->FillRoundedRectangle(round(D2D1::RectF(c.x - hw - i * 1.5f, c.y - hh + 3, c.x + hw + i * 1.5f, c.y + hh + 3 + i * 2.2f), 12.f + i), ink(.06f, .03f, .20f, .05f)); drawSlidePicture(b, r, 12); }
     // the sections, to go to one of them
     const int n = (int)chapters.size(), shown = std::min(n, THUMBS); if (shown > 1 && !A.writing && !concealed()) {
         const int now = std::min(G.now.key, n - 1), first = std::clamp(now - THUMBS / 2, 0, n - shown); A.thumbTop = first; float each = 54, y = h - 42, px = motion::to(PICK, (now - first) * each, .5f, .18f); auto r = D2D1::RectF(-x0 + 20 + px, y - 25, -x0 + 20 + px + 50, y + 25);

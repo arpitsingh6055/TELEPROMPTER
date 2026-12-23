@@ -2,7 +2,7 @@ name: screens
 # Pictures of the window in each situation, and films of how it moves. Windows 11 blurs what is behind the window.
 on:
   push:
-    paths: ["app/**", "probe/rc/screens.py", ".github/workflows/screens.yml"]
+    paths: ["app/**", "probe/rc/screens.py", "probe/rc/fakedeck.py", ".github/workflows/screens.yml"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -36,5 +36,5 @@ jobs:
         run: |
           package\quiet.ps1
           if ('${{ matrix.os }}' -ne 'windows-2022') { package\glass.ps1 }
-          python -m pip install --quiet pillow
+          python -m pip install --quiet pillow pywin32
           python probe\rc\screens.py x64\teleprompter.exe ${{ matrix.side }}
