@@ -1,47 +1,52 @@
 name: pauses
-# Runs the full app test on an older version and on the current one in turns, on the same machine, to find what makes the window pause.
-# The older version already saves settings on a worker; the current one also saves scripts there, and loads fonts and drawing code early.
+# Runs the full app test with a watchdog that writes down where the window's thread is during a pause. "plain" is the app without its
+# own speech recognizer, a small file; "whole" is the app as people get it. Both take turns on the same machine.
 on:
   push:
     paths: ["probe/rc/watchdog.py", "probe/rc/cold.py", "probe/rc/names.py", "probe/rc/outside.py", "probe/rc/slowdisk.py", ".github/workflows/pauses.yml"]
   workflow_dispatch:
 permissions:
   contents: read
-env:
-  BEFORE: 51d9806ff2b502d4042d30083395db13f3bf72dc
 jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build both with the watchdog
+        shell: cmd
+        run: |
+          mkdir plain whole
+          powershell -Command "(Get-Content package\compile.cmd) -replace ' /DOWN_EAR','' -replace ' %%1.ear.res','' -replace ' %%EAR%%','' | Set-Content package\plain.cmd"
+          cmd /c package\plain.cmd arm64 /DCAPTURE_CONTROL || exit /b 1
+          copy arm64\teleprompter.exe control.exe
+          python probe\rc\watchdog.py app\teleprompter.cpp watched.cpp || exit /b 1
+          copy /y watched.cpp app\teleprompter.cpp
+          cmd /c package\plain.cmd arm64 /Zi || exit /b 1
+          copy arm64\teleprompter.* plain\
+          cmd /c package\compile.cmd arm64 /Zi || exit /b 1
+          copy arm64\teleprompter.* whole\
+          dir plain whole
+      - uses: actions/upload-artifact@v4
+        with: { name: watched, path: "plain\nwhole\ncontrol.exe" }
   test:
-    name: ${{ matrix.os }}, machine ${{ matrix.n }}
+    needs: build
+    name: machine ${{ matrix.n }}
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, windows-2025, windows-11-arm]
-        n: [1, 2, 3, 4, 5, 6]
-        include:
-          - { os: windows-2022, arch: x64 }
-          - { os: windows-2025, arch: x64 }
-          - { os: windows-11-arm, arch: arm64 }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+        n: [1, 2, 3, 4]
+    runs-on: windows-11-arm
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
-      - name: Build both versions with the watchdog
+      - uses: actions/download-artifact@v4
+        with: { name: watched, path: . }
+      - name: Build the test
         shell: cmd
         run: |
-          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.arch }}
-          mkdir before after
-          git archive %BEFORE% app probe/apptest.cpp | tar -x -C before
-          xcopy /e /i /q app after\app
-          set FLAGS=/nologo /std:c++17 /O2 /Zi /MT /EHsc /W3 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS
-          set LIBS=user32.lib gdi32.lib shell32.lib ole32.lib oleaut32.lib d3d11.lib dxgi.lib d2d1.lib dwrite.lib dcomp.lib imm32.lib shlwapi.lib advapi32.lib
-          for %%v in (before after) do (
-            python probe\rc\watchdog.py %%v\app\teleprompter.cpp %%v\app\watched.cpp || exit /b 1
-            cl %FLAGS% %%v\app\watched.cpp /Fe:%%v\teleprompter.exe /Fd:%%v\a.pdb /link /DEBUG /OPT:REF /SUBSYSTEM:WINDOWS %LIBS% || exit /b 1
-            cl %FLAGS% /DCAPTURE_CONTROL %%v\app\teleprompter.cpp /Fe:%%v\control.exe /Fd:%%v\c.pdb /link /SUBSYSTEM:WINDOWS %LIBS% || exit /b 1
-          )
-          cl /nologo /std:c++20 /EHsc /W3 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS before\probe\apptest.cpp /Fe:before\apptest.exe || exit /b 1
-          cl /nologo /std:c++20 /EHsc /W3 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS probe\apptest.cpp /Fe:after\apptest.exe || exit /b 1
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvarsall.bat" arm64
+          cl /nologo /std:c++20 /EHsc /W3 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS probe\apptest.cpp /Fe:apptest.exe || exit /b 1
       - name: Quiet the desktop
         shell: pwsh
         run: package\quiet.ps1
@@ -49,12 +54,9 @@ jobs:
         shell: pwsh
         run: |
           python probe\report.py report.docx
-          foreach ($v in 'before', 'after') { Copy-Item report.docx $v }
-          $order = if (${{ matrix.n }} % 2) { 'before', 'after' } else { 'after', 'before' }
-          $outside = Start-Process python 'probe\rc\outside.py' -NoNewWindow -PassThru -RedirectStandardOutput outside.txt -RedirectStandardError outside-errors.txt
-          foreach ($i in 1..3) { foreach ($v in $order) {
-            # Round 1 is the natural run on a fresh machine. The others start with nothing in memory, as after a restart.
-            if ($i -gt 1) { python probe\rc\cold.py }
+          foreach ($v in 'plain', 'whole') { Copy-Item report.*, control.exe, apptest.exe $v }
+          $order = if (${{ matrix.n }} % 2) { 'plain', 'whole' } else { 'whole', 'plain' }
+          foreach ($i in 1..2) { foreach ($v in $order) {
             Remove-Item "$env:LOCALAPPDATA\Teleprompter" -Recurse -Force -ErrorAction SilentlyContinue
             $env:TELEPROMPTER_STALLS = "$pwd\$v\stalls-$i.txt"
             Push-Location $v
@@ -62,12 +64,9 @@ jobs:
             if (!$p.WaitForExit(420000)) { "ROUND $i $v did not end"; $p.Kill(); Get-Process teleprompter, control, apptest -ErrorAction SilentlyContinue | Stop-Process -Force }
             Pop-Location
             "ROUND $i $v"
-            Select-String -Path "$v\out-$i.txt" -Pattern 'STALL|FAIL|Slowest|PASSED' | ForEach-Object Line
-            Select-String -Path "$v\out-$i.txt" -Pattern 'CURSOR' | ForEach-Object Line
+            Select-String -Path "$v\out-$i.txt" -Pattern 'START|STALL|FAIL|Slowest|PASSED' | ForEach-Object Line
           } }
-          Get-Content outside.txt, outside-errors.txt; $outside.Kill()
-          foreach ($v in 'before', 'after') { "SLOW DISK $v"; python probe\rc\slowdisk.py "$v\teleprompter.exe" }
           # Windows' own function names, for the places where the app waited inside Windows
           $env:_NT_SYMBOL_PATH = 'srv*C:\symbols*https://msdl.microsoft.com/download/symbols'
-          foreach ($i in 1..3) { foreach ($v in $order) { if (Test-Path "$v\stalls-$i.txt") { "WHERE $i $v"; python probe\rc\names.py "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\${{ matrix.arch }}" "$v\stalls-$i.txt"; if ($LASTEXITCODE) { Get-Content "$v\stalls-$i.txt" } } } }
+          foreach ($i in 1..2) { foreach ($v in $order) { if (Test-Path "$v\stalls-$i.txt") { "WHERE $i $v"; python probe\rc\names.py "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\arm64" "$v\stalls-$i.txt"; if ($LASTEXITCODE) { Get-Content "$v\stalls-$i.txt" } } } }
           exit 0

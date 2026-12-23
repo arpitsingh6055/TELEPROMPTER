@@ -79,5 +79,5 @@ s = once(s, "// ---------- state ----------", WATCHDOG + "\n// ---------- state 
 proc = "static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {\n"
 s = once(s, proc, proc + "    stallBeat(m);\n")
 s = once(s, "QueryPerformanceCounter(&t1); float dt", "stallBeat(0); QueryPerformanceCounter(&t1); float dt")
-s = once(s, "DragAcceptFiles(A.h, TRUE);", "stallStart(); DragAcceptFiles(A.h, TRUE);")
+s = once(s, "protect(); A.dpi = GetDpiForWindow(A.h);", "stallStart(); protect(); A.dpi = GetDpiForWindow(A.h);")
 open(sys.argv[2], "w", encoding="utf-8").write(s)
