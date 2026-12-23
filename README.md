@@ -38,7 +38,7 @@ Choose Script, PowerPoint. A deck without notes opens straight in the editor; ot
 - **One slide at a time.** The pictures at the top are your slides; a green mark means that a slide has notes. Press one, or press **Next slide** (Ctrl+Enter), and PowerPoint shows the same slide. Choose a slide in PowerPoint and the editor goes there.
 - **An empty slide** offers its own words as points to start from, the text you copied, and your script.
 - **You already have the whole talk?** Copy it and press **Paste my talk**. Lines such as "Slide 3" or the names of your slides say where each part goes. Without them the app makes a best guess and says so. You see where everything goes before anything changes, and one Ctrl+Z takes it back.
-- **Your PowerPoint file is never changed.** What you write stays in this app, belongs to its slide when you move it, and comes back when you open the deck again. Clear a slide and it stays empty; **PowerPoint's notes** brings the ones from the file back. Save a new deck once in PowerPoint, so that the notes can be kept with it.
+- **Your PowerPoint file is never changed.** What you write stays in this app, belongs to its slide when you move it, and comes back when you open the deck again. Clear a slide and it stays empty; **PowerPoint's notes** brings the ones from the file back. They go along with Save As, a new name and a new folder. Save a new deck once in PowerPoint, so that the notes can be kept with it.
 - During a slide show the pictures of the slides are not made, and the show is never moved from here.
 
 ### Write

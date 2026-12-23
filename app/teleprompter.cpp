@@ -739,15 +739,23 @@ static bool sameDeck(const std::wstring& t, const std::vector<Card>& cards) {   
     int same = 0, other = 0, lost = 0, all = 0; size_t a = 0; while ((a = t.find(L"\n@@ ", a)) != std::wstring::npos) { a += 4; std::wstring l = t.substr(a, t.find(L'\n', a) - a); int id = _wtoi(l.c_str()); size_t k = l.find(L' '); auto c = std::find_if(cards.begin(), cards.end(), [&](const Card& q) { return q.id == id; }); all++; if (c == cards.end()) { lost++; continue; } if (k != std::wstring::npos && !c->title.empty()) (l.substr(k + 1) == c->title ? same : other)++; }
     if (same || other) return same > other; std::wstring was = t.substr(0, t.find(L'\n')); return lost * 2 <= all && was.size() > 2 && was[1] == L':' && GetDriveTypeW(was.substr(0, 3).c_str()) == DRIVE_FIXED && GetFileAttributesW(was.c_str()) == INVALID_FILE_ATTRIBUTES;      // slides without titles: only when the first file is gone
 }
+static std::map<std::wstring, std::pair<DWORD, std::map<int, std::wstring>>> unsavedDecks;      // the points of decks that have no file yet, while another deck is open
+static bool justSaved(const std::wstring& p, bool wasNew) {      // and not another deck that looks the same. A deck in the cloud has no file here to look at
+    WIN32_FILE_ATTRIBUTE_DATA a; if (p.size() < 3 || p[1] != L':' || !GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &a)) return wasNew; FILETIME n; GetSystemTimeAsFileTime(&n); auto t = [](FILETIME f) { return (ULONGLONG)f.dwHighDateTime << 32 | f.dwLowDateTime; }; return t(n) < t(a.ftLastWriteTime) + 2 * 60 * 10000000ull;
+}
+static bool sameTitles(const std::wstring& t, const std::vector<Card>& cards) {      // a deck that was given another name: its old file is gone, and every slide with points is here with its title
+    int same = 0; size_t a = 0; while ((a = t.find(L"\n@@ ", a)) != std::wstring::npos) { a += 4; std::wstring l = t.substr(a, t.find(L'\n', a) - a); int id = _wtoi(l.c_str()); size_t k = l.find(L' '); auto c = std::find_if(cards.begin(), cards.end(), [&](const Card& q) { return q.id == id; }); if (c == cards.end() || k == std::wstring::npos || l.substr(k + 1) != c->title) return false; same++; }
+    std::wstring was = t.substr(0, t.find(L'\n')); return same > 1 && was.size() > 2 && was[1] == L':' && GetDriveTypeW(was.substr(0, 3).c_str()) == DRIVE_FIXED && GetFileAttributesW(was.c_str()) == INVALID_FILE_ATTRIBUTES;
+}
 static void loadMine(const std::vector<Card>& cards) {
     D.mine.clear(); if (!onDisk(D.name)) return; allWritten(); std::wstring t; auto named = [&](const std::wstring& f) { return readFile(f, t, nullptr) && !_wcsicmp(leaf(t.substr(0, t.find(L'\n'))).c_str(), leaf(D.name).c_str()); };
     if (!named(deckFile(D.name))) {      // the deck was moved or copied to another folder: use the points of the deck with the same file name
-        std::wstring dir = dataDir() + L"\\decks\\"; bool got = false; WIN32_FIND_DATAW w; HANDLE h = FindFirstFileW((dir + L"*.txt").c_str(), &w); if (h != INVALID_HANDLE_VALUE) { do got = named(dir + w.cFileName) && sameDeck(t, cards); while (!got && FindNextFileW(h, &w)); FindClose(h); } if (!got) return;
+        std::wstring dir = dataDir() + L"\\decks\\"; bool got = false; WIN32_FIND_DATAW w; HANDLE h = FindFirstFileW((dir + L"*.txt").c_str(), &w); if (h != INVALID_HANDLE_VALUE) { do got = named(dir + w.cFileName) ? sameDeck(t, cards) : sameTitles(t, cards); while (!got && FindNextFileW(h, &w)); FindClose(h); } if (!got) return;
     }
     size_t a = t.find(L'\n'); std::wstring* to = nullptr; while (a != std::wstring::npos && ++a < t.size()) { size_t e = t.find(L'\n', a); std::wstring l = t.substr(a, e == std::wstring::npos ? e : e - a); if (!l.compare(0, 3, L"@@ ")) to = &D.mine[_wtoi(l.c_str() + 3)]; else if (to) *to += l + L"\n"; a = e; }
     for (auto& m : D.mine) m.second = tidy(m.second);
 }
-static void seedDeck(int slide); static void beginWrite(int slide = 0); static bool slideWasReloaded();
+static void seedDeck(int slide); static void beginWrite(int slide = 0); static bool slideWasReloaded(); static void undoOf(const std::wstring& name, const std::wstring& now);
 static std::atomic<int> deckRun{0}, goSlide{0}, nearSlide{0}; static std::atomic<bool> wantPics{false};      // goSlide: show this slide in PowerPoint. nearSlide: the one being written for, to be looked at first
 static void readShape(IDispatch* s, std::vector<split::Words>& out, int& left, int deep = 0) {
     if (--left < 0) return; const int type = number(s, L"Type"); if (type == 6 && deep < 3) { auto g = node(s, L"GroupItems"); int n = number(g.Get(), L"Count"); for (int i = 1; i <= n && left > 0; i++) readShape(node(g.Get(), L"Item", i).Get(), out, left, deep + 1); return; }      // 6 is a group
@@ -813,14 +821,16 @@ static void onDeck(Deck* d) {
     if (d->fresh) {
         if (A.writing) commit();      // against the slides it was written for
         if (d->name != D.name) {      // a new deck that has just been saved keeps its points. Another deck can look the same, since all new decks number their slides alike, so what is kept for a deck is never written over
-            bool saved = !D.mine.empty() && !onDisk(D.name) && onDisk(d->name) && !d->open && d->from == D.from && d->cards.size() == D.cards.size() && GetFileAttributesW(deckFile(d->name).c_str()) == INVALID_FILE_ATTRIBUTES; for (size_t i = 0; saved && i < d->cards.size(); i++) saved = d->cards[i].id == D.cards[i].id && d->cards[i].title == D.cards[i].title;
-            D.name = d->name; if (saved) saveMine(); else { loadMine(d->cards); D.pics.clear(); } }
-        else if (!onDisk(D.name) && D.from && d->from && D.from != d->from) { D.mine.clear(); D.pics.clear(); }      // PowerPoint was started again and calls another new deck Presentation1
+            bool alike = D.from == d->from && !d->open && d->cards.size() == D.cards.size(); for (size_t i = 0; alike && i < d->cards.size(); i++) alike = d->cards[i].id == D.cards[i].id && d->cards[i].title == D.cards[i].title;
+            const bool saved = alike && !D.mine.empty() && onDisk(d->name) && justSaved(d->name, !onDisk(D.name)) && GetFileAttributesW(deckFile(d->name).c_str()) == INVALID_FILE_ATTRIBUTES;      // also with Save As
+            if (saved) unsavedDecks.erase(D.name); else if (!onDisk(D.name) && !D.mine.empty()) unsavedDecks[D.name] = {D.from, D.mine}; undoOf(D.name, saved ? d->name : L""); D.name = d->name;
+            if (saved) saveMine(); else { loadMine(d->cards); D.pics.clear(); if (auto u = unsavedDecks.find(D.name); u != unsavedDecks.end() && u->second.first == d->from) D.mine = u->second.second; } }
+        else if (!onDisk(D.name) && D.from && d->from && D.from != d->from) { undoOf(D.name, L""); D.mine.clear(); D.pics.clear(); }      // PowerPoint was started again and calls another new deck Presentation1
         D.from = d->from;      // a new deck that has just been saved keeps its points
-        for (auto& c : d->cards) if (int i = slideOf(c.id)) { c.first = D.cards[i - 1].first; c.body = D.cards[i - 1].body; } D.cards = std::move(d->cards); refreshDeck(); A.slide = 0;
+        for (auto& c : d->cards) if (int i = slideOf(c.id)) { c.first = D.cards[i - 1].first; c.body = D.cards[i - 1].body; } const int open = A.slide && A.slide <= (int)D.cards.size() ? D.cards[A.slide - 1].id : 0; D.cards = std::move(d->cards); refreshDeck(); A.slide = 0;
         if (D.picked) {
             D.picked = false; if (A.panel == SCRIPT || (A.panel == OPENFILE && A.decks)) A.panel = NONE; int k = readySlides(), n = (int)D.cards.size(); start = !k && !D.live && !A.writing; if (!start) toast(k == n ? L"Reading the notes of " + leaf(D.name) + L". They follow your slides" : std::to_wstring(k) + L" of " + std::to_wstring(n) + L" slides have notes. Press Write to add the others"); }
-        if (A.writing && !slideWasReloaded()) { seedDeck(d->slide); A.slide = d->slide; }
+        if (A.writing) { if (!slideWasReloaded()) { seedDeck(d->slide); A.slide = d->slide; } else if (d->slide && open && slideOf(open) == d->slide) A.slide = d->slide; }      // the same slide is open there: the caret stays where it is
     }
     if (A.writing && d->slide && d->slide != A.slide && d->slide <= (int)D.cards.size() && !A.focus) { commit(); seedDeck(d->slide); }      // choosing a slide in PowerPoint moves the editor to it
     if (d->slide && d->slide <= (int)A.sections.size() && d->slide != A.slide) { A.slide = d->slide; A.target = posY(A.sections[d->slide - 1].pos); }
@@ -1600,8 +1610,8 @@ static bool replace(UINT32 a, UINT32 b, const std::wstring& t, int kind = 0) {
 static void insertText(const std::wstring& t) { std::wstring c; for (size_t i = 0; i < t.size(); i++) { if (t[i] == L'\r') { if (i + 1 == t.size() || t[i + 1] != L'\n') c += L'\n'; } else if (t[i] >= 32 || t[i] == L'\n' || t[i] == L'\t') c += t[i]; } replace(lo(), hi(), c); }
 static void openSlide(int slide, bool show);
 static void travel(std::vector<Step>& from, std::vector<Step>& to) {
-    if (from.empty() || !E.offer.parts.empty()) return; Step s = std::move(from.back()); from.pop_back(); if (E.deck && s.id && !slideOf(s.id)) return;      // that slide is no longer in the deck
-    if (s.mine) { E.unsaved = true; commit(); to.push_back({E.text, E.caret, E.anchor, E.id, std::make_shared<std::map<int, std::wstring>>(D.mine)}); D.mine = *s.mine; saveMine(); E.edited = true; openSlide(slideOf(s.id), true); return; }
+    if (from.empty() || !E.offer.parts.empty()) return; Step s = std::move(from.back()); from.pop_back(); if (E.deck && s.id && !s.mine && !slideOf(s.id)) return;      // that slide is no longer in the deck
+    if (s.mine) { E.unsaved = true; commit(); to.push_back({E.text, E.caret, E.anchor, E.id, std::make_shared<std::map<int, std::wstring>>(D.mine)}); D.mine = *s.mine; saveMine(); E.edited = true; openSlide(slideOf(s.id) ? slideOf(s.id) : E.slide, true); return; }
     if (E.deck && s.id != E.id) { commit(); openSlide(slideOf(s.id), true); }      // what is taken back can be seen
     to.push_back({E.text, E.caret, E.anchor, E.id, nullptr}); E.text = std::move(s.text); E.caret = std::min(s.caret, (UINT32)E.text.size()); E.anchor = std::min(s.anchor, (UINT32)E.text.size()); E.kind = 0; touched();
 }
@@ -1691,8 +1701,9 @@ static void seedDeck(int slide) {
     if (E.stackOf != D.name || !E.deck) { E.undo.clear(); E.redo.clear(); E.stackOf = D.name; E.edited = false; }
     std::wstring own; for (auto c : A.ownRaw) if (c != L'\r') own += c; E.share = own != SAMPLE && split::words(own).size() > 40 && D.cards.size() > 1; wantPics = true; openSlide(slide, false);
 }
+static void undoOf(const std::wstring& name, const std::wstring& now) { if (E.stackOf != name) return; if (now.empty()) { E.undo.clear(); E.redo.clear(); } E.stackOf = now; }      // the steps belong to one deck, also after it got its name
 static bool slideWasReloaded() {      // the deck was read again while somebody writes: stay on the slide, with the caret where it is
-    int i = E.deck ? slideOf(E.id) : 0; if (!i) return false; if (E.stackOf != D.name) return false; if (E.text != pointsOf(D.cards[i - 1]) && tidy(E.text) != tidy(pointsOf(D.cards[i - 1]))) { openSlide(i, false); return true; } E.slide = i; E.offer = {}; nearSlide = i; layoutText(); return true;
+    int i = E.deck ? slideOf(E.id) : 0; if (!i) return false; if (E.stackOf != D.name) return false; if (E.text != pointsOf(D.cards[i - 1]) && tidy(E.text) != tidy(pointsOf(D.cards[i - 1]))) { openSlide(i, false); return true; } E.slide = i; nearSlide = i; if (!E.offer.parts.empty() && !offer(std::wstring(E.offered), E.own)) E.offer = {}; layoutText(); return true;
 }
 static bool offer(const std::wstring& t, bool own) {      // a whole talk was pasted: say where it would go, and ask
     auto v = forSplit(); E.offer = split::talk(t, v, E.slide - 1, own || split::words(t).size() > std::max<size_t>(150, 30 * v.size())); if (E.offer.parts.empty()) return false; A.toastEnd = 0; E.offered = t; E.own = own; openedAt = GetTickCount64(); A.dirty = true; return true;
