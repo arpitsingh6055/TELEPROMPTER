@@ -814,7 +814,8 @@ static void onLook(Look* l) {
     if (l->run == deckRun && A.slides) {
         if (!l->id) {
             if (D.seek && D.mine.empty() && !D.cards.empty() && !(A.writing && E_unsaved())) { loadMine(D.cards); if (D.adopted) { D.adopted = false; saveMine(); } if (!D.mine.empty()) { if (A.playing) D.renamed = true; else { int at = A.slide; refreshDeck(); if (at && at <= (int)A.sections.size()) A.scroll = A.target = posY(A.sections[at - 1].pos); if (A.writing) slideWasReloaded(); } } }      // a deck under a new name is known by the names of its slides, and they are here now
-            D.seek = false; if (D.renamed && !A.playing && !A.writing) { int at = A.slide; refreshDeck(); if (at && at <= (int)A.sections.size()) A.scroll = A.target = posY(A.sections[at - 1].pos); } }      // now the slides without a title have a name
+            D.seek = false; if (D.renamed && !D.mine.empty()) saveMine();      // with the names that the slides have now
+            if (D.renamed && !A.playing && !A.writing) { int at = A.slide; refreshDeck(); if (at && at <= (int)A.sections.size()) A.scroll = A.target = posY(A.sections[at - 1].pos); } }      // now the slides without a title have a name
         else if (int i = slideOf(l->id)) { auto& c = D.cards[i - 1]; if (l->words) { if (c.title.empty() && c.first != l->first) D.renamed = true; c.first = l->first; c.body = l->body; } else { auto& p = D.pics[l->id]; p.px = std::move(l->px); p.w = l->w; p.h = l->h; p.b.Reset(); } A.dirty = true; }
     } delete l;
 }
@@ -829,7 +830,7 @@ static void onDeck(Deck* d) {
             if (saved) saveMine(); else { loadMine(d->cards); D.pics.clear(); if (auto u = unsavedDecks.find(D.name); u != unsavedDecks.end() && u->second.first == d->from) D.mine = u->second.second; D.seek = D.mine.empty(); } }
         else if (!onDisk(D.name) && D.from && d->from && D.from != d->from) { undoOf(D.name, L""); D.mine.clear(); D.pics.clear(); }      // PowerPoint was started again and calls another new deck Presentation1
         D.from = d->from;      // a new deck that has just been saved keeps its points
-        if (same) for (auto& c : d->cards) if (int i = slideOf(c.id)) { c.first = D.cards[i - 1].first; c.body = D.cards[i - 1].body; } const int open = A.slide && A.slide <= (int)D.cards.size() ? D.cards[A.slide - 1].id : 0; D.cards = std::move(d->cards); if (D.adopted) { D.adopted = false; saveMine(); } refreshDeck(); A.slide = 0;
+        if (same) for (auto& c : d->cards) if (int i = slideOf(c.id)) { c.first = D.cards[i - 1].first; c.body = D.cards[i - 1].body; } const int open = A.slide && A.slide <= (int)D.cards.size() ? D.cards[A.slide - 1].id : 0; D.cards = std::move(d->cards); if (D.adopted || (same && !D.mine.empty())) { D.adopted = false; saveMine(); } refreshDeck(); A.slide = 0;
         if (D.picked) {
             D.picked = false; if (A.panel == SCRIPT || (A.panel == OPENFILE && A.decks)) A.panel = NONE; int k = readySlides(), n = (int)D.cards.size(); start = !k && !D.live && !A.writing; if (!start) toast(k == n ? L"Reading the notes of " + leaf(D.name) + L". They follow your slides" : std::to_wstring(k) + L" of " + std::to_wstring(n) + L" slides have notes. Press Write to add the others"); }
         if (A.writing) { if (!slideWasReloaded()) { seedDeck(d->slide); A.slide = d->slide; } else if (d->slide && open && slideOf(open) == d->slide) A.slide = d->slide; }      // the same slide is open there: the caret stays where it is
