@@ -5,20 +5,30 @@ on:
     paths: [".github/workflows/corners.yml"]
 permissions:
   contents: read
-  actions: read
 jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: cmd
+        run: cmd /c package\compile.cmd x64
+      - uses: actions/upload-artifact@v4
+        with: { name: app, path: x64/teleprompter.exe }
   drag:
+    needs: build
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, windows-2025]
-        n: [1, 2]
+        os: [windows-2022]
+        n: [1, 2, 3, 4]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: rc, path: rc, run-id: "51362403987", github-token: "${{ github.token }}" }
+        with: { name: app, path: x64 }
       - name: Quiet the desktop
         shell: pwsh
         run: package\quiet.ps1
@@ -33,7 +43,7 @@ jobs:
           src = Path("probe/rc/rctest.py").read_text(encoding="utf-8").rsplit("main(sys.argv[1]", 1)[0]
           __file__ = str(Path("probe/rc/rctest.py").resolve()); sys.path.insert(0, str(Path("probe/rc").resolve())); exec(src)
           back = white_page(); to_front(page())
-          hud = Hud("rc/x64/teleprompter.exe", settings="rect=60 130 720 360\ndesign=2\n", script="# The talk\n" + "\n".join(f"Line number {i} of the talk, long enough to break." for i in range(80)), TELEPROMPTER_NOMIC="1")
+          hud = Hud("x64/teleprompter.exe", settings="rect=60 130 720 360\ndesign=2\n", script="# The talk\n" + "\n".join(f"Line number {i} of the talk, long enough to break." for i in range(80)), TELEPROMPTER_NOMIC="1")
           u.WindowFromPoint.argtypes = [w.POINT]; u.WindowFromPoint.restype = w.HWND
           def who(h):
               c = ctypes.create_unicode_buffer(99); t = ctypes.create_unicode_buffer(99); u.GetClassNameW(w.HWND(h), c, 99); u.GetWindowTextW(w.HWND(h), t, 99); return f"{h} {c.value} '{t.value}'"
