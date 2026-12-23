@@ -238,7 +238,7 @@ def core(exe):
         hud.click(MODE0 + want)
         ex = u.GetWindowLongPtrW(hud.h, -20)
         good = bool(ex & 0x40000) == (want == 1) and bool(ex & 0x80) == (want != 1) and bool(ex & 8) == (want != 1) and bool(ex & 0x08000000) == (want != 1)
-        check(a, f"window mode {names[want]}: right styles, still protected", good and affinity(hud.h) == 0x11 and alive(hud), f"exstyle {ex & 0xFFFFFFFF:#x}, affinity {affinity(hud.h):#x}, window {rect(hud.h)}")
+        check(a, f"window mode {names[want]}: right styles, {'open to captures' if want == 1 else 'protected'}", good and affinity(hud.h) == (0 if want == 1 else 0x11) and alive(hud), f"exstyle {ex & 0xFFFFFFFF:#x}, affinity {affinity(hud.h):#x}, window {rect(hud.h)}")
         if want == 1:
             to_front(hud.h)
             before = hud.send(1) >> 4 & 1

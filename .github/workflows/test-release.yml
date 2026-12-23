@@ -1,12 +1,12 @@
 name: test-release
-# Builds the x64 program of this commit, starts it once, and puts it on a public pre-release to look at. To publish another one, change TAG.
+# Builds the x64 program of this commit, starts it once, takes pictures of the button at the top, and puts it on a public pre-release to look at. TAG none: only build and pictures. To publish another one, change TAG.
 on:
   push:
     paths: [".github/workflows/test-release.yml"]
 permissions:
   contents: write
 env:
-  TAG: rc1-preview9
+  TAG: none
   GH_TOKEN: ${{ github.token }}
 jobs:
   publish:
@@ -24,7 +24,13 @@ jobs:
         shell: pwsh
         run: |
           $p = Start-Process x64\teleprompter.exe -PassThru; Start-Sleep 6; if ($p.HasExited) { throw "it closed with $($p.ExitCode)" }; Stop-Process $p
+      - name: Pictures of the button at the top
+        shell: pwsh
+        run: |
+          package\quiet.ps1; package\glass.ps1; python -m pip install --quiet pillow
+          python probe\rc\band.py out\teleprompter-test.exe
       - name: Publish it
+        if: env.TAG != 'none'
         shell: bash
         run: |
           sum=$(sha256sum x64/teleprompter.exe | cut -d' ' -f1); echo "$sum $(stat -c %s x64/teleprompter.exe)"

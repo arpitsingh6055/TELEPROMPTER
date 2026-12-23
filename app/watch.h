@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
+#include <set>
 #include <string>
 
 namespace watch {
@@ -16,30 +17,32 @@ inline bool inUse(HKEY k, ULONGLONG booted) {
     n = sizeof to; if (RegGetValueW(k, nullptr, L"LastUsedTimeStop", RRF_RT_REG_QWORD, nullptr, &to, &n)) return false;
     return !to && from > booted;      // an older one was left behind when the PC lost its power
 }
-inline bool anyone(HKEY root, const std::wstring& path, const std::wstring& self, ULONGLONG booted, bool top = true) {
-    HKEY k; if (RegOpenKeyExW(root, path.c_str(), 0, KEY_READ, &k)) return false; bool yes = false; wchar_t name[512];
-    for (DWORD i = 0; !yes; i++) {
+struct Seen { unsigned signs = 0; std::set<std::wstring> who; void add(Sign s, const std::wstring& name) { signs |= s; who.insert(std::to_wstring((unsigned)s) + L" " + name); } };      // who: each sign with the program behind it, so that a second call is not taken for the first
+inline unsigned signOf(const std::wstring& w) { return (unsigned)_wtoi(w.c_str()); }
+inline void anyone(Seen& r, Sign sign, HKEY root, const std::wstring& path, const std::wstring& self, ULONGLONG booted, bool top = true) {
+    HKEY k; if (RegOpenKeyExW(root, path.c_str(), 0, KEY_READ, &k)) return; wchar_t name[512];
+    for (DWORD i = 0;; i++) {
         DWORD n = ARRAYSIZE(name); LSTATUS s = RegEnumKeyExW(k, i, name, &n, nullptr, nullptr, nullptr, nullptr); if (s == ERROR_MORE_DATA) continue; if (s) break;
-        if (top && !_wcsicmp(name, L"NonPackaged")) { yes = anyone(root, path + L"\\NonPackaged", self, booted, false); continue; }
+        if (top && !_wcsicmp(name, L"NonPackaged")) { anyone(r, sign, root, path + L"\\NonPackaged", self, booted, false); continue; }
         if (!_wcsicmp(name, self.c_str()) || (top && StrStrIW(name, L"teleprompter"))) continue;      // this app listens too, when the voice is followed
-        HKEY one; if (!RegOpenKeyExW(k, name, 0, KEY_READ, &one)) { yes = inUse(one, booted); RegCloseKey(one); }
+        HKEY one; if (!RegOpenKeyExW(k, name, 0, KEY_READ, &one)) { if (inUse(one, booted)) r.add(sign, name); RegCloseKey(one); }
     }
-    RegCloseKey(k); return yes;
+    RegCloseKey(k);
 }
-inline bool recorder() {      // programs that are there only to record or to share a screen
+inline void recorder(Seen& r) {      // programs that are there only to record or to share a screen
     static const wchar_t* names[] = {L"obs64.exe", L"obs32.exe", L"CptHost.exe", L"CamtasiaRecorder.exe", L"bdcam.exe", L"Streamlabs OBS.exe", L"Streamlabs Desktop.exe"};
-    HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0); if (s == INVALID_HANDLE_VALUE) return false; PROCESSENTRY32W p{sizeof p}; bool yes = false;
-    for (BOOL more = Process32FirstW(s, &p); more && !yes; more = Process32NextW(s, &p)) for (auto n : names) if (!_wcsicmp(p.szExeFile, n)) yes = true;
-    CloseHandle(s); return yes;
+    HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0); if (s == INVALID_HANDLE_VALUE) return; PROCESSENTRY32W p{sizeof p};
+    for (BOOL more = Process32FirstW(s, &p); more; more = Process32NextW(s, &p)) for (auto n : names) if (!_wcsicmp(p.szExeFile, n)) r.add(RECORDER, n);
+    CloseHandle(s);
 }
-inline unsigned signs() {
-    unsigned r = 0; wchar_t me[MAX_PATH] = L""; GetModuleFileNameW(nullptr, me, MAX_PATH); std::wstring self = me; for (auto& c : self) if (c == L'\\') c = L'#';
+inline Seen look() {
+    Seen r; wchar_t me[MAX_PATH] = L""; GetModuleFileNameW(nullptr, me, MAX_PATH); std::wstring self = me; for (auto& c : self) if (c == L'\\') c = L'#';
     FILETIME f; GetSystemTimeAsFileTime(&f); const ULONGLONG booted = ((ULONGLONG)f.dwHighDateTime << 32 | f.dwLowDateTime) - GetTickCount64() * 10000;
     const std::wstring store = L"Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\";
-    if (anyone(HKEY_CURRENT_USER, store + L"microphone", self, booted) || anyone(HKEY_CURRENT_USER, store + L"webcam", self, booted)) r |= CALL;
-    if (anyone(HKEY_CURRENT_USER, store + L"graphicsCaptureWithoutBorder", self, booted) || anyone(HKEY_CURRENT_USER, store + L"graphicsCaptureProgrammatic", self, booted)) r |= CAPTURE;      // few programs show up here
-    if (recorder()) r |= RECORDER;
-    QUERY_USER_NOTIFICATION_STATE q; if (SUCCEEDED(SHQueryUserNotificationState(&q))) { if (q == QUNS_BUSY || q == QUNS_RUNNING_D3D_FULL_SCREEN || q == QUNS_PRESENTATION_MODE) r |= SHOW; if (q == QUNS_NOT_PRESENT) r |= AWAY; }
+    for (const wchar_t* c : {L"microphone", L"webcam"}) anyone(r, CALL, HKEY_CURRENT_USER, store + c, self, booted);
+    for (const wchar_t* c : {L"graphicsCaptureWithoutBorder", L"graphicsCaptureProgrammatic"}) anyone(r, CAPTURE, HKEY_CURRENT_USER, store + c, self, booted);      // few programs show up here
+    recorder(r);
+    QUERY_USER_NOTIFICATION_STATE q; if (SUCCEEDED(SHQueryUserNotificationState(&q))) { if (q == QUNS_BUSY || q == QUNS_RUNNING_D3D_FULL_SCREEN || q == QUNS_PRESENTATION_MODE) r.add(SHOW, L""); if (q == QUNS_NOT_PRESENT) r.add(AWAY, L""); }
     return r;
 }
 inline const wchar_t* why(unsigned s, bool brief = false) {      // the most telling one

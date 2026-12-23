@@ -113,7 +113,7 @@ static struct {
     bool locked = false, hidden = false; Id panel = NONE, hover = NONE, press = NONE;
     Shield shield = UNKNOWN; int phase = 0, seen = 0, unseen = 0; bool flagOk = false;
     bool mirrored = false, remote = false;
-    bool open = false, openTop = true, gone = false; compat::PresentationMode openFrom = compat::MODE_OVERLAY_HUD; ULONGLONG armed = 0, whyEnd = 0, seenSign[6] = {}; unsigned allowed = 0, sign = 0; std::wstring whyHid;      // open: an ordinary window that captures contain. Never kept: the app starts hidden. armed: until when a second press opens it. allowed: the signs that were there when it was opened. gone: out of sight because the screen is duplicated
+    bool open = false, openTop = true, gone = false; compat::PresentationMode openFrom = compat::MODE_OVERLAY_HUD; ULONGLONG armed = 0, whyEnd = 0, armedAt = 0; std::map<std::wstring, ULONGLONG> allowed; watch::Seen asked; unsigned sign = 0; std::wstring whyHid;      // open: an ordinary window that captures contain. Never kept: the app starts hidden. armed: until when a second press opens it. allowed: the signs that were there when it was opened, and when each was last seen. asked: the ones that the question was about. gone: out of sight because the screen is duplicated
     std::wstring toast; ULONGLONG toastEnd = 0;
     std::vector<Hit> hits; D2D1_POINT_2F mouse{-999, -999}; float tall = 0; int modeBefore = 0; POINT grab{}; RECT grabRect{}; bool dirty = true, dotDirty = false;
     D2D1_POINT_2F dot{};
@@ -334,9 +334,15 @@ static void findDocs(bool decks) {      // decks: only PowerPoint files
 static void scriptChosen() { if (A.panel == SCRIPT || A.panel == OPENFILE) A.panel = NONE; }      // the words are there: make room for them
 
 // ---------- settings ----------
+static RECT usualRect() {      // where the window is when it is neither minimized nor maximized
+    RECT r{}; GetWindowRect(A.h, &r); if (!IsIconic(A.h) && !IsZoomed(A.h)) return r;
+    WINDOWPLACEMENT p{sizeof p}; MONITORINFO mi{sizeof mi}; if (!GetWindowPlacement(A.h, &p)) return r; r = p.rcNormalPosition;
+    if (GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mi) && !(GetWindowLongPtrW(A.h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW)) OffsetRect(&r, mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top);      // counted from the work area
+    return r;
+}
 static void save() {
     if (A.writing) commit();
-    RECT r; GetWindowRect(A.h, &r); wchar_t b[128]; Settings all; auto put = [&](const wchar_t* k, const wchar_t* v) { all.emplace_back(k, v); };
+    RECT r = usualRect(); wchar_t b[128]; Settings all; auto put = [&](const wchar_t* k, const wchar_t* v) { all.emplace_back(k, v); };
     swprintf(b, 128, L"%ld %ld %ld %ld", r.left, r.top, r.right - r.left, r.bottom - r.top); put(L"rect", b);
     swprintf(b, 128, L"%d", (int)A.size); put(L"size", b); swprintf(b, 128, L"%d", (int)std::lround(A.alpha * 100)); put(L"opacity", b); swprintf(b, 128, L"%d", (int)std::lround(A.glass * 100)); put(L"glass", b); swprintf(b, 128, L"%d", (int)A.wpm); put(L"wpm", b);
     const struct { const wchar_t* k; int v; } more[] = {
@@ -895,8 +901,9 @@ static bool have[16];      // which shortcuts Windows gave to this app
 static bool wayBack(int id, const wchar_t* key) {
     registerKeys(false, id); if (have[id]) return true; registerKeys(); toast(std::wstring(L"Another app uses Ctrl+Alt+") + key + L", so there would be no way back"); return false;
 }
-static void setLock(bool on) { finishWrite(); if (on && !wayBack(4, L"L")) return; A.locked = on; A.panel = A.hover = A.press = NONE; clickThrough(on || A.hidden); registerKeys(); if (!on) toast(L"Unlocked"); A.dirty = true; }
-static void setHidden(bool on) { A.gone = false; finishWrite(); if (on && !wayBack(5, L"H")) return; A.hidden = on; A.panel = A.hover = A.press = NONE; clickThrough(on || A.locked); registerKeys(); A.seen = A.unseen = 0; A.dirty = true; }
+static void setLock(bool on) { finishWrite(); if (on && !wayBack(4, L"L")) return; if (on && A.open) setOpen(false);      // a locked window takes no clicks, so the button could not hide it
+    A.locked = on; A.panel = A.hover = A.press = NONE; clickThrough(on || A.hidden); registerKeys(); if (!on) toast(L"Unlocked"); A.dirty = true; }
+static void setHidden(bool on) { A.gone = false; finishWrite(); if (on && !wayBack(5, L"H")) return; if (on && A.open) setOpen(false); A.hidden = on; A.panel = A.hover = A.press = NONE; clickThrough(on || A.locked); registerKeys(); A.seen = A.unseen = 0; A.dirty = true; }
 static void reset() { A.scroll = A.target = 0; std::fill(V.said_.begin(), V.said_.end(), 0); V.fresh0 = V.fresh1 = 0; V.f.moveTo(0); gradScriptDirty = true; A.elapsed = A.count = 0; A.playing = A.started = false; toast(L"Back to the start, timer cleared"); }
 static void play() { if (concealed()) return; if (!A.playing && A.byPoint && A.length < 1) toast(A.globalHotkeys ? L"Timer on. Ctrl+Alt+Down goes to the next point" : L"Timer on. Click a point to go to it"); if (!A.playing && A.target >= A.layoutH - 1) { A.scroll = A.target = 0; } A.playing = !A.playing; A.count = A.playing && A.countdown && A.elapsed == 0 ? 3.f : 0; A.pace = A.voice && !speaking ? 0.f : 1.f; A.started = true; if (A.playing) scriptChosen(); A.dirty = true; }
 static void scrollBy(float d) { A.target = std::clamp(A.target + d, 0.f, A.layoutH); A.dirty = true; }
@@ -951,32 +958,43 @@ static void setMode(compat::PresentationMode to) {
     A.log.record("info", "presentation_mode", std::string("Switched mode to ") + diag::Logger::narrow(compat::modeName(A.mode)));
     syncDiagSnapshot();
     save();
-    toast(A.mode == compat::MODE_STANDARD_WIN ? L"On the taskbar: it has a button there and can take the keyboard" : A.mode == compat::MODE_COMPACT_BAR ? L"Small: a low strip over your slides" : L"Over your slides: it never takes the keyboard while you read");
+    toast(A.mode == compat::MODE_COMPACT_BAR ? L"Small: a low strip over your slides" : L"Over your slides: it never takes the keyboard while you read");
 }
 // Hidden or normal. Hiding is always one press and happens at once. Opening asks for a second press when something says that others may be watching.
 static std::atomic<int> watchRun{0};
-static void watchThread(int run, HWND h) { while (watchRun == run) { PostMessageW(h, WM_APP + 23, watch::signs(), run); for (int i = 0; i < 25 && watchRun == run; i++) Sleep(20); } }
+static void watchThread(int run, HWND h) { while (watchRun == run) { auto s = new watch::Seen(watch::look()); if (!PostMessageW(h, WM_APP + 23, run, (LPARAM)s)) delete s; for (int i = 0; i < 25 && watchRun == run; i++) Sleep(20); } }
+static void taskbar(bool on) {      // the shell does not always notice by itself that a window has become an ordinary one, or stopped being one
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); struct End { HRESULT hr; ~End() { if (SUCCEEDED(hr)) CoUninitialize(); } } end{com};
+    ComPtr<ITaskbarList> t; if (FAILED(CoCreateInstance(__uuidof(TaskbarList), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&t))) || FAILED(t->HrInit())) return; if (on) t->AddTab(A.h); else t->DeleteTab(A.h);
+}
 static bool noSigns() { return A.test && GetEnvironmentVariableW(L"TELEPROMPTER_NOSIGNS", nullptr, 0); }      // the tests send their own
-static unsigned signsNow() { return (noSigns() ? 0 : watch::signs()) | (A.mirrored || A.remote ? watch::SCREEN : 0) | (A.slides && D.live ? watch::SHOW : 0); }
+static watch::Seen signsNow() { auto s = noSigns() ? watch::Seen{} : watch::look(); if (A.mirrored || A.remote) s.add(watch::SCREEN, L""); if (A.slides && D.live) s.add(watch::SHOW, L""); return s; }
 static void setOpen(bool on, unsigned why) {
     if (on == A.open) return; A.armed = 0; A.open = on;
-    if (on) { A.openFrom = A.mode; A.openTop = A.alwaysOnTop; A.whyEnd = 0; for (auto& t : A.seenSign) t = GetTickCount64(); protect(); setMode(compat::MODE_STANDARD_WIN); ++watchRun; if (!noSigns()) std::thread(watchThread, (int)watchRun, A.h).detach(); toast(L"A normal window now. It hides itself when a call or a slide show starts"); }
+    if (on) { A.openFrom = A.mode; A.openTop = A.alwaysOnTop; A.whyEnd = 0; protect(); setMode(compat::MODE_STANDARD_WIN); taskbar(true); ++watchRun; if (!noSigns()) std::thread(watchThread, (int)watchRun, A.h).detach(); toast(L"A normal window now. It hides itself when a call or a slide show starts"); }
     else {
         ++watchRun; protect();      // first of all, out of the picture
-        if (A.mode == compat::MODE_STANDARD_WIN) { setMode(A.openFrom); A.alwaysOnTop = A.openTop; applyModeStyles(); } save(); A.whyHid = watch::why(why); A.sign = why; A.whyEnd = why ? GetTickCount64() + 12000 : 0; if (why) SetTimer(A.h, 6, 12050, nullptr);
+        if (IsIconic(A.h) || IsZoomed(A.h)) ShowWindow(A.h, SW_SHOWNOACTIVATE);      // a hidden window has no taskbar button to come back from
+        taskbar(false); if (A.mode == compat::MODE_STANDARD_WIN) { setMode(A.openFrom); A.alwaysOnTop = A.openTop; applyModeStyles(); } save(); A.whyHid = watch::why(why); A.sign = why; A.whyEnd = why ? GetTickCount64() + 12000 : 0; if (why) SetTimer(A.h, 6, 12050, nullptr);
         A.toastEnd = 0;      // the button says it, and says why
     }
     A.log.record("info", "exposure", on ? "Opened as a normal window" : why ? "Hidden by itself" : "Hidden"); A.shield = UNKNOWN; A.seen = A.unseen = 0; A.dirty = true;
 }
-static void askOpen() {
-    if (A.open) return; const ULONGLONG now = GetTickCount64(); const unsigned s = signsNow();
-    if ((s || A.playing) && now >= A.armed) { A.armed = now + 5000; A.whyHid = s ? watch::why(s) : L"your script is running"; A.whyEnd = 0; SetTimer(A.h, 6, 5050, nullptr); A.dirty = true; return; }
-    A.allowed = s; setOpen(true);
+static void askOpen();
+static void pickMode(int to) {      // from the settings: Normal is the same thing as the button at the top
+    if (to == compat::MODE_STANDARD_WIN) { askOpen(); return; } if (A.open) { A.openFrom = (compat::PresentationMode)to; setOpen(false); } else setMode((compat::PresentationMode)to);
 }
-static void onSigns(unsigned s) {      // what was there when it was opened is fine until it has been over for half a minute
-    if (!A.open) return; if (A.slides && D.live) s |= watch::SHOW; if (A.mirrored || A.remote) s |= watch::SCREEN; const ULONGLONG now = GetTickCount64();
-    for (int i = 0; i < 6; i++) if (s >> i & 1) A.seenSign[i] = now; else if (now - A.seenSign[i] > 30000) A.allowed &= ~(1u << i);
-    if (const unsigned fresh = s & ~A.allowed) setOpen(false, fresh);
+static void askOpen() {
+    if (A.open) return; const ULONGLONG now = GetTickCount64(); const auto s = signsNow(); if (now < A.armed && now - A.armedAt < GetDoubleClickTime() + 200) return;      // a double click is not an answer
+    const bool more = !std::includes(A.asked.who.begin(), A.asked.who.end(), s.who.begin(), s.who.end());      // since the question
+    if ((s.signs || A.playing) && (now >= A.armed || more)) { A.asked = s; A.armedAt = now; A.armed = now + 5000; A.whyHid = s.signs ? watch::why(s.signs) : L"your script is running"; A.whyEnd = 0; SetTimer(A.h, 6, 5050, nullptr); A.dirty = true; return; }
+    A.allowed.clear(); for (auto& w : s.who) A.allowed[w] = now; setOpen(true);
+}
+static void onSigns(watch::Seen s) {      // what was there when it was opened is fine until it has been over for half a minute
+    if (!A.open) return; if (A.slides && D.live) s.add(watch::SHOW, L""); if (A.mirrored || A.remote) s.add(watch::SCREEN, L""); const ULONGLONG now = GetTickCount64();
+    unsigned fresh = 0; for (auto& w : s.who) if (auto i = A.allowed.find(w); i != A.allowed.end()) i->second = now; else fresh |= watch::signOf(w);
+    for (auto i = A.allowed.begin(); i != A.allowed.end();) if (now - i->second > 30000) i = A.allowed.erase(i); else ++i;
+    if (fresh) setOpen(false, fresh);
 }
 struct Slide { const wchar_t* name; float* v; float lo, hi; };
 static Slide sliderAt(int row) {      // each panel has one or two sliders, then rows of buttons
@@ -1007,7 +1025,7 @@ static void act(Id id) {
     if (id >= MIC0 && id <= MIC9) { pickMic(id - MIC0); return; }
     if (id >= FILE0 && id <= FILE31) { if (size_t(id - FILE0) < docs.size()) { std::wstring p = docs[id - FILE0].path; finishWrite(); if (!isDocument(p) && !isDeck(p)) remember(A.slides ? A.ownRaw : A.raw); openPath(p); } return; }
     switch (id) {
-    case RESET: motion::set(SPIN_KEY, 0); reset(); break; case THUMB0: case THUMB0 + 1: case THUMB0 + 2: case THUMB0 + 3: case THUMB4: if (size_t i = A.thumbTop + id - THUMB0; i < chapters.size()) { A.target = posY(A.sections[chapters[i].second].pos); A.dirty = true; } break; case PREV: skip(-1); break; case NEXT: skip(1); break; case PAPER4: A.paperId = 4; save(); break; case ZOOM: setMode(A.mode == compat::MODE_COMPACT_BAR ? (compat::PresentationMode)std::clamp(A.modeBefore == compat::MODE_COMPACT_BAR ? 0 : A.modeBefore, 0, 2) : compat::MODE_COMPACT_BAR); break; case PLAY: play(); break; case PASTE: paste(); break; case SNAP: snap(); break; case LOCK: setLock(true); break; case HIDE: if (A.hideTold || !A.globalHotkeys) { setHidden(true); break; } A.hideTold = true; save(); toast(L"Hiding. Ctrl+Alt+H brings it back"); SetTimer(A.h, 5, 1800, nullptr); break;      // the first time, say how to get it back before it is gone
+    case RESET: motion::set(SPIN_KEY, 0); reset(); break; case THUMB0: case THUMB0 + 1: case THUMB0 + 2: case THUMB0 + 3: case THUMB4: if (size_t i = A.thumbTop + id - THUMB0; i < chapters.size()) { A.target = posY(A.sections[chapters[i].second].pos); A.dirty = true; } break; case PREV: skip(-1); break; case NEXT: skip(1); break; case PAPER4: A.paperId = 4; save(); break; case ZOOM: if (A.open) { ShowWindow(A.h, IsZoomed(A.h) ? SW_RESTORE : SW_MAXIMIZE); break; } setMode(A.mode == compat::MODE_COMPACT_BAR ? (compat::PresentationMode)std::clamp(A.modeBefore == compat::MODE_COMPACT_BAR ? 0 : A.modeBefore, 0, 2) : compat::MODE_COMPACT_BAR); break; case PLAY: play(); break; case PASTE: paste(); break; case SNAP: snap(); break; case LOCK: setLock(true); break; case HIDE: if (A.open) { ShowWindow(A.h, SW_MINIMIZE); break; } if (A.hideTold || !A.globalHotkeys) { setHidden(true); break; } A.hideTold = true; save(); toast(L"Hiding. Ctrl+Alt+H brings it back"); SetTimer(A.h, 5, 1800, nullptr); break;      // the first time, say how to get it back before it is gone
     case OPENFILE: A.panel = OPENFILE; findDocs(false); break;
     case CLOSE: DestroyWindow(A.h); break; case FONT: case OPACITY: case SPEED: case SCRIPT: case SETTINGS: A.panel = A.panel == id ? NONE : id; break;
     case LEFT_: case CENTER_: case RIGHT_: A.align = id - LEFT_; buildLayout(); A.log.record("info", "config", "Text alignment changed"); break;
@@ -1019,7 +1037,7 @@ static void act(Id id) {
     case VOICE: setVoice(!A.voice); A.log.record("info", "config", A.voice ? "Follow my voice enabled" : "Follow my voice disabled"); break;
     case SLIDES: setSlides(!A.slides); A.log.record("info", "config", A.slides ? "PowerPoint notes enabled" : "PowerPoint notes disabled"); break;
     case CDOWN: A.countdown = !A.countdown; A.log.record("info", "config", A.countdown ? "Countdown enabled" : "Countdown disabled"); break;
-    case WINMODE: setMode((compat::PresentationMode)(((int)A.mode + 1) % 3)); break; case MODE0: case MODE0 + 1: case MODE2: setMode((compat::PresentationMode)(id - MODE0)); break;
+    case WINMODE: pickMode(((int)A.mode + 1) % 3); break; case MODE0: case MODE0 + 1: case MODE2: pickMode(id - MODE0); break;
     case TOPMOST: A.alwaysOnTop = !A.alwaysOnTop; applyModeStyles(); save(); A.log.record("info", "config", A.alwaysOnTop ? "Always on top enabled" : "Always on top disabled"); toast(A.alwaysOnTop ? L"Stays above other windows" : L"Other windows can cover this one"); break;
     case HOTKEYS: A.globalHotkeys = !A.globalHotkeys; registerKeys(A.focus && A.writing); save(); A.log.record("info", "config", A.globalHotkeys ? "Global hotkeys enabled" : "Global hotkeys disabled"); toast(A.globalHotkeys ? L"Ctrl+Alt shortcuts are on" : L"Ctrl+Alt shortcuts are off"); break;
     case FOCUSPAUSE: A.pauseOnFocusLoss = !A.pauseOnFocusLoss; save(); A.log.record("info", "config", A.pauseOnFocusLoss ? "Pause on focus loss enabled" : "Pause on focus loss disabled"); toast(A.pauseOnFocusLoss ? L"Pauses when another window gets the keyboard" : L"Goes on when another window gets the keyboard"); break;
@@ -1052,6 +1070,7 @@ static void goTo(float x, float y) {      // continue from the clicked line
         A.target = std::clamp(m.top, 0.f, A.layoutH); A.dirty = true; }
 }
 static void rescue() {      // a monitor that was unplugged must not take the window with it
+    if (IsIconic(A.h) || IsZoomed(A.h)) return;      // Windows looks after those
     bool moved = false;
     compat::clampWindowToWorkArea(A.h, MulDiv((int)MIN_W, A.dpi, 96), MulDiv((int)MIN_H, A.dpi, 96), moved);
     if (moved) {
@@ -1067,10 +1086,10 @@ static const wchar_t* hintText(Id id) {
     case SCRIPT: return L"Choose what to read: PowerPoint, a document, copied text or your own points"; case SETTINGS: return L"Window, shortcuts and problem report"; case OPENFILE: return L"Pick one of your newest documents"; case FONT: return L"Size, margins and alignment"; case OPACITY: return L"Colours, background, mirror and flip"; case SPEED: return L"Speed, talk length, follow my voice and countdown";
     case SMALLER: return L"Smaller text   Ctrl+Alt+Minus, or Ctrl and the mouse wheel"; case BIGGER: return L"Bigger text   Ctrl+Alt+Plus, or Ctrl and the mouse wheel"; case SLOWER: return L"Slower"; case FASTER: return L"Faster"; case CLEARER: return L"Clearer glass: see more of what is behind"; case DENSER: return L"Darker glass: see less of what is behind";
     case MIRROR: return L"Left to right, for a glass teleprompter"; case FLIP: return L"Upside down, for a glass teleprompter"; case VOICE: return L"Read any line you can see and the script follows. Talk freely and it waits. Audio stays on this PC   Ctrl+Alt+V"; case SLIDES: return A.slides ? L"Go back to your own script   Ctrl+Alt+N" : L"Shows the notes of the slide you are on   Ctrl+Alt+N"; case CDOWN: return L"Count 3, 2, 1 before the script starts";
-    case MODE0: return L"For slides and calls: floats above them and leaves them the keyboard"; case MODE0 + 1: return L"Like other apps: has a taskbar button, and Space plays"; case MODE2: return L"A low strip that covers less of your slides"; case TOPMOST: return L"Other windows cannot cover this one"; case HOTKEYS: return L"The Ctrl+Alt keys listed below, from any app"; case FOCUSPAUSE: return L"Stops when another window gets the keyboard"; case DIAGLOG: return L"Notes what the app does, without your words. Stays on this PC"; case DIAGEXP: return L"Saves the log as files that you can send to support"; case DIAGCLEAR: return L"Deletes the log and the saved reports";
+    case MODE0: return L"For slides and calls: floats above them and leaves them the keyboard"; case MODE0 + 1: return L"Like other apps: on the taskbar, and others can see it"; case MODE2: return L"A low strip that covers less of your slides"; case TOPMOST: return L"Other windows cannot cover this one"; case HOTKEYS: return L"The Ctrl+Alt keys listed below, from any app"; case FOCUSPAUSE: return L"Stops when another window gets the keyboard"; case DIAGLOG: return L"Notes what the app does, without your words. Stays on this PC"; case DIAGEXP: return L"Saves the log as files that you can send to support"; case DIAGCLEAR: return L"Deletes the log and the saved reports";
     case PLAY: return L"Play or pause   Ctrl+Alt+Space"; case BODY: return A.playing ? nullptr : L"Click a line to continue from there"; case PASTE: return A.writing ? L"Paste here   Ctrl+V" : L"Use the copied text as the script"; case SNAP: return L"Park under the camera   Ctrl+Alt+C"; case LOCK: return L"Let clicks pass through   Ctrl+Alt+L";
     case HUSH: return L"Stays out of screen shares, recordings and screenshots"; case OPENLY: return L"An ordinary window: on the taskbar, and in every share and screenshot";
-    case HIDE: return L"Out of your own sight too, and back   Ctrl+Alt+H"; case CLOSE: return L"Close the teleprompter"; case PREV: return A.byPoint ? L"Previous point   Ctrl+Alt+Up" : A.sections.size() > 1 ? L"Previous section   Ctrl+Alt+Page Up" : L"Back a few lines"; case NEXT: return A.byPoint ? L"Next point   Ctrl+Alt+Down" : A.sections.size() > 1 ? L"Next section   Ctrl+Alt+Page Down" : L"On a few lines"; case ZOOM: return A.mode == compat::MODE_COMPACT_BAR ? L"Back to the full size" : L"Small: a low strip over your slides"; case PAPER4: return THEMES[4].name;
+    case HIDE: if (A.open) return L"Minimize to the taskbar"; return L"Out of your own sight too, and back   Ctrl+Alt+H"; case CLOSE: return L"Close the teleprompter"; case PREV: return A.byPoint ? L"Previous point   Ctrl+Alt+Up" : A.sections.size() > 1 ? L"Previous section   Ctrl+Alt+Page Up" : L"Back a few lines"; case NEXT: return A.byPoint ? L"Next point   Ctrl+Alt+Down" : A.sections.size() > 1 ? L"Next section   Ctrl+Alt+Page Down" : L"On a few lines"; case ZOOM: if (A.open) return L"As large as the screen, and back"; return A.mode == compat::MODE_COMPACT_BAR ? L"Back to the full size" : L"Small: a low strip over your slides"; case PAPER4: return THEMES[4].name;
     default: return id == INK0 && THEMES[A.paperId].light > 0 ? L"Black" : id >= INK0 && id <= INK4 ? INKS[id - INK0].name : id >= PAPER0 && id <= PAPER3 ? THEMES[id - PAPER0].name : nullptr;
     }
 }
@@ -1443,7 +1462,7 @@ static void drawPanel(Id p, float w, float bottom) {
     }
     if (p == SPEED) { Rise a(2); float x = toggle(VOICE, L"Follow my voice", PAD, rowY(2), 146, A.voice); toggle(CDOWN, L"Countdown", x + 8, rowY(2), 116, A.countdown); }
     if (p == SETTINGS) {
-        const float x0 = PAD + 104; static const Tab all[] = {{MODE0, L"Over my slides", 122}, {MODE2, L"Small", 66}, {(Id)(MODE0 + 1), L"On the taskbar", 124}};
+        const float x0 = PAD + 104; static const Tab all[] = {{MODE0, L"Over my slides", 122}, {MODE2, L"Small", 66}, {(Id)(MODE0 + 1), L"Normal", 74}};
         { Rise a(0); name(L"Window", PAD, rowY(0), 100); tabs(MODES, all, 3, x0, rowY(0), 30, A.mode == compat::MODE_OVERLAY_HUD ? 0 : A.mode == compat::MODE_COMPACT_BAR ? 1 : 2); }
         { Rise a(1); name(L"Behaviour", PAD, rowY(1), 100); float x = toggle(TOPMOST, L"Always on top", x0, rowY(1), 132, A.alwaysOnTop); x = toggle(HOTKEYS, L"Shortcuts", x, rowY(1), 108, A.globalHotkeys); toggle(FOCUSPAUSE, L"Pause when I switch windows", x, rowY(1), 222, A.pauseOnFocusLoss); }
         { Rise a(2); name(L"Problem report", PAD, rowY(2), 100); float x = toggle(DIAGLOG, L"Keep a log", x0, rowY(2), 114, A.log.isEnabled()); x = pill(DIAGEXP, L"Save report", x, rowY(2), 104); pill(DIAGCLEAR, L"Delete", x, rowY(2), 72); }
@@ -1473,6 +1492,7 @@ static void drawMic(float x, float cy, const Says& heard, bool press, bool roomy
 static void draw(bool dotOnly = false) {
     static int same = 0; same = dotOnly && same < 10 ? same + 1 : 0; bool part = same >= (int)BUFFERS;
     if (!chain || !dc) return;      // the device is lost and not back yet
+    if (IsIconic(A.h)) { Sleep(15); return; }      // nothing to see, and no screen to wait for
     LARGE_INTEGER tf0, tf1; QueryPerformanceCounter(&tf0); { static LARGE_INTEGER last{}; double ms = last.QuadPart ? qpcMs(last, tf0) : 100; last = tf0; motion::begin(ms > 60 ? .016f : (float)(ms / 1000)); }      // after a rest the first step is a normal one
     ComPtr<IDXGISurface> s; if (FAILED(chain->GetBuffer(0, IID_PPV_ARGS(&s)))) return; ComPtr<ID2D1Bitmap1> bm; auto bp = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), (float)A.dpi, (float)A.dpi);
     if (FAILED(dc->CreateBitmapFromDxgiSurface(s.Get(), &bp, &bm))) return; dc->SetTarget(bm.Get()); dc->SetDpi((float)A.dpi, (float)A.dpi); dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE); dc->BeginDraw(); A.hits.clear(); if (A.hits.capacity() < 64) A.hits.reserve(64);
@@ -1933,7 +1953,13 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (A.writing) commit();
         if (A.pauseOnFocusLoss && A.playing) { A.playing = false; A.log.record("info", "focus", "Paused playback on WM_KILLFOCUS"); }
         A.dirty = true; return 0;
-    case WM_NCHITTEST: if ((A.locked || A.hidden) && A.layeredFallback) return HTTRANSPARENT; break;
+    case WM_ENTERSIZEMOVE: SetTimer(h, 7, 15, nullptr); return 0; case WM_EXITSIZEMOVE: KillTimer(h, 7); A.dirty = true; return 0;      // Windows has its own loop while it moves a window, so ours does not draw
+    case WM_NCPAINT: return 0; case WM_NCACTIVATE: return DefWindowProcW(h, m, wp, -1);      // there is no frame to paint
+    case WM_GETMINMAXINFO: if (A.open) {      // maximized, it covers what other windows cover, and never the taskbar
+        auto i = (MINMAXINFO*)lp; MONITORINFO mi{sizeof mi}; if (!GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi)) break; const RECT &a = mi.rcWork, &b = mi.rcMonitor;
+        i->ptMaxPosition = {a.left - b.left, a.top - b.top}; i->ptMaxSize = {a.right - a.left, a.bottom - a.top - (EqualRect(&a, &b) ? 1 : 0)};      // one line short, or a taskbar that hides itself could not come back
+        i->ptMinTrackSize = {MulDiv((int)MIN_W, A.dpi, 96), MulDiv((int)MIN_H, A.dpi, 96)}; return 0; } break;
+    case WM_NCHITTEST: if (A.open && !A.locked) return HTCLIENT; if ((A.locked || A.hidden) && A.layeredFallback) return HTTRANSPARENT; break;
     case WM_CHAR: if (A.writing) typeChar((wchar_t)wp); return 0;
     case WM_KEYDOWN: if (A.writing ? typeKey(wp) : localReadKey(wp)) return 0; break;
     case WM_NCCALCSIZE: if (wp) return 0; break;
@@ -1958,13 +1984,17 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         // Captures do contain the pointer, so it stays an arrow: a hand over nothing would give the buttons away.
         SetCursor(LoadCursor(nullptr, id == SIZE_RB || id == SIZE_LT ? IDC_SIZENWSE : id == SIZE_LB || id == SIZE_RT ? IDC_SIZENESW : id == SIZE_R || id == SIZE_L ? IDC_SIZEWE : id == SIZE_B || id == SIZE_U ? IDC_SIZENS : IDC_ARROW)); return 0; }
     case WM_MOUSELEAVE: A.hover = NONE; A.dirty = true; return 0;
-    case WM_LBUTTONDOWN: A.press = hitTest(x, y); SetCapture(h); A.grab = POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ClientToScreen(h, &A.grab); GetWindowRect(h, &A.grabRect); if (A.press == EDIT) clickText(x, y); if (A.press == SLIDER || A.press == SLIDER2) slideTo(A.press == SLIDER2, x); if (A.press == SEEK) seekTo(x); A.mouse = D2D1::Point2F(x, y); A.dirty = true; return 0;
+    case WM_LBUTTONDOWN: A.press = hitTest(x, y); if (A.open && (A.press == DRAG || sides(A.press))) {      // Windows moves and sizes a normal window itself, so that it snaps to the edges of the screen
+            static ULONGLONG last = 0; static POINT was{}; POINT p; GetCursorPos(&p); const ULONGLONG now = GetTickCount64(); const bool twice = A.press == DRAG && now - last < GetDoubleClickTime() && std::abs(p.x - was.x) < 5 && std::abs(p.y - was.y) < 5; last = twice ? 0 : now; was = p;
+            const int side = IsZoomed(h) ? 0 : sides(A.press); static const int codes[] = {HTCAPTION, HTLEFT, HTTOP, HTTOPLEFT, HTRIGHT, 0, HTTOPRIGHT, 0, HTBOTTOM, HTBOTTOMLEFT, 0, 0, HTBOTTOMRIGHT}; A.press = NONE; A.dirty = true;
+            if (twice) { act(ZOOM); return 0; } SendMessageW(h, WM_NCLBUTTONDOWN, codes[side], MAKELPARAM(p.x, p.y)); rescue(); save(); return 0;
+        } SetCapture(h); A.grab = POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ClientToScreen(h, &A.grab); GetWindowRect(h, &A.grabRect); if (A.press == EDIT) clickText(x, y); if (A.press == SLIDER || A.press == SLIDER2) slideTo(A.press == SLIDER2, x); if (A.press == SEEK) seekTo(x); A.mouse = D2D1::Point2F(x, y); A.dirty = true; return 0;
     case WM_LBUTTONUP: { if (A.press == DRAG || sides(A.press)) proc(h, WM_MOUSEMOVE, MK_LBUTTON, lp); Id p = A.press; A.press = NONE; A.used = true; ReleaseCapture(); if (p == hitTest(x, y)) { if (p == BODY) goTo(x, y); else act(p); } if (p == DRAG) rescue(); if (p == DRAG || p == SLIDER || p == SLIDER2 || sides(p)) save(); A.dirty = true; return 0; }
     case WM_MOUSEWHEEL: if (!A.writing && (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL)) { nudgeSize(GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 2.f : -2.f); save(); return 0; } if (A.writing && E.deck) { POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ScreenToClient(h, &p); if (p.y * s < headTop()) { E.strip = std::clamp(E.strip + (GET_WHEEL_DELTA_WPARAM(wp) > 0 ? -1 : 1), 0, std::max(0, (int)D.cards.size() - slotsFit())); A.dirty = true; return 0; } } if (A.writing) { scrollText(-GET_WHEEL_DELTA_WPARAM(wp) / 120.f * 80); return 0; } { POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ScreenToClient(h, &p); Id over = hitTest(p.x * s - X0(), p.y * s); if (A.panel == OPENFILE && over >= FILE0) { A.fileTop -= GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1; A.dirty = true; return 0; } if (A.panel == MIC && over >= MIC0 && over <= MIC9) { A.micTop -= GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1; A.dirty = true; return 0; } } scrollBy(-GET_WHEEL_DELTA_WPARAM(wp) / 120.f * A.size * 1.42f * 1.5f); return 0;
     case WM_HOTKEY: if (wp == 14) { if (A.writing && !A.focus) { takeFocus(); return 0; } if (A.hidden) setHidden(false); if (A.locked) setLock(false); beginWrite(); return 0; } finishWrite(); switch (wp) { case 1: play(); break; case 2: if (A.byPoint) step(-1); else scrollBy(-A.size * 1.42f); break; case 3: if (A.byPoint) step(1); else scrollBy(A.size * 1.42f); break; case 4: setLock(!A.locked); break; case 5: setHidden(!A.hidden); break; case 6: reset(); break; case 7: nudgeSize(2); break; case 8: nudgeSize(-2); break; case 9: jump(1); break; case 10: jump(-1); break; case 11: snap(); break; case 12: setVoice(!A.voice); break; case 13: setSlides(!A.slides); break; case 15: if (A.voice && A.meter) act(MICOFF); else { setMeter(!A.meter); toast(A.meter ? L"Listening to your microphone" : L"Microphone off"); } break; } return 0;
     case WM_DROPFILES: { wchar_t p[MAX_PATH]; if (DragQueryFileW((HDROP)wp, 0, p, MAX_PATH)) { finishWrite(); if (!isDocument(p) && !isDeck(p)) remember(A.slides ? A.ownRaw : A.raw); openPath(p); } DragFinish((HDROP)wp); return 0; }
     case WM_TIMER:
-        if (wp == 1) checkCapture(); if (wp == 3) { KillTimer(h, 3); stayOnTop(); } if (wp == 4 || wp == 6) { KillTimer(h, wp); A.dirty = true; } if (wp == 5) { KillTimer(h, 5); if (!A.hidden) setHidden(true); }
+        if (wp == 7) { draw(); return 0; } if (wp == 1) checkCapture(); if (wp == 3) { KillTimer(h, 3); stayOnTop(); } if (wp == 4 || wp == 6) { KillTimer(h, wp); A.dirty = true; } if (wp == 5) { KillTimer(h, 5); if (!A.hidden) setHidden(true); }
         if (wp == 2) {
             checkDisplays(); stayOnTop(); if (A.panel == SCRIPT || (A.writing && !A.slides)) if (bool open = FindWindowW(L"PPTFrameClass", nullptr) || FindWindowW(L"screenClass", nullptr); open != A.deckOpen) { A.deckOpen = open; A.dirty = true; }
             if (A.gfxFailCount > 0 && A.gfxFailCount < 5 && GetTickCount64() - A.lastGfxRetry >= 1500) {
@@ -1977,8 +2007,8 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_SETTINGCHANGE: motion::readSettings(); if (wp == SPI_SETWORKAREA) { checkDisplays(); rescue(); } return 0;
     case WM_DWMCOMPOSITIONCHANGED: if (!shown()) protect(); A.dirty = true; return 0;
     case WM_APP + 10: onDeck((Deck*)lp); return 0;
-    case WM_APP + 23: if ((int)lp == watchRun) onSigns((unsigned)wp); return 0;
-    case WM_APP + 24: if (!A.test) break; if (wp) onSigns((unsigned)lp); return (int)A.open | (GetTickCount64() < A.armed) << 1 | (int)A.gone << 2 | A.shield << 4;      // for the tests
+    case WM_APP + 23: { auto s = (watch::Seen*)lp; if ((int)wp == watchRun) onSigns(*s); delete s; return 0; }
+    case WM_APP + 24: if (!A.test) break; if (wp) { watch::Seen s; for (unsigned b = 1; b < 64; b *= 2) if (lp & b) s.add((watch::Sign)b, std::to_wstring(wp)); onSigns(s); } return (int)A.open | (GetTickCount64() < A.armed) << 1 | (int)A.gone << 2 | A.shield << 4;      // for the tests
     case WM_APP + 22: onLook((Look*)lp); return 0;
     case WM_APP + 14: { auto h = (voice::Heard*)lp; if (LOWORD(wp) == (WORD)micRun && HIWORD(wp) == (WORD)scriptRun) onHeard(*h); delete h; return 0; }
     case WM_APP + 16: if (A.hidden) setHidden(false); if (A.locked) setLock(false); checkDisplays(); toast(L"Teleprompter is already open"); return 0;
@@ -2100,9 +2130,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
     MONITORINFO mi{sizeof mi}; HMONITOR mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY); GetMonitorInfoW(mon, &mi); UINT sys = GetDpiForSystem(); const int wa = mi.rcWork.right - mi.rcWork.left, ha = mi.rcWork.bottom - mi.rcWork.top; int w = std::max(MulDiv((int)MIN_W, sys, 96), std::min(MulDiv(1040, sys, 96), wa * 9 / 10)), h = std::max(MulDiv(360, sys, 96), std::min(MulDiv(640, sys, 96), ha * 3 / 4)), x = (mi.rcWork.left + mi.rcWork.right - w) / 2, y = mi.rcWork.top + MulDiv(4, sys, 96); const int wide0 = w, tall0 = h;
     wchar_t rb[128]; GetPrivateProfileStringW(L"hud", L"rect", L"", rb, 128, ini.c_str()); int a, b, c, d; if (swscanf(rb, L"%d %d %d %d", &a, &b, &c, &d) == 4 && c >= 300 && d >= 100) { RECT r{a, b, a + c, b + d}; if (MonitorFromRect(&r, MONITOR_DEFAULTTONULL)) { x = a; y = b; w = std::max(c, MulDiv((int)MIN_W, sys, 96)); h = std::max(d, MulDiv((int)MIN_H, sys, 96)); if (older && A.mode != compat::MODE_COMPACT_BAR && h < MulDiv(430, sys, 96)) { w = std::max(w, wide0); h = tall0; x = std::max((int)mi.rcWork.left, std::min(x, (int)mi.rcWork.right - w)); } } }      // the first start of this design: the old window was too low to find a line again
     ImmDisableIME(GetCurrentThreadId());      // its suggestion list would be a second window that captures can see
-    WNDCLASSW wc{}; wc.lpfnWndProc = proc; wc.hInstance = inst; wc.lpszClassName = name; RegisterClassW(&wc);
+    if (A.mode == compat::MODE_STANDARD_WIN) A.mode = compat::MODE_OVERLAY_HUD, A.alwaysOnTop = true;      // older versions kept it. A normal window can be seen by others, so it is asked for each time
+    WNDCLASSW wc{}; wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1)); wc.lpfnWndProc = proc; wc.hInstance = inst; wc.lpszClassName = name; RegisterClassW(&wc);
     DWORD initEx = (A.mode == compat::MODE_STANDARD_WIN ? WS_EX_APPWINDOW : (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) | (A.alwaysOnTop ? WS_EX_TOPMOST : 0) | WS_EX_NOREDIRECTIONBITMAP;
     A.h = CreateWindowExW(initEx, name, L"Teleprompter", WS_POPUP, x, y, w, h, nullptr, nullptr, inst, nullptr); if (!A.h) return 1;
+    for (int big = 0; big < 2; big++) if (HANDLE i = LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetricsForDpi(big ? SM_CXICON : SM_CXSMICON, GetDpiForWindow(A.h)), GetSystemMetricsForDpi(big ? SM_CYICON : SM_CYSMICON, GetDpiForWindow(A.h)), LR_SHARED)) SendMessageW(A.h, WM_SETICON, big ? ICON_BIG : ICON_SMALL, (LPARAM)i);      // for the taskbar and Alt+Tab, while it is a normal window
     protect(); A.dpi = GetDpiForWindow(A.h); if (!initGraphics()) return 2; motion::readSettings(); glass::start(A.h, compat::queryOsBuild().build); if (FAILED(glass::error)) A.log.record("warning", "graphics", "Frosted glass is not available", 0, glass::error); checkDisplays(); rescue(); std::wstring t;
     if (file.empty()) { wchar_t p[MAX_PATH]; GetPrivateProfileStringW(L"hud", L"file", L"", p, MAX_PATH, ini.c_str()); file = p; }
     if (file.empty() || !openPath(file)) { if (readFile(dataDir() + L"\\script.txt", t, nullptr) && !t.empty() && t.rfind(L"# Welcome\nThis window is on your screen", 0)) setScript(t); else setScript(SAMPLE); }      // the second: the welcome text of older versions
