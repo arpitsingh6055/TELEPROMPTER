@@ -24,7 +24,7 @@ inline float alike(const std::wstring& a, const std::wstring& b) {      // 1: th
 
 class Follower {
     std::vector<float> worth; int leap = -1, leaps = 0;
-    struct Fit { float score = 0; int end = -1, matched = 0; };
+    struct Fit { float score = 0; int end = -1, matched = 0, begin = -1; };
     // The best way to lay the last words heard along the words from..to, ending at each of them.
     std::vector<Fit> lay(const std::vector<std::wstring>& h, int from, int to) const {
         int n = to - from, m = (int)h.size(); std::vector<Fit> before(n + 1), now(n + 1), best(n + 1);
@@ -32,7 +32,7 @@ class Follower {
             now[0] = {};
             for (int j = 1; j <= n; j++) {
                 float a = alike(h[i], words[from + j - 1]), w = worth[from + j - 1]; Fit f;      // starting afresh costs nothing
-                if (a > 0) { f = before[j - 1]; f.score += w * a; f.matched++; f.end = from + j; } else { f = before[j - 1]; f.score -= .55f; }      // another word was heard here
+                if (a > 0) { f = before[j - 1]; f.score += w * a; f.matched++; f.end = from + j; if (f.begin < 0) f.begin = from + j - 1; } else { f = before[j - 1]; f.score -= .55f; }      // another word was heard here
                 if (before[j].score - .4f > f.score) { f = before[j]; f.score -= .4f; }      // a word that is not in the script
                 if (now[j - 1].score - .4f > f.score) { f = now[j - 1]; f.score -= .4f; }      // a word that was left out
                 if (f.score <= 0) f = {};
@@ -43,8 +43,8 @@ class Follower {
         return before;
     }
 public:
-    std::vector<std::wstring> words; int at = 0, hits = 0;      // at: the next word to be said
-    float nearBy = 1.3f, away = 3.1f, lead = 1.2f; int tail = 9;
+    std::vector<std::wstring> words; int at = 0, hits = 0, first = 0;      // at: the next word to be said; first: where the words that were just matched begin
+    float nearBy = 1.3f, away = 2.2f, lead = .8f; int tail = 9;
     void reset(std::vector<std::wstring> w) {
         words = std::move(w); at = hits = 0; leap = -1; std::map<std::wstring, int> seen; for (auto& x : words) seen[x]++; worth.clear();
         for (auto& x : words) { float often = (float)seen[x] / std::max<size_t>(words.size(), 60); worth.push_back(std::clamp(1.15f - 11 * often - (x.size() < 4 ? .35f : 0), .25f, 1.f)); }
@@ -63,14 +63,14 @@ public:
         }
         float doubt = h.free ? 1 : h.confidence >= .8f ? 1 : h.confidence >= .5f ? 1.25f : 1.7f;      // a stretch of the script is always an answer, so it is worth less when the recognizer is unsure
         bool stay = on.matched >= 2 && on.score >= nearBy * doubt;
-        bool go = other.matched >= 4 && other.score >= away * doubt && other.score >= (stay ? on.score : 0) + lead;
+        bool go = other.matched >= (h.free ? 3 : 4) && other.score >= away * doubt * (h.free ? 1 : 1.4f) && other.score >= (stay ? on.score : 0) + lead;
         if (go) {
             bool again = leap >= 0 && other.end >= leap && other.end <= leap + 8; leaps = again ? leaps + 1 : 1; leap = other.end;
-            if (leaps < 2 && !h.final) return false;
-            at = other.end; leap = -1; hits++; return true;
+            if (leaps < 2 && !h.final && !h.free) return false;      // free talk that fits this well is not a guess
+            at = other.end; first = other.begin; leap = -1; hits++; return true;
         }
         if (!stay) return false;
-        leap = -1; if (on.end < at) return false; at = on.end; hits++; return true;
+        leap = -1; if (on.end < at) return false; first = std::min(at, on.begin); at = on.end; hits++; return true;
     }
 };
 }

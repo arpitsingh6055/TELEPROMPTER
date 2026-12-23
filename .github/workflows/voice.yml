@@ -1,7 +1,7 @@
 name: voice-tests
 on:
   push:
-    paths: ["app/voice.h", "probe/voice/**", ".github/workflows/voice.yml"]
+    paths: ["app/voice.h", "app/ear.h", "app/follower.h", "package/ear.ps1", "probe/voice/**", ".github/workflows/voice.yml"]
   workflow_dispatch:
     inputs:
       speech_run: { description: Use the recordings of this earlier run, required: false }
@@ -18,9 +18,19 @@ jobs:
       - run: pip install --quiet piper-tts numpy soundfile && python probe/voice/speech.py out
       - uses: actions/upload-artifact@v4
         with: { name: speech, path: out }
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test build with the recognizer inside, for both kinds of PC
+        shell: cmd
+        run: for %%a in (x64 arm64) do cmd /c package\compile.cmd %%a /DCAPTURE_CONTROL || exit /b 1
+      - uses: actions/upload-artifact@v4
+        with: { name: app, path: "*/teleprompter.exe", compression-level: 1 }
   listen:
-    needs: speech
-    if: ${{ !cancelled() && (inputs.speech_run || needs.speech.result == 'success') }}
+    needs: [speech, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (inputs.speech_run || needs.speech.result == 'success') }}
     strategy:
       fail-fast: false
       matrix:
@@ -34,12 +44,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: speech, path: speech, run-id: '${{ inputs.speech_run || github.run_id }}', github-token: '${{ github.token }}' }
+      - uses: actions/download-artifact@v4
+        with: { name: app, path: built }
       - name: Build
         shell: cmd
         run: |
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.arch }}
           cl /nologo /std:c++17 /O2 /EHsc /W3 /utf-8 /DUNICODE /D_UNICODE probe\voice\listen.cpp /Fe:listen.exe ole32.lib || exit /b 1
-          cl /nologo /std:c++17 /O2 /MT /EHsc /W3 /DCAPTURE_CONTROL /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS app\teleprompter.cpp /Fe:control.exe /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib shell32.lib ole32.lib oleaut32.lib d3d11.lib dxgi.lib d2d1.lib dwrite.lib dcomp.lib imm32.lib shlwapi.lib advapi32.lib || exit /b 1
+          copy built\${{ matrix.arch }}\teleprompter.exe control.exe || exit /b 1
       - name: Recognizers on this machine
         shell: pwsh
         run: |

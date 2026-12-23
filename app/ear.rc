@@ -1,0 +1,4 @@
+300 RCDATA "../ear/model/encoder.onnx"
+301 RCDATA "../ear/model/decoder.onnx"
+302 RCDATA "../ear/model/joiner.onnx"
+303 RCDATA "../ear/model/tokens.txt"

@@ -145,3 +145,45 @@ c(WRITE); shot(hud, "a-write"); c(FRESH); shot(hud, "b-outlines"); hud.close()
 hud = go(TALK, PLACE.replace("1040 640", "800 360") + "paper=4\n")
 shot(hud, "c-low"); hud.click(SCRIPT); shot(hud, "c-low-script", rest=1); hud.close()
 back.kill()
+
+
+def plain(colour, text):
+    """a page of one colour with lines of small text, the hardest thing to read over"""
+    code = f"""
+import tkinter
+r = tkinter.Tk(); r.overrideredirect(True); w, h = r.winfo_screenwidth(), r.winfo_screenheight(); r.geometry('%dx%d+0+0' % (w, h))
+c = tkinter.Canvas(r, width=w, height=h, highlightthickness=0, bg='{colour}'); c.pack()
+for i in range(40): c.create_text(430, 40 + i * 27, anchor='w', text='The quarterly figures for each region are shown below, with last year for comparison. ' * 2, font=('Segoe UI', 13), fill='{text}')
+r.mainloop()
+"""
+    p = subprocess.Popen([sys.executable, "-c", code]); time.sleep(2); return p
+
+
+def readable(hud, name):
+    """how much the letters stand out from what is right beside them: the contrast of the brightest tenth against the darkest within four pixels"""
+    x0, y0, x1, y1 = area(hud); im = ImageGrab.grab((x0 + 360, y0 + 150, x1 - 40, y0 + 480)).convert("RGB"); w, h = im.size; px = im.load()
+    lin = [v / 255 / 12.92 if v <= 10 else ((v / 255 + .055) / 1.055) ** 2.4 for v in range(256)]; lum = [[.2126 * lin[px[x, y][0]] + .7152 * lin[px[x, y][1]] + .0722 * lin[px[x, y][2]] for x in range(w)] for y in range(h)]
+    r = sorted((lum[y][x] + .05) / (min(lum[y][max(0, x - 4)], lum[y][min(w - 1, x + 4)], lum[max(0, y - 4)][x], lum[min(h - 1, y + 4)][x]) + .05) for y in range(0, h, 2) for x in range(0, w, 2) if lum[y][x] > .80)
+    print(f"READABLE over {name}: {len(r)} points, the weakest tenth {r[len(r) // 10]:.1f}, the middle {r[len(r) // 2]:.1f}" if r else f"READABLE over {name}: no white letters")
+
+
+def spoken(path):
+    """the talk read aloud by the voice of the test machine, with a remark that is not in it"""
+    say = "Good morning, and thank you for joining. Today I will show you how we cut the time a customer waits for an answer. By the way, can everybody hear me well at the back of the room? We moved the most common questions to chat, and gave the phone team more time for the hard ones."
+    subprocess.run(["powershell", "-NoProfile", "-Command", f"Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $f = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, 16, 1); $s.SetOutputToWaveFile('{path}', $f); $s.Speak('{say}'); $s.Dispose()"], check=True)
+
+
+CLEAR = PLACE + "paper=4\ncountdown=0\nglass=%d\n"
+for colour, ink, n in (("#ffffff", "#333333", "white"), ("#101418", "#c8d0d8", "black")):
+    page = plain(colour, ink); hud = go(TALK, CLEAR % 35); hud.click(PLAY); shot(hud, "glass-over-" + n, rest=1.6); readable(hud, n)
+    if n == "white":
+        point(hud, NEXT); time.sleep(1); b = io.BytesIO(); ImageGrab.grab(area(hud)).save(b, "PNG"); out("glass-controls", b.getvalue())
+    hud.close(); page.kill()
+page = plain("#ffffff", "#333333"); hud = go(TALK, CLEAR % 10); hud.click(PLAY); shot(hud, "glass-clearest", rest=1.6); readable(hud, "white, clearest"); hud.close(); page.kill()
+back = backdrop(); wav = str(Path(os.environ["TEMP"]) / "talk.wav"); spoken(wav)
+hud = Hud(exe, "--listing", settings=CLEAR % 35, script=TALK, TELEPROMPTER_WAV=wav); u.SetCursorPos(4, 900)
+hud.click(PLAY); u.PostMessageW(wintypes.HWND(hud.h), 0x312, 12, 0); t0 = time.time()
+while not hud.ask(16) & 2 and time.time() - t0 < 30: time.sleep(.1)
+print(f"RECOGNIZER ready after {time.time() - t0:.1f} s"); u.SendMessageW(wintypes.HWND(hud.h), 0x8000 + 15, 0, 0)
+film(hud, "voice", paced((lambda: time.sleep(7), 0), (lambda: shot(hud, "voice-following", rest=0), 0), (lambda: time.sleep(6), 0), (lambda: shot(hud, "voice-off-script", rest=0), 0), (lambda: time.sleep(5), 0), (lambda: shot(hud, "voice-back", rest=0), 0)), 20)
+print("PLACE", hud.ask(14), "matches", hud.ask(15)); hud.close(); back.kill()
