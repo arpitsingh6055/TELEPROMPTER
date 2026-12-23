@@ -20,6 +20,9 @@ set TARGET=%1
 if /I "%1"=="arm64" set TARGET=x64_arm64
 call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" %TARGET% || exit /b 1
 if not exist %1 mkdir %1
+powershell -NoProfile -ExecutionPolicy Bypass -File package\ear.ps1 %1 || exit /b 1
 rc /nologo /i app /fo %1\app.res app\app.rc || exit /b 1
-cl /nologo %2 /std:c++17 /O2 /MT /EHsc /W3 /GS /guard:cf /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS app\teleprompter.cpp %1\app.res /Fo%1\ /Fe:%1\teleprompter.exe /link /SUBSYSTEM:WINDOWS /DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA /GUARD:CF user32.lib gdi32.lib shell32.lib ole32.lib oleaut32.lib d3d11.lib dxgi.lib d2d1.lib dwrite.lib dcomp.lib imm32.lib shlwapi.lib advapi32.lib || exit /b 1
+rc /nologo /fo %1\ear.res app\ear.rc || exit /b 1
+set EAR=sherpa-onnx-c-api.lib sherpa-onnx-core.lib kaldi-decoder-core.lib sherpa-onnx-kaldifst-core.lib sherpa-onnx-fstfar.lib sherpa-onnx-fst.lib kaldi-native-fbank-core.lib kissfft-float.lib ssentencepiece_core.lib onnxruntime.lib
+cl /nologo %2 /std:c++17 /O2 /MT /EHsc /W3 /GS /guard:cf /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS /DOWN_EAR app\teleprompter.cpp %1\app.res %1\ear.res /Fo%1\ /Fe:%1\teleprompter.exe /link /SUBSYSTEM:WINDOWS /DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA /GUARD:CF /LIBPATH:ear\%1 %EAR% user32.lib gdi32.lib shell32.lib ole32.lib oleaut32.lib d3d11.lib dxgi.lib d2d1.lib dwrite.lib dcomp.lib imm32.lib shlwapi.lib advapi32.lib || exit /b 1
 echo Built %1\teleprompter.exe successfully.

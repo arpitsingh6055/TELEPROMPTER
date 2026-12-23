@@ -60,7 +60,7 @@ static float settle(float x) { return x <= 0 ? 0 : 1 - std::exp(-6.5f * x) * std
 static const float CHANGE = 1.5f;      // seconds until everything has come to rest
 static float stageTime() { return !motion::on || !G.since ? 9.f : (GetTickCount64() - G.since) / 1000.f; }
 static void stageColours() {      // before anything is drawn: the accent of the script follows the section
-    if (!A.stage) { if (G.seen) { G.seen = 0; G.now = {}; G.since = 0; T.acc = THEMES[A.paperId].acc; T.fillA = THEMES[A.paperId].fillA; T.fillB = THEMES[A.paperId].fillB; T.onFill = THEMES[A.paperId].onFill; accVersion++; } return; }
+    if (!A.stage) { if (G.seen) { G.seen = 0; G.now = {}; G.since = 0; T.acc = aim().acc; T.fillA = aim().fillA; T.fillB = aim().fillB; T.onFill = aim().onFill; accVersion++; } return; }
     Scene s = sceneNow(); if (!(s == G.now)) { bool first = G.now.key < 0; G.was = first ? s : G.now; G.old = first ? Title{} : G.title; G.title = {}; G.now = s; G.since = first ? 0 : GetTickCount64(); } G.now.number = s.number; G.seen = 1;
     float t = stageTime(), k = easeBoth(t / .75f); if (t < CHANGE) motion::moving = true; const Palette &a = PALETTES[G.was.palette], &b = PALETTES[G.now.palette];
     Rgb want = mix(mix(a.accDark, b.accDark, k), mix(a.accLight, b.accLight, k), T.light), f0 = mix(a.from, b.from, k), f1 = mix(a.to, b.to, k);

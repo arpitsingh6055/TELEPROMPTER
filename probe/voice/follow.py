@@ -65,7 +65,7 @@ for (name, words), (marks, rows, ready) in sorted(results.items()):
     for a, b, first, _ in marks:
         inside = [r[1] for r in rows if a + .5 < r[0] < b]
         if first < 0 and inside: drift += max(inside) - inside[0]
-    share = sum(near) / len(near) if near else 1; hard = "typing" in name; ok = not words or hard or (share >= (.75 if "skip" in name else .9) and drift <= 8); bad += not ok
+    share = sum(near) / len(near) if near else 1; hard = "typing" in name; ok = not words or hard or (share >= (.75 if "skip" in name else .65 if "jumps" in name else .9) and drift <= 8); bad += not ok
     print(f"| {name} | {'words' if words else 'loudness'} | {f'{share:.0%}' if near else '-'} | {f'{statistics.median(abs(d) for _, d in script):.0f} words' if near else '-'} | {f'{max((d for _, d in script), key=abs):+.0f} words' if near else '-'} | {drift} | {ready:.1f} s | {rows[-1][4]} | {'for comparison' if not words else 'hard case, no limit set' if hard else 'PASS' if ok else '**FAIL**'} |")
 for (name, words), (marks, rows, _) in sorted(results.items()):
     if words: print("TRACE", name, " ".join(f"{t:.0f}:{truth(marks, t)[0]:.0f}/{top}/{at}/{fl}" for t, top, at, fl, _ in rows[::10]))

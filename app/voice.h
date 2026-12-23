@@ -33,10 +33,21 @@ inline std::wstring plain(const std::wstring& s) {      // "Don't," and "dont" a
     return o;
 }
 inline bool between(wchar_t c) { return iswspace(c) || c == L'-' || c == L'/' || c == L'\u2013' || c == L'\u2014'; }
+inline void spell(unsigned n, std::vector<std::wstring>& v) {      // 1200 is said "one thousand two hundred"
+    static const wchar_t* small[] = {L"zero", L"one", L"two", L"three", L"four", L"five", L"six", L"seven", L"eight", L"nine", L"ten", L"eleven", L"twelve", L"thirteen", L"fourteen", L"fifteen", L"sixteen", L"seventeen", L"eighteen", L"nineteen"}, *tens[] = {L"", L"", L"twenty", L"thirty", L"forty", L"fifty", L"sixty", L"seventy", L"eighty", L"ninety"};
+    if (n >= 1000) { spell(n / 1000, v); v.push_back(L"thousand"); if (n %= 1000; !n) return; } if (n >= 100) { v.push_back(small[n / 100]); v.push_back(L"hundred"); if (n %= 100; !n) return; }
+    if (n >= 20) { v.push_back(tens[n / 10]); if (n %= 10; !n) return; } v.push_back(small[n]);
+}
+inline void addWord(const std::wstring& word, std::vector<std::wstring>& v) {      // the way it is said, so that "10" and "ten" are the same
+    std::wstring w = plain(word); if (w.empty()) return; const bool percent = word.find(L'%') != std::wstring::npos;
+    if (w.size() <= 6 && std::all_of(w.begin(), w.end(), [](wchar_t c) { return c >= L'0' && c <= L'9'; }) && word.find(L'.') >= word.find_last_of(L"0123456789")) { unsigned n = (unsigned)_wtoi(w.c_str()); if (((n >= 1100 && n < 2000) || (n >= 2010 && n < 2100)) && word.find(L',') == std::wstring::npos) { spell(n / 100, v); if (n % 100) spell(n % 100, v); else v.push_back(L"hundred"); } else spell(n, v); }      // a year: twenty twenty five
+    else v.push_back(w);
+    if (percent) v.push_back(L"percent");
+}
 inline std::vector<std::wstring> split(const std::wstring& s) {
     std::vector<std::wstring> v; std::wstring w;
     for (wchar_t c : s + L" ") {
-        if (between(c)) { w = plain(w); if (!w.empty()) v.push_back(w); w.clear(); }
+        if (between(c)) { addWord(w, v); w.clear(); }
         else w += c;
     }
     return v;
