@@ -6,7 +6,7 @@ on:
 permissions:
   contents: write
 env:
-  TAG: rc1-preview2
+  TAG: rc1-preview3
   GH_TOKEN: ${{ github.token }}
 jobs:
   publish:
