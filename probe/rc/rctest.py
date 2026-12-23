@@ -616,8 +616,8 @@ def player(exe):
 def sizes(exe):
     """resizing from every side, and the controls one can use while the script runs"""
     a = "10 size and quick controls"
-    text = "\n".join(f"Line number {i} of the talk, long enough to break when the window gets narrow." for i in range(80))
-    hud = Hud(exe, settings="rect=150 130 720 360\n", script=text, TELEPROMPTER_NOMIC="1")
+    text = "# The talk\n" + "\n".join(f"Line number {i} of the talk, long enough to break when the window gets narrow." for i in range(80))
+    hud = Hud(exe, settings="rect=150 130 720 360\ndesign=2\n", script=text, TELEPROMPTER_NOMIC="1")
     SMALLER, BIGGER, SLOWER, FASTER, CLEARER, DENSER = range(142, 148)
     playing = lambda: hud.send(1) >> 4 & 1
     def drag(x, y, dx, dy):
@@ -627,6 +627,10 @@ def sizes(exe):
         u.mouse_event(4, 0, 0, 0, 0); time.sleep(.3)
     def sides(l, t, r, b):      # where to take hold, for an edge or a corner
         return (l + 3 if "left" in side else r - 4 if "right" in side else (l + r) // 2), (t + 3 if "top" in side else b - 4 if "bottom" in side else (t + b) // 2)
+    l, t, r, b = rect(hud.h)
+    u.SetWindowPos(hud.h, None, 0, 0, r - l + 40, b - t, 0x16)
+    u.SetWindowPos(hud.h, None, 0, 0, r - l, b - t, 0x16)
+    check(a, "at the top of the script, a change of size and back moves nothing", hud.ask(7) == 0, f"scrolled to {hud.ask(7)}")
     for side in ("left", "top", "right", "bottom", "top left", "top right", "bottom left", "bottom right"):
         l, t, r, b = rect(hud.h)
         dx, dy = (-40 if "left" in side else 40 if "right" in side else 0), (-30 if "top" in side else 30 if "bottom" in side else 0)

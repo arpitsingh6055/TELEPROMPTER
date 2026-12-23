@@ -163,13 +163,13 @@ static void rowsChanged(); static void collectWords(); static int scriptVersion 
 static void buildLayout() {
     if (!dw) return;
     float w = std::max(120.f, W() * (1 - 2 * A.margin / 100) - 2 * PAD - 8); static UINT32 line = 0; static float into = 0, at = -1; const bool same = script && A.layoutH > 1; const float whole = A.layoutH, was = A.target;
-    if (same && std::fabs(A.target - at) > .5f) { BOOL in, tr; DWRITE_HIT_TEST_METRICS q; if (SUCCEEDED(script->HitTestPoint(0, A.target + 1, &tr, &in, &q))) { line = q.textPosition; into = q.height > 0 ? std::clamp((A.target - q.top) / q.height, 0.f, 1.f) : 0; } }      // the line being read stays where it is, however often the size changes
+    if (same && std::fabs(A.target - at) > .5f) { BOOL in, tr; DWRITE_HIT_TEST_METRICS q; if (SUCCEEDED(script->HitTestPoint(0, A.target + 1, &tr, &in, &q))) { line = q.textPosition; into = q.height > 0 ? std::clamp((A.target - q.top) / q.height, -1.f, 1.f) : 0; } }      // the line being read stays where it is, however often the size changes. A small heading sits a little lower than its line, so into can be below zero
     ComPtr<IDWriteTextFormat> f; dw->CreateTextFormat(uiFont.c_str(), brand.Get(), DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, A.size, L"", &f);
     f->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, A.size * 1.42f, A.size * 1.08f); f->SetTextAlignment(A.align == 1 ? DWRITE_TEXT_ALIGNMENT_CENTER : A.align == 2 ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING);
     script.Reset(); dw->CreateTextLayout(A.text.c_str(), (UINT32)A.text.size(), f.Get(), w, 1e6f, &script); if (!script) return;
     for (auto& r : A.ranges) { DWRITE_TEXT_RANGE t{r.pos, r.len}; script->SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, t); if (r.kind != DOTS_) script->SetFontSize(A.size * (r.kind == HEADS ? 0.62f : 0.72f), t); }
     gradScriptDirty = true; scriptVersion++;
-    DWRITE_TEXT_METRICS m; script->GetMetrics(&m); A.layoutH = std::max(1.f, m.height); { FLOAT px, py; DWRITE_HIT_TEST_METRICS q; A.scroll = A.target = !same ? 0 : was >= whole - 1 ? A.layoutH : line < A.text.size() && SUCCEEDED(script->HitTestTextPosition(line, FALSE, &px, &py, &q)) ? std::min(A.layoutH, py + into * q.height) : 0; at = A.target; } A.dirty = true; rowsChanged();
+    DWRITE_TEXT_METRICS m; script->GetMetrics(&m); A.layoutH = std::max(1.f, m.height); { FLOAT px, py; DWRITE_HIT_TEST_METRICS q; A.scroll = A.target = !same ? 0 : was >= whole - 1 ? A.layoutH : line < A.text.size() && SUCCEEDED(script->HitTestTextPosition(line, FALSE, &px, &py, &q)) ? std::min(A.layoutH, py + into * q.height) : 0; A.scroll = A.target = std::max(0.f, A.target); at = same ? A.target : -1; } A.dirty = true; rowsChanged();
 }
 static size_t bulletAt(const std::wstring& l) { size_t k = l.find_first_not_of(L" \t"); return k != std::wstring::npos && wcschr(L"-*\u2022\u2013", l[k]) && (k + 1 == l.size() || l[k + 1] == L' ') ? k : std::wstring::npos; }      // "- text" is a speaking point
 static Parsed parse(const std::wstring& raw) {

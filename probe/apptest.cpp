@@ -69,7 +69,7 @@ static void click(POINT p) { mouse(p.x, p.y, 0); Sleep(40); mouse(p.x, p.y, MOUS
 static void keys(std::vector<WORD> v) { std::vector<INPUT> i; for (auto k : v) { INPUT n{}; n.type = INPUT_KEYBOARD; n.ki.wVk = k; i.push_back(n); } for (size_t k = v.size(); k--;) { INPUT n{}; n.type = INPUT_KEYBOARD; n.ki.wVk = v[k]; n.ki.dwFlags = KEYEVENTF_KEYUP; i.push_back(n); } SendInput((UINT)i.size(), i.data(), sizeof(INPUT)); Sleep(150); }
 static HWND app; static PROCESS_INFORMATION pi;
 static PROCESS_INFORMATION run(std::string c) { STARTUPINFOA s{sizeof s}; PROCESS_INFORMATION p{}; CreateProcessA(nullptr, c.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &s, &p); return p; }
-static void start(const std::string& exe, const char* arg) { pi = run("\"" + exe + "\" " + arg); app = nullptr; for (int i = 0; i < 100 && !(app = FindWindow(L"TeleprompterHud", nullptr)); i++) Sleep(50); Sleep(600); }
+static void start(const std::string& exe, const char* arg) { pi = run("\"" + exe + "\" " + arg); app = nullptr; const ULONGLONG t = GetTickCount64(); for (int i = 0; i < 600 && !(app = FindWindow(L"TeleprompterHud", nullptr)); i++) Sleep(50); if (GetTickCount64() - t > 1500) printf("START %s: its window came after %llu ms\n", exe.c_str(), GetTickCount64() - t); Sleep(600); }      // Windows checks a large new file before its first start, which takes long on a slow machine
 static void stop() { PostMessage(app, WM_CLOSE, 0, 0); WaitForSingleObject(pi.hProcess, 4000); Sleep(250); }
 static int state() { DWORD_PTR r = 0; SendMessageTimeout(app, WM_APP + 1, 0, 0, SMTO_ABORTIFHUNG, 1000, &r); return (int)r; }
 static int words() { DWORD_PTR r = 0; SendMessageTimeout(app, WM_APP + 4, 0, 0, SMTO_ABORTIFHUNG, 1000, &r); return (int)r; }
