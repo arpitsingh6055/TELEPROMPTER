@@ -171,7 +171,7 @@ def obs():
 
         def look(state, seconds=2.0, want="clean"):
             time.sleep(.5); worst, beats, n, end = 0, set(), 0, time.time() + max(seconds, 1.2)
-            while time.time() < end: a = grab(); worst = max(worst, changed(a, base)); beats.add(beat(a)); n += 1; time.sleep(.13)
+            while time.time() < end or (len(beats) < 2 and time.time() < end + 6): a = grab(); worst = max(worst, changed(a, base)); beats.add(beat(a)); n += 1; time.sleep(.13)
             out(f"| {state} | {worst} | {n} | {'yes' if len(beats) == 2 else 'NO'} | {ok(len(beats) == 2 and (worst == 0 if want == 'clean' else worst > 50000))} |")
 
         look("no app, noise floor", 3); app = App("--visible", exe="control.exe"); look("**positive control**, protection off", want="visible"); Image.fromarray(grab()).save(SHOTS / f"obs_{method}_control.png"); app.close(); look("app closed, back to baseline")

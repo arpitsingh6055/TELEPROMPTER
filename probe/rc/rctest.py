@@ -199,7 +199,7 @@ def rendering(control):
             time.sleep(6)
             ok = alive(hud)
             after = shot(hud) if ok else None
-            check(a, f"device lost {name}, and {fail} attempt(s) to get a new one fail: the app recovers", ok and like(before, after), "" if ok else f"the app ended with 0x{(hud.p.poll() or 0) & 0xFFFFFFFF:08X}")
+            check(a, f"device lost {name}, and {fail} attempt(s) to get a new one fail: the app recovers", ok and like(before, after), f"amber {amber(before)} to {amber(after)}, white {bright(before)} to {bright(after)}, size {before.size} to {after.size}, scrolled to {hud.ask(7)}, frame 0x{frame(hud):08X}, failed {hud.send(21, 0)}" if ok else f"the app ended with 0x{(hud.p.poll() or 0) & 0xFFFFFFFF:08X}")
             hud.close()
     hud = new(control, "--visible")
     lose(hud, 1, 50)
@@ -617,7 +617,7 @@ def sizes(exe):
     """resizing from every side, and the controls one can use while the script runs"""
     a = "10 size and quick controls"
     text = "\n".join(f"Line number {i} of the talk, long enough to break when the window gets narrow." for i in range(80))
-    hud = Hud(exe, settings="rect=300 200 1040 480\n", script=text, TELEPROMPTER_NOMIC="1")
+    hud = Hud(exe, settings="rect=150 130 720 360\n", script=text, TELEPROMPTER_NOMIC="1")
     SMALLER, BIGGER, SLOWER, FASTER, CLEARER, DENSER = range(142, 148)
     playing = lambda: hud.send(1) >> 4 & 1
     def drag(x, y, dx, dy):

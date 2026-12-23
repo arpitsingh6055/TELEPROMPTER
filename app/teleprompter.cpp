@@ -1009,6 +1009,7 @@ static Theme T = THEMES[0]; static int themeVersion = 1; static bool themeSet = 
 static float ga = 1;      // everything is drawn this much there: for fading a part, or the whole window, in and out
 static D2D1::Matrix3x2F world = D2D1::Matrix3x2F::Identity();
 static ComPtr<ID2D1LinearGradientBrush> fillBr; static ComPtr<ID2D1RadialGradientBrush> glowBr, lightBr; static ComPtr<ID2D1Bitmap1> pane; static ComPtr<ID2D1BitmapBrush> noise; static ComPtr<ID2D1StrokeStyle> roundLine;
+static ComPtr<ID2D1LinearGradientBrush> shade; static ComPtr<ID2D1RoundedRectangleGeometry> sheetIs;
 static int brushVersion = 0; static struct { float w, h, alpha; UINT dpi; int version; } paneIs{};
 enum Key { APPEAR = 1, CONTENT = 3, TOP_, CALM, HUD_, TIP_, LIGHTS, NEAR_, SEEKING, GEAR, SPIN = SPIN_KEY, MORPH, PICK, LINE_, CLEAR_, GRIPS, SPOKEN, SPOKEN_ON, SPOKEN_R, SPOKEN_T, TABS = 20, MODES = 30, ALIGNS = 40, WRITES = 50, HEAT = 1000, PRESS = 2000, FLIPPED = 3000, VALUE = 4000, RING = 5000 };
 
@@ -1026,7 +1027,7 @@ static bool blendTheme() {      // a new theme flows in, colour by colour
     T.light = mix(T.light, to.light, k); themeVersion++; if (far_ < .006f && std::fabs(T.light - to.light) < .006f) { const Rgb c[4] = {T.acc, T.fillA, T.fillB, T.onFill}; T = to; if (A.stage) { T.acc = c[0]; T.fillA = c[1]; T.fillB = c[2]; T.onFill = c[3]; } } else motion::moving = true; return true;
 }
 static void dropHalo(); static void dropArt(); static int accVersion = 0;
-static void dropLook() { fillBr.Reset(); glowBr.Reset(); lightBr.Reset(); pane.Reset(); noise.Reset(); roundLine.Reset(); brushVersion = 0; paneIs = {}; dropArt(); dropHalo(); }
+static void dropLook() { shade.Reset(); sheetIs.Reset(); fillBr.Reset(); glowBr.Reset(); lightBr.Reset(); pane.Reset(); noise.Reset(); roundLine.Reset(); brushVersion = 0; paneIs = {}; dropArt(); dropHalo(); }
 static void lookBrushes() {
     static int accWas; if (brushVersion == themeVersion && accWas == accVersion && fillBr) return; brushVersion = themeVersion; accWas = accVersion;
     auto stops = [&](Rgb a, Rgb b) { D2D1_GRADIENT_STOP s[2] = {{0, a}, {1, b}}; ComPtr<ID2D1GradientStopCollection> c; dc->CreateGradientStopCollection(s, 2, &c); return c; };
@@ -1066,7 +1067,7 @@ static void arc(D2D1_POINT_2F c, float r, float part, ID2D1Brush* b, float thick
 }
 static const float ROUND = 32;
 static ID2D1Geometry* sheetShape(float w, float h) {      // the outline of the window
-    static ComPtr<ID2D1RoundedRectangleGeometry> g; static float gw, gh, gx; static ID2D1Factory1* of; const float x = X0(); if (!g || of != d2f.Get() || gw != w || gh != h || gx != x) { of = d2f.Get(); gw = w; gh = h; gx = x; g.Reset(); d2f->CreateRoundedRectangleGeometry(D2D1::RoundedRect(D2D1::RectF(1 - x, 1, w - 1, h - 1), 32, 32), &g); }
+    static float gw, gh, gx; auto& g = sheetIs; const float x = X0(); if (!g || gw != w || gh != h || gx != x) { gw = w; gh = h; gx = x; g.Reset(); d2f->CreateRoundedRectangleGeometry(D2D1::RoundedRect(D2D1::RectF(1 - x, 1, w - 1, h - 1), 32, 32), &g); }
     return g.Get();
 }
 static float sheetAlpha() { return mix(A.alpha, A.glass, clear_); }
@@ -1327,7 +1328,7 @@ static void draw(bool dotOnly = false) {
         const bool chrome = !A.locked; const float foot = footNow(), bottom = h - foot, home = chrome ? BAR : 12; Fade whole(there); Place grow(scaled(.965f + .035f * there, D2D1::Point2F(w / 2, h / 2)));
         sheet(w + x0, h, bm.Get()); if (A.stage && clear_ < .99f) { Fade f(1 - clear_); drawStageLight(h, bottom); drawStage(h); } if (concealed() && (A.panel == SCRIPT || A.panel == OPENFILE)) { A.panel = NONE; shownPanel = NONE; }      // no file names either
         if (clear_ > .01f) {      // the glass is a little darker behind the words, with a soft edge; beside them it is clear
-            static ComPtr<ID2D1LinearGradientBrush> shade; static ID2D1DeviceContext* of; if (!shade || of != dc.Get()) { of = dc.Get(); shade.Reset(); D2D1_GRADIENT_STOP q[2] = {{0, {.02f, .02f, .03f, 0}}, {1, {.02f, .02f, .03f, 1}}}; ComPtr<ID2D1GradientStopCollection> c; dc->CreateGradientStopCollection(q, 2, &c); if (c) dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, 0), D2D1::Point2F(1, 0)), c.Get(), &shade); }
+            if (!shade) { D2D1_GRADIENT_STOP q[2] = {{0, {.02f, .02f, .03f, 0}}, {1, {.02f, .02f, .03f, 1}}}; ComPtr<ID2D1GradientStopCollection> c; dc->CreateGradientStopCollection(q, 2, &c); if (c) dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, 0), D2D1::Point2F(1, 0)), c.Get(), &shade); }
             if (shade) { shade->SetStartPoint(D2D1::Point2F(A.stage ? -70.f : -1.f, 0)); shade->SetEndPoint(D2D1::Point2F(A.stage ? 24.f : 0.f, 0)); shade->SetOpacity(ga * .30f * clear_); dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), sheetShape(w, h)), nullptr); dc->FillRectangle(D2D1::RectF(-X0(), 0, w, h), shade.Get()); dc->PopLayer(); }
         }
         if (A.panel && A.panel != shownPanel) { openedAt = GetTickCount64(); motion::set(CONTENT, 0); } if (A.panel) shownPanel = A.panel;
