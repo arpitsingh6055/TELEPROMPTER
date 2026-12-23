@@ -11,7 +11,9 @@ Native Win32, Direct2D and DirectComposition. The window is a sheet of tinted gl
 - **Top left:** close, hide, and small or full size, as on a Mac. Hidden is not closed: Ctrl+Alt+H brings it back.
 - **Top:** Script, Write, Text, Look and Speed. Each opens its panel under the bar, and closes it again. On the right are the camera button (park under the webcam), the lock and the settings.
 - **Bottom:** the player. Back to the start, previous section, play, next section, and the microphone check. The line above it is the whole script, split at your section titles: press or drag it to go anywhere.
-- While the script runs and the pointer is elsewhere, the buttons fade back so that only the text stands out.
+- **While the script runs** the window turns to clear glass, so that you see what is behind it. Each word carries a soft dark halo and stays readable over a white page or a dark video. Pause, and the full window is back.
+- **Move the pointer over it while it runs** for quick controls, without stopping: text size, speed, how dark the glass is, and Follow my voice. Ctrl and the mouse wheel changes the text size.
+- **Size:** drag any edge or corner. The line you are on stays where it is, and the app opens at that size and place next time.
 - The movements stop when animation effects are off in Windows (Settings, Accessibility, Visual effects). Nothing you do ever waits for one.
 
 ## Use it
@@ -51,9 +53,13 @@ Press the microphone button next to play, or Ctrl+Alt+M. A wave moves with the s
 When most of the script is points, it does not scroll by itself: Ctrl+Alt+Down goes to the next point. Set a talk length to have it scroll evenly over that time. Other scripts scroll at your reading speed.
 
 - **Text:** size up to 120, margins, left, centre or right.
-- **Look:** background strength, five text colours, five themes (Graphite, Black, Ocean, Sakura and the light Frost), and mirror or flip for a glass teleprompter.
+- **Look:** background strength, how dark the glass is while playing, five text colours, five themes (Graphite, Black, Ocean, Sakura and the light Frost), and mirror or flip for a glass teleprompter.
 - **Speed:** words per minute, a talk length that sets the speed for you, a 3-2-1 countdown, and:
-  - **Follow my voice** follows the words you say. It waits when you pause or talk off the script, and finds the place again when you skip ahead or go back. It uses the English speech recognizer that ships with Windows, on this PC. If that is missing, or the script is in another language, it scrolls while you speak. Audio is never stored or sent. Use a headset if other people in the call come out of your speakers.
+  - **Follow my voice.** Turn it on, press play, and read any line you can see.
+    - The phrase to say next lies on a coloured pill. Words you have said step back. Words you skipped stay bright.
+    - Talk freely and it waits: the pill becomes an outline at your place and nothing scrolls.
+    - Start reading another paragraph that you can see and it goes there. It never goes beyond what is on the screen. Scroll yourself, and it goes on from there.
+    - It understands English, with many accents, and evens out a quiet microphone. In another language the script scrolls while you speak. The recognizer is inside the program and runs on this PC: audio is never stored or sent. Use a headset if other people in the call come out of your speakers.
 - **Script, PowerPoint** loads the speaker notes of the open deck and jumps to the notes of the slide you are on. Scrolling waits at the end of each slide's notes. Edits to the notes show up by themselves.
 - **Settings:** float over your slides, a small strip, or a normal window with a taskbar button; always on top; shortcuts on or off; pause when you switch windows; and a log for a problem report, which holds none of your words and stays on this PC.
 - A locked or hidden window always keeps its own shortcut, also when shortcuts are off. If another app has taken that shortcut, the window does not lock or hide.
@@ -111,3 +117,7 @@ Windows 11 can block programs that are not signed (Smart App Control), and `tele
 `package/store/submission.md` has the listing and the steps. What was measured is in `docs/smart-app-control.md`.
 
 Your script, your points for each deck, and settings are stored in `%LOCALAPPDATA%\Teleprompter`. The script that was replaced last is kept there as `script-previous.txt`. The Store version keeps new files in its own storage, which Windows deletes when you uninstall it; it uses the files of the plain program if they are there.
+
+## Made with
+
+Speech recognition: [Kroko ASR](https://huggingface.co/Banafo/Kroko-ASR) by Banafo ([CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)), run by [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache 2.0). Typeface: [Outfit](https://github.com/Outfitio/Outfit-Fonts) (SIL Open Font License). See `app/sherpa/NOTICE.md` and `app/art/outfit-license.txt`.
