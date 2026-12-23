@@ -17,7 +17,7 @@ jobs:
         shell: cmd
         run: |
           mkdir plain whole
-          powershell -Command "(Get-Content package\compile.cmd) -replace ' /DOWN_EAR','' -replace ' %%1.ear.res','' -replace ' %%EAR%%','' | Set-Content package\plain.cmd"
+          powershell -Command "(Get-Content package\compile.cmd) -replace ' /DOWN_EAR','' -replace 'app.res %%1.ear.res','app.res' -replace ' %%EAR%%','' | Set-Content package\plain.cmd"
           cmd /c package\plain.cmd arm64 /DCAPTURE_CONTROL || exit /b 1
           copy arm64\teleprompter.exe control.exe
           python probe\rc\watchdog.py app\teleprompter.cpp watched.cpp || exit /b 1
