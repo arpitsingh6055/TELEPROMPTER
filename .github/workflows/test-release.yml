@@ -6,7 +6,7 @@ on:
 permissions:
   contents: write
 env:
-  TAG: rc1-preview5
+  TAG: rc1-preview6
   GH_TOKEN: ${{ github.token }}
 jobs:
   publish:
@@ -25,4 +25,4 @@ jobs:
         shell: bash
         run: |
           sum=$(sha256sum x64/teleprompter.exe | cut -d' ' -f1); echo "$sum $(stat -c %s x64/teleprompter.exe)"
-          gh release create "$TAG" x64/teleprompter.exe -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Preview $TAG" --notes "Preview for 64-bit Windows, not signed and not fully tested yet. SHA-256: $sum"
+          gh release create "$TAG" x64/teleprompter.exe -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Preview $TAG" --notes "Preview for 64-bit Windows, not signed. SHA-256: $sum"
