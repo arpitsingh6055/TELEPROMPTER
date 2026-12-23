@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         # jump, pause, weight of ordinary talk (0: none), words in view (0: the whole script), 1: volume as recorded
-        way: ["0.005 200 0 0 1", "0.005 200 0 70 1", "0.005 200 0 70 0", "0.005 200 1 70 0", "0.005 200 0.3 70 0", "0.005 200 0.05 70 0"]
+        way: ["0.005 200 0 0 0", "0.005 200 0 70 0", "0.05 200 0 0 0", "0.005 350 0 0 0"]
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
@@ -35,5 +35,6 @@ jobs:
         run: |
           Get-ChildItem speech/*.json | ForEach-Object { "TIMES $($_.BaseName) $(Get-Content $_)" }
           $way = '${{ matrix.way }}'.Split(' ')
-          Get-ChildItem speech/*.wav | Where-Object { Test-Path ($_.FullName -replace 'wav$', 'json') } | ForEach-Object -ThrottleLimit 5 -Parallel { & ./listen.exe $_.FullName ($_.FullName -replace 'wav$', 'txt') @using:way > "$($_.BaseName).log" }
+          Get-ChildItem speech/*.wav | Where-Object { Test-Path ($_.FullName -replace 'wav$', 'json') } | ForEach-Object -ThrottleLimit 4 -Parallel { & ./listen.exe $_.FullName ($_.FullName -replace 'wav$', 'txt') @using:way > "$($_.BaseName).log" }
+          "processor: $((Get-Counter "\Processor(_Total)\% Processor Time").CounterSamples[0].CookedValue)"
           Get-ChildItem *.log | ForEach-Object { Get-Content $_ }
