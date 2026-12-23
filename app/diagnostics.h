@@ -18,7 +18,7 @@ struct Event {
 };
 
 struct Snapshot {
-    std::string appVersion = "1.2.0.0";
+    std::string appVersion = "1.3.0.0";
 #ifdef _M_ARM64
     std::string architecture = "arm64";
 #else

@@ -1,5 +1,5 @@
 name: screens
-# Pictures of the window in each situation, before and after the glass design, and films of how it moves. Windows 11 blurs what is behind the window.
+# Pictures of the window in each situation, and films of how it moves. Windows 11 blurs what is behind the window.
 on:
   push:
     paths: ["app/**", "probe/rc/screens.py", ".github/workflows/screens.yml"]
@@ -12,19 +12,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-2025, side: before }
           - { os: windows-2025, side: after }
           - { os: windows-2022, side: after }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
       - name: Build it
         shell: cmd
-        run: |
-          if "${{ matrix.side }}"=="before" git checkout 44532ce -- app || exit /b 1
-          call package\compile.cmd x64 /DCAPTURE_CONTROL
+        run: package\compile.cmd x64 /DCAPTURE_CONTROL
       - name: Take the pictures
         shell: pwsh
         run: |
