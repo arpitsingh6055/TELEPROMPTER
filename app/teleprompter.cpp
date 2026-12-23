@@ -207,7 +207,7 @@ static std::wstring dataDir() { if (!apart().empty()) { CreateDirectoryW(apart()
 static DWORD readSize = 0;      // of the last file read by the window's thread
 static bool readFile(const std::wstring& p, std::wstring& out, FILETIME* ft) {
     HANDLE f = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr); if (f == INVALID_HANDLE_VALUE) return false;
-    LARGE_INTEGER sz; GetFileSizeEx(f, &sz); if (sz.QuadPart > 4 << 20) { CloseHandle(f); return false; }
+    LARGE_INTEGER sz{}; if (!GetFileSizeEx(f, &sz) || sz.QuadPart > 4 << 20) { CloseHandle(f); return false; }
     std::string b((size_t)sz.QuadPart, 0); DWORD n = 0; BOOL ok = ReadFile(f, &b[0], (DWORD)b.size(), &n, nullptr); if (ft) GetFileTime(f, nullptr, nullptr, ft); CloseHandle(f); if (!ok) return false; b.resize(n); readSize = n;
     if (n >= 2 && (BYTE)b[0] == 0xFF && (BYTE)b[1] == 0xFE) { out.assign((const wchar_t*)(b.data() + 2), (n - 2) / 2); return true; }
     size_t o = n >= 3 && (BYTE)b[0] == 0xEF && (BYTE)b[1] == 0xBB && (BYTE)b[2] == 0xBF ? 3 : 0; UINT cp = CP_UTF8;
@@ -285,7 +285,7 @@ static void paste() {      // another program can hold the clipboard for seconds
             err = GetLastError();
             Sleep(50);
         }
-        if (open) { if (HANDLE m = GetClipboardData(CF_UNICODETEXT)) if (auto* p = (const wchar_t*)GlobalLock(m)) { *t = p; GlobalUnlock(m); } CloseClipboard(); }
+        if (open) { if (HANDLE m = GetClipboardData(CF_UNICODETEXT)) if (auto* p = (const wchar_t*)GlobalLock(m)) { t->assign(p, wcsnlen(p, std::min<size_t>(GlobalSize(m) / sizeof(wchar_t), (1 << 20) + 1))); GlobalUnlock(m); } CloseClipboard(); }
         else pasteErr = err;
         pasting = false; if (!PostMessageW(h, WM_APP + 12, open, (LPARAM)t)) delete t;
     }, A.h).detach();
@@ -297,7 +297,7 @@ static void onPaste(bool open, std::wstring* p) {
         A.log.record("warning", "clipboard", "OpenClipboard failed during paste", err);
         return toast(err == ERROR_ACCESS_DENIED ? L"Clipboard access restricted by Windows policy" : L"The clipboard is busy, try again");
     }
-    if (t.find_first_not_of(L" \r\n\t") == std::wstring::npos) return toast(L"Copy some text first, then press paste");
+    if (t.find_first_not_of(L" \r\n\t") == std::wstring::npos) return toast(L"Copy some text first, then press paste"); if (t.size() > 1 << 20) return toast(L"That is too much text");
     if (A.writing) { if (E_deck() && offer(t, false)) return; return insertText(t); }
     remember(A.slides ? A.ownRaw : A.raw); leaveSlides(false); A.path.clear(); setScript(t); writeFile(dataDir() + L"\\script.txt", A.raw); wchar_t b[64]; scriptChosen(); swprintf(b, 64, L"Pasted %d words", A.words); toast(b);
 }
@@ -483,7 +483,8 @@ static void listenThread(int run, HWND h, ComPtr<voice::Pipe> pipe) {
 #endif
     if (!A.allowSpeech) { A.log.record("info", "speech", "On-device SAPI speech recognition disabled by configuration; using loudness gate"); return; }
 #ifdef OWN_EAR
-    { ear::Ear e; if (micRun == run) waking = true; const bool ok = e.start(dataDir() + L"\\recognizer"); if (micRun == run) { waking = false; listening = ok; }
+    static std::mutex& one = *new std::mutex; if (micRun == run) waking = true;      // one recognizer at a time: each loads the whole model, and voice can be switched off and on faster than one starts
+    { std::lock_guard<std::mutex> only(one); if (micRun != run) return; ear::Ear e; const bool ok = e.start(dataDir() + L"\\recognizer"); if (micRun == run) { waking = false; listening = ok; }
       if (ok) {
         short x[voice::RATE / 10]; ULONG got = 0; while (micRun == run && pipe->Read(x, sizeof x, &got) == S_OK) e.feed(x, voice::RATE / 10, [&](const voice::Heard& w) { auto m = new voice::Heard(w); if (!PostMessageW(h, WM_APP + 14, MAKEWPARAM(run, scriptRun), (LPARAM)m)) delete m; });
         if (micRun == run) listening = false; return;
@@ -756,7 +757,7 @@ static void loadMine(const std::vector<Card>& cards) {
     for (auto& m : D.mine) m.second = tidy(m.second);
 }
 static void seedDeck(int slide); static void beginWrite(int slide = 0); static bool slideWasReloaded(); static bool E_unsaved(); static void undoOf(const std::wstring& name, const std::wstring& now);
-static std::atomic<int> deckRun{0}, goSlide{0}, nearSlide{0}; static std::atomic<bool> wantPics{false};      // goSlide: show this slide in PowerPoint. nearSlide: the one being written for, to be looked at first
+static std::atomic<int> deckRun{0}, goSlide{0}, nearSlide{0}; static std::atomic<bool> wantPics{false}; static std::atomic<int> picMid{1}, picSpan{12}; static std::mutex dropLock; static std::vector<int> dropped;      // picMid, picSpan: only the slides around the ones in view have a picture, each takes a megabyte. dropped: slides whose picture was let go. goSlide: show this slide in PowerPoint. nearSlide: the one being written for, to be looked at first
 static void readShape(IDispatch* s, std::vector<split::Words>& out, int& left, int deep = 0) {
     if (--left < 0) return; const int type = number(s, L"Type"); if (type == 6 && deep < 3) { auto g = node(s, L"GroupItems"); int n = number(g.Get(), L"Count"); for (int i = 1; i <= n && left > 0; i++) readShape(node(g.Get(), L"Item", i).Get(), out, left, deep + 1); return; }      // 6 is a group
     if (type == 14) { int k = number(node(s, L"PlaceholderFormat").Get(), L"Type"); if (k >= 13 && k <= 16) return; }      // slide number, header, footer and date
@@ -775,7 +776,10 @@ static bool exportSlide(IDispatch* slide, const std::wstring& file, int w, int h
     a[3].vt = a[2].vt = VT_BSTR; a[3].bstrVal = SysAllocString(file.c_str()); a[2].bstrVal = SysAllocString(L"PNG"); a[1].vt = a[0].vt = VT_I4; a[1].lVal = w; a[0].lVal = h; DISPPARAMS p{a, nullptr, 4, 0}; Var out; HRESULT hr = E_FAIL; for (int i = 0; i < 10; i++) { hr = slide->Invoke(id, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_METHOD, &p, &out, nullptr, nullptr); if (hr != RPC_E_CALL_REJECTED && hr != RPC_E_SERVERCALL_RETRYLATER) break; Sleep(50); }
     SysFreeString(a[3].bstrVal); SysFreeString(a[2].bstrVal); return SUCCEEDED(hr);
 }
+static std::atomic<int> deckThreads{0};
+static std::wstring picFile() { wchar_t temp[MAX_PATH] = L""; GetTempPathW(MAX_PATH, temp); return temp + (L"teleprompter-slide-" + std::to_wstring(GetCurrentProcessId()) + L".png"); }
 static void deckThread(int run, HWND h) {
+    struct Count { Count() { deckThreads++; } ~Count() { deckThreads--; } } count;
     CoInitializeEx(nullptr, COINIT_MULTITHREADED); { std::wstring key, before; int last = -1, round = 0; std::vector<int> order; std::vector<std::wstring> titles, noted; std::set<int> read, drawn; std::map<int, int> failed; bool told = false;
     auto send = [&](Look* l) { l->run = run; if (deckRun != run || !PostMessageW(h, WM_APP + 22, 0, (LPARAM)l)) delete l; };
     while (deckRun == run) {
@@ -796,13 +800,13 @@ static void deckThread(int run, HWND h) {
         if (noAnswer) { delete d; for (int i = 0; i < 10 && deckRun == run; i++) Sleep(50); continue; }
         const bool live = d->live, found = d->found && d->slide; if (deckRun != run || !PostMessageW(h, WM_APP + 10, 0, (LPARAM)d)) delete d;
         // Then, a little at a time, what is on the slides: the words, and pictures while somebody writes. The slide that is open comes first.
-        const ULONGLONG until = GetTickCount64() + 150; auto next = [&](const std::set<int>& done) { int here = nearSlide, best = -1; for (int i = 0; i < (int)order.size(); i++) if (!done.count(order[i]) && (best < 0 || std::abs(i + 1 - here) < std::abs(best + 1 - here))) best = i; return best; };
+        const ULONGLONG until = GetTickCount64() + 150; { std::lock_guard<std::mutex> l(dropLock); for (int id : dropped) { drawn.erase(id); failed.erase(id); } dropped.clear(); } auto next = [&](const std::set<int>& done) { int here = nearSlide, best = -1; for (int i = 0; i < (int)order.size(); i++) if (!done.count(order[i]) && (&done != &drawn || i + 1 == here || std::abs(i + 1 - picMid) <= picSpan) && (best < 0 || std::abs(i + 1 - here) < std::abs(best + 1 - here))) best = i; return best; };
         while (found && deckRun == run && GetTickCount64() < until) {
             int i = next(read); if (i < 0) { if (!told) { told = true; send(new Look); } break; } auto shapes = node(node(all.Get(), L"Item", i + 1).Get(), L"Shapes"); std::vector<split::Words> w; int many = number(shapes.Get(), L"Count"), left = 160; for (int k = 1; k <= many && left > 0 && deckRun == run; k++) readShape(node(shapes.Get(), L"Item", k).Get(), w, left); if (noAnswer) break;
             auto l = new Look; l->id = order[i]; l->words = true; l->first = titles[i].empty() ? split::nameOf(w) : L""; l->body = split::draft(w, titles[i].empty() ? l->first : titles[i]); read.insert(order[i]); send(l);
         }
         if (found && wantPics && !live && deckRun == run) if (int i = next(drawn); i >= 0) {
-            auto size = node(pres.Get(), L"PageSetup"); int sw = std::max(1, number(size.Get(), L"SlideWidth")), sh = number(size.Get(), L"SlideHeight"); auto l = new Look; l->id = order[i]; wchar_t temp[MAX_PATH] = L""; GetTempPathW(MAX_PATH, temp); std::wstring file = temp + (L"teleprompter-slide-" + std::to_wstring(GetCurrentProcessId()) + L".png"); bool ok = exportSlide(node(all.Get(), L"Item", i + 1).Get(), file, 480, std::clamp(480 * sh / sw, 60, 900)) && readPicture(file, *l); DeleteFileW(file.c_str());
+            auto size = node(pres.Get(), L"PageSetup"); int sw = std::max(1, number(size.Get(), L"SlideWidth")), sh = number(size.Get(), L"SlideHeight"); auto l = new Look; l->id = order[i]; std::wstring file = picFile(); bool ok = exportSlide(node(all.Get(), L"Item", i + 1).Get(), file, 480, std::clamp(480 * sh / sw, 60, 900)) && readPicture(file, *l); DeleteFileW(file.c_str());
             if (ok || ++failed[order[i]] > 2) drawn.insert(order[i]); if (ok) send(l); else delete l;
         }
         for (int i = 0; i < (wantPics && !live && found && next(drawn) >= 0 ? 1 : 5) && deckRun == run && !goSlide; i++) Sleep(50);
@@ -816,7 +820,8 @@ static void onLook(Look* l) {
             if (D.seek && D.mine.empty() && !D.cards.empty() && !(A.writing && E_unsaved())) { loadMine(D.cards); if (D.adopted) { D.adopted = false; saveMine(); } if (!D.mine.empty()) { if (A.playing) D.renamed = true; else { int at = A.slide; refreshDeck(); if (at && at <= (int)A.sections.size()) A.scroll = A.target = posY(A.sections[at - 1].pos); if (A.writing) slideWasReloaded(); } } }      // a deck under a new name is known by the names of its slides, and they are here now
             D.seek = false; if (D.renamed && !D.mine.empty()) saveMine();      // with the names that the slides have now
             if (D.renamed && !A.playing && !A.writing) { int at = A.slide; refreshDeck(); if (at && at <= (int)A.sections.size()) A.scroll = A.target = posY(A.sections[at - 1].pos); } }      // now the slides without a title have a name
-        else if (int i = slideOf(l->id)) { auto& c = D.cards[i - 1]; if (l->words) { if (c.title.empty() && c.first != l->first) D.renamed = true; c.first = l->first; c.body = l->body; } else { auto& p = D.pics[l->id]; p.px = std::move(l->px); p.w = l->w; p.h = l->h; p.b.Reset(); } A.dirty = true; }
+        else if (int i = slideOf(l->id)) { auto& c = D.cards[i - 1]; if (l->words) { if (c.title.empty() && c.first != l->first) D.renamed = true; c.first = l->first; c.body = l->body; } else { auto& p = D.pics[l->id]; p.px = std::move(l->px); p.w = l->w; p.h = l->h; p.b.Reset();
+            std::lock_guard<std::mutex> g(dropLock); for (auto q = D.pics.begin(); q != D.pics.end();) { const int at = slideOf(q->first); if (at && (at == nearSlide || std::abs(at - picMid) <= picSpan + 6)) ++q; else { dropped.push_back(q->first); q = D.pics.erase(q); } } } A.dirty = true; }
     } delete l;
 }
 static void onDeck(Deck* d) {
@@ -844,7 +849,7 @@ static void onDeck(Deck* d) {
 static void openDeck(const std::wstring& p) {
     if (!A.slides) setSlides(true); D.asked = D.picked = true; toast(L"Opening it in PowerPoint"); std::thread([](std::wstring p) { if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE))) { SHELLEXECUTEINFOW e{sizeof e}; e.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI; e.lpFile = p.c_str(); e.nShow = SW_SHOWNORMAL; ShellExecuteExW(&e); CoUninitialize(); } }, p).detach();
 }
-static void leaveSlides(bool restore) { if (!A.slides) return; ++deckRun; A.slides = false; A.slide = 0; if (restore) { A.path = A.ownPath; setScript(A.ownRaw); } }
+static void leaveSlides(bool restore) { if (!A.slides) return; ++deckRun; A.slides = false; A.slide = 0; D.pics.clear(); if (restore) { A.path = A.ownPath; setScript(A.ownRaw); } }
 static void setSlides(bool on) { D.asked = false; D.picked = on; if (!on) { leaveSlides(true); toast(L"Back to your own script"); return; } A.ownRaw = A.raw; A.ownPath = A.path; A.path.clear(); A.slides = true; A.slide = 0; D.cards.clear(); D.pics.clear(); D.renamed = false; goSlide = 0; std::thread(deckThread, ++deckRun, A.h).detach(); toast(L"Looking for PowerPoint"); }
 static float slideEnd() { return A.slides && A.slide && A.slide < (int)A.sections.size() ? std::max(posY(A.sections[A.slide - 1].pos), posY(A.sections[A.slide].pos) - A.size * 2.2f) : A.layoutH; }
 
@@ -1600,8 +1605,11 @@ static bool backup(const std::wstring& old) { if (old.find_first_not_of(L" \r\n\
 static void remember(const std::wstring& old) {      // a script that is about to be replaced can be undone in the editor, and stays on disk
     if (!backup(old)) return; if (!E.stackOf.empty()) { E.undo.clear(); E.stackOf.clear(); } E.redo.clear(); std::wstring t; for (auto c : old) if (c != L'\r') t += c; E.undo.push_back({t, 0, 0, 0, nullptr});
 }
+static void trimUndo() {      // 300 steps, or 16 MB: every step keeps the whole text
+    size_t sum = 0, keep = 0; for (auto i = E.undo.rbegin(); i != E.undo.rend() && keep < 300; ++i, ++keep) { sum += i->text.size() * sizeof(wchar_t); if (i->mine) for (auto& m : *i->mine) sum += m.second.size() * sizeof(wchar_t); if (keep && sum > 16 << 20) break; } E.undo.erase(E.undo.begin(), E.undo.end() - keep);
+}
 static void snapshot(int kind, UINT32 a) {      // one undo step per run of typing
-    ULONGLONG now = GetTickCount64(); bool same = kind && kind == E.kind && a == E.at && now - E.when < 1500; E.kind = kind; E.when = now; if (!same) { E.undo.push_back({E.text, E.caret, E.anchor, E.id, nullptr}); if (E.undo.size() > (E.text.size() > 100000 ? 20u : 300u)) E.undo.erase(E.undo.begin()); } E.redo.clear();
+    ULONGLONG now = GetTickCount64(); bool same = kind && kind == E.kind && a == E.at && now - E.when < 1500; E.kind = kind; E.when = now; if (!same) { E.undo.push_back({E.text, E.caret, E.anchor, E.id, nullptr}); trimUndo(); } E.redo.clear();
 }
 static void touched() {
     if (!E.edited && !E.deck && !A.path.empty()) toast(L"Editing a copy. Your file stays as it is"); E.edited = E.unsaved = true; E.goal = -1; layoutText();
@@ -1712,7 +1720,7 @@ static bool offer(const std::wstring& t, bool own) {      // a whole talk was pa
     auto v = forSplit(); E.offer = split::talk(t, v, E.slide - 1, own || split::words(t).size() > std::max<size_t>(150, 30 * v.size())); if (E.offer.parts.empty()) return false; A.toastEnd = 0; E.offered = t; E.own = own; openedAt = GetTickCount64(); A.dirty = true; return true;
 }
 static void spread() {
-    if (E.offer.parts.empty()) return; auto parts = std::move(E.offer.parts); E.offer = {}; commit(); E.undo.push_back({E.text, E.caret, E.anchor, E.id, std::make_shared<std::map<int, std::wstring>>(D.mine)}); E.redo.clear();
+    if (E.offer.parts.empty()) return; auto parts = std::move(E.offer.parts); E.offer = {}; commit(); E.undo.push_back({E.text, E.caret, E.anchor, E.id, std::make_shared<std::map<int, std::wstring>>(D.mine)}); trimUndo(); E.redo.clear();
     for (auto& p : parts) if (p.slide < (int)D.cards.size()) { auto& c = D.cards[p.slide]; std::wstring t = tidy(p.text); if (t == c.notes) D.mine.erase(c.id); else D.mine[c.id] = t; } saveMine(); E.edited = true; openSlide(parts[0].slide + 1, true); toast(L"Your talk is on " + std::to_wstring(parts.size()) + L" slides. Ctrl+Z takes it back");
 }
 static void beginWrite(int slide) {      // slide: to write for this one, and not for the one that is open in PowerPoint
@@ -1766,7 +1774,7 @@ static void check(D2D1_POINT_2F c, float r, bool done) {      // a slide that ha
     dc->FillEllipse(D2D1::Ellipse(c, r, r), ink(.18f, .72f, .42f)); dc->DrawLine(D2D1::Point2F(c.x - r * .45f, c.y + r * .02f), D2D1::Point2F(c.x - r * .10f, c.y + r * .38f), ink(1, 1, 1), 1.6f, roundLine.Get()); dc->DrawLine(D2D1::Point2F(c.x - r * .10f, c.y + r * .38f), D2D1::Point2F(c.x + r * .48f, c.y - r * .34f), ink(1, 1, 1), 1.6f, roundLine.Get());
 }
 static void drawSlides(float w) {      // the strip with all slides, and the name of the open one
-    const int n = (int)D.cards.size(), fit = slotsFit(); if (!n) return; const bool low = lowDeck(); const float step = low ? 42.f : 92.f, wide = low ? 36.f : 84.f, tall = low ? 26.f : 48.f, y = BAR + 4; E.strip = std::clamp(E.strip, 0, std::max(0, n - fit));
+    const int n = (int)D.cards.size(), fit = slotsFit(); if (!n) return; const bool low = lowDeck(); const float step = low ? 42.f : 92.f, wide = low ? 36.f : 84.f, tall = low ? 26.f : 48.f, y = BAR + 4; E.strip = std::clamp(E.strip, 0, std::max(0, n - fit)); picMid = E.strip + fit / 2 + 1; picSpan = fit / 2 + 6;
     const float x0 = PAD, off = motion::to(1015, E.strip * step, .38f, .08f); const int drawn = fit + 1; auto ready = [&](int i) { return i + 1 == E.slide ? E.count.words > 0 : !tidy(pointsOf(D.cards[i])).empty(); };
     dc->PushAxisAlignedClip(D2D1::RectF(x0 - 5, BAR, w - PAD + 9, headTop() + 2), D2D1_ANTIALIAS_MODE_ALIASED); fSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
     for (int i = std::max(0, (int)(off / step) - 1); i < std::min(n, (int)(off / step) + drawn + 1); i++) {
@@ -1959,6 +1967,12 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(h, m, wp, lp);
 }
 
+// Workers may still be listening, or waiting for PowerPoint. Returning from wWinMain would take apart what they are using, so the
+// process ends without that. Everything is on disk by now.
+[[noreturn]] static void leave() {
+    ++micRun; ++deckRun; for (int i = 0; i < 50 && deckThreads; i++) Sleep(10); DeleteFileW(picFile().c_str()); ExitProcess(0);      // no picture of a slide stays behind
+}
+
 // The first Hindi letter or emoji makes Windows look for a font that has it, and then read that font from the disk. On a PC that was
 // just started that can take seconds. So draw them once in the background, into a picture nobody sees, before anyone types one.
 static void warmFonts() {
@@ -2038,7 +2052,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
     warmFonts(); SetTimer(A.h, 1, 500, nullptr); SetTimer(A.h, 2, 1000, nullptr); if (A.meter) startMic();
     LARGE_INTEGER f, t0, t1; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0); MSG m; bool toastOn = false;
     for (;;) {
-        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { if (m.message == WM_QUIT) return 0; TranslateMessage(&m); DispatchMessageW(&m); }
+        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { if (m.message == WM_QUIT) leave(); TranslateMessage(&m); DispatchMessageW(&m); }
         QueryPerformanceCounter(&t1); float dt = std::min(.1f, (float)(t1.QuadPart - t0.QuadPart) / f.QuadPart); t0 = t1;
         if (A.playing && A.count > 0) { A.count = std::max(0.f, A.count - dt); A.dirty = true; }
         else if (A.playing && byWords()) { A.elapsed += dt; A.pace = 0; A.holding = false; followWords(dt); }
