@@ -2014,7 +2014,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_APP + 24: if (!A.test) break; if (wp) { watch::Seen s; for (unsigned b = 1; b < 64; b *= 2) if (lp & b) s.add((watch::Sign)b, std::to_wstring(wp)); onSigns(s); } return (int)A.open | (GetTickCount64() < A.armed) << 1 | (int)A.gone << 2 | A.shield << 4;      // for the tests
     case WM_APP + 22: onLook((Look*)lp); return 0;
     case WM_APP + 14: { auto h = (voice::Heard*)lp; if (LOWORD(wp) == (WORD)micRun && HIWORD(wp) == (WORD)scriptRun) onHeard(*h); delete h; return 0; }
-    case WM_APP + 16: if (A.hidden) setHidden(false); if (A.locked) setLock(false); checkDisplays(); toast(L"Teleprompter is already open"); return 0;
+    case WM_APP + 16: if (A.open) { if (IsIconic(h)) ShowWindow(h, SW_RESTORE); SetForegroundWindow(h); } if (A.hidden) setHidden(false); if (A.locked) setLock(false); checkDisplays(); toast(L"Teleprompter is already open"); return 0;
     case WM_APP + 18: { auto d = (std::vector<Doc>*)lp; if ((wp != 0) == A.decks) { docs = std::move(*d); docsReady = true; } delete d; A.dirty = true; return 0; }
     case WM_APP + 13: if ((int)wp != docRun) { delete (std::wstring*)lp; return 0; } onDocument((std::wstring*)lp); return 0;
     case WM_APP + 17: if (!wp) { if (A.writing) E.unsaved = true; toast(L"Your script could not be saved. Is the disk full?"); } A.dirty = true; return 0;      // the worker has written the script, or could not
@@ -2092,7 +2092,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
 #ifdef CAPTURE_CONTROL
     if (!GetEnvironmentVariableW(L"TELEPROMPTER_WAV", nullptr, 0))      // the voice tests run side by side
 #endif
-    if (twice) { if (HWND h = FindWindowW(name, nullptr)) SendMessageTimeoutW(h, WM_APP + 16, 0, 0, SMTO_ABORTIFHUNG, 500, nullptr); return 0; }      // opened again from the Start menu: bring back the one that is running
+    if (twice) { if (HWND h = FindWindowW(name, nullptr)) { DWORD id = 0; GetWindowThreadProcessId(h, &id); AllowSetForegroundWindow(id); SendMessageTimeoutW(h, WM_APP + 16, 0, 0, SMTO_ABORTIFHUNG, 500, nullptr); } return 0; }      // opened again from the Start menu: bring back the one that is running
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     A.elevated = compat::isProcessElevated();
     {
