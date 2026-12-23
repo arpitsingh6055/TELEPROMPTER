@@ -202,7 +202,8 @@ static void setScript(const std::wstring& raw) {
     A.scroll = A.target = 0; A.layoutH = 1; A.playing = false; buildLayout(); if (A.voice) collectWords();
 }
 static double talkSeconds() { return A.byPoint ? A.length * 60. : A.words / A.wpm * 60.; }      // 0: nothing to scroll by
-static std::wstring dataDir() { wchar_t p[MAX_PATH]; if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, p))) return L"."; std::wstring d = std::wstring(p) + L"\\Teleprompter"; CreateDirectoryW(d.c_str(), nullptr); return d; }
+static const std::wstring& apart() { static const std::wstring d = [] { wchar_t p[MAX_PATH] = L""; DWORD n = GetEnvironmentVariableW(L"TELEPROMPTER_TEST", nullptr, 0) ? GetEnvironmentVariableW(L"TELEPROMPTER_DATA", p, MAX_PATH) : 0; return n && n < MAX_PATH ? std::wstring(p) : std::wstring(); }(); return d; }      // for tests on a PC that is in use: a folder of its own, beside the app that is open
+static std::wstring dataDir() { if (!apart().empty()) { CreateDirectoryW(apart().c_str(), nullptr); return apart(); } wchar_t p[MAX_PATH]; if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, p))) return L"."; std::wstring d = std::wstring(p) + L"\\Teleprompter"; CreateDirectoryW(d.c_str(), nullptr); return d; }
 static DWORD readSize = 0;      // of the last file read by the window's thread
 static bool readFile(const std::wstring& p, std::wstring& out, FILETIME* ft) {
     HANDLE f = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr); if (f == INVALID_HANDLE_VALUE) return false;
@@ -1959,11 +1960,11 @@ static void warmFonts() {
 }
 
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
-    CreateMutexW(nullptr, FALSE, L"Local\\TeleprompterHud"); const bool twice = GetLastError() == ERROR_ALREADY_EXISTS;
+    const wchar_t* name = apart().empty() ? L"TeleprompterHud" : L"TeleprompterHudTest"; CreateMutexW(nullptr, FALSE, (std::wstring(L"Local\\") + name).c_str()); const bool twice = GetLastError() == ERROR_ALREADY_EXISTS;
 #ifdef CAPTURE_CONTROL
     if (!GetEnvironmentVariableW(L"TELEPROMPTER_WAV", nullptr, 0))      // the voice tests run side by side
 #endif
-    if (twice) { if (HWND h = FindWindowW(L"TeleprompterHud", nullptr)) SendMessageTimeoutW(h, WM_APP + 16, 0, 0, SMTO_ABORTIFHUNG, 500, nullptr); return 0; }      // opened again from the Start menu: bring back the one that is running
+    if (twice) { if (HWND h = FindWindowW(name, nullptr)) SendMessageTimeoutW(h, WM_APP + 16, 0, 0, SMTO_ABORTIFHUNG, 500, nullptr); return 0; }      // opened again from the Start menu: bring back the one that is running
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     A.elevated = compat::isProcessElevated();
     {
@@ -2004,9 +2005,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
     MONITORINFO mi{sizeof mi}; HMONITOR mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY); GetMonitorInfoW(mon, &mi); UINT sys = GetDpiForSystem(); const int wa = mi.rcWork.right - mi.rcWork.left, ha = mi.rcWork.bottom - mi.rcWork.top; int w = std::max(MulDiv((int)MIN_W, sys, 96), std::min(MulDiv(1040, sys, 96), wa * 9 / 10)), h = std::max(MulDiv(360, sys, 96), std::min(MulDiv(640, sys, 96), ha * 3 / 4)), x = (mi.rcWork.left + mi.rcWork.right - w) / 2, y = mi.rcWork.top + MulDiv(4, sys, 96); const int wide0 = w, tall0 = h;
     wchar_t rb[128]; GetPrivateProfileStringW(L"hud", L"rect", L"", rb, 128, ini.c_str()); int a, b, c, d; if (swscanf(rb, L"%d %d %d %d", &a, &b, &c, &d) == 4 && c >= 300 && d >= 100) { RECT r{a, b, a + c, b + d}; if (MonitorFromRect(&r, MONITOR_DEFAULTTONULL)) { x = a; y = b; w = std::max(c, MulDiv((int)MIN_W, sys, 96)); h = std::max(d, MulDiv((int)MIN_H, sys, 96)); if (older && A.mode != compat::MODE_COMPACT_BAR && h < MulDiv(430, sys, 96)) { w = std::max(w, wide0); h = tall0; x = std::max((int)mi.rcWork.left, std::min(x, (int)mi.rcWork.right - w)); } } }      // the first start of this design: the old window was too low to find a line again
     ImmDisableIME(GetCurrentThreadId());      // its suggestion list would be a second window that captures can see
-    WNDCLASSW wc{}; wc.lpfnWndProc = proc; wc.hInstance = inst; wc.lpszClassName = L"TeleprompterHud"; RegisterClassW(&wc);
+    WNDCLASSW wc{}; wc.lpfnWndProc = proc; wc.hInstance = inst; wc.lpszClassName = name; RegisterClassW(&wc);
     DWORD initEx = (A.mode == compat::MODE_STANDARD_WIN ? WS_EX_APPWINDOW : (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) | (A.alwaysOnTop ? WS_EX_TOPMOST : 0) | WS_EX_NOREDIRECTIONBITMAP;
-    A.h = CreateWindowExW(initEx, L"TeleprompterHud", L"Teleprompter", WS_POPUP, x, y, w, h, nullptr, nullptr, inst, nullptr); if (!A.h) return 1;
+    A.h = CreateWindowExW(initEx, name, L"Teleprompter", WS_POPUP, x, y, w, h, nullptr, nullptr, inst, nullptr); if (!A.h) return 1;
     protect(); A.dpi = GetDpiForWindow(A.h); if (!initGraphics()) return 2; motion::readSettings(); glass::start(A.h, compat::queryOsBuild().build); if (FAILED(glass::error)) A.log.record("warning", "graphics", "Frosted glass is not available", 0, glass::error); checkDisplays(); rescue(); std::wstring t;
     if (file.empty()) { wchar_t p[MAX_PATH]; GetPrivateProfileStringW(L"hud", L"file", L"", p, MAX_PATH, ini.c_str()); file = p; }
     if (file.empty() || !openPath(file)) { if (readFile(dataDir() + L"\\script.txt", t, nullptr) && !t.empty() && t.rfind(L"# Welcome\nThis window is on your screen", 0)) setScript(t); else setScript(SAMPLE); }      // the second: the welcome text of older versions
