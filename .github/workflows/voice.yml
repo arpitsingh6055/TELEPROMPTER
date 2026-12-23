@@ -1,7 +1,7 @@
 name: voice-tests
 on:
   push:
-    paths: ["app/voice.h", "app/ear.h", "app/follower.h", "package/ear.ps1", "probe/voice/**", ".github/workflows/voice.yml"]
+    paths: ["app/voice.h", "app/ear.h", "app/follower.h", "package/ear.ps1", "package/compile.cmd", "app/teleprompter.cpp", "probe/voice/**", ".github/workflows/voice.yml"]
   workflow_dispatch:
     inputs:
       speech_run: { description: Use the recordings of this earlier run, required: false }
