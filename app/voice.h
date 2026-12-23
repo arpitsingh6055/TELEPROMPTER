@@ -68,6 +68,21 @@ public:
     }
 };
 
+// Brings a quiet voice up to the level that the recognizer expects. Many laptops deliver speech at a tenth of the full level.
+// It goes by the loudest moments of the last seconds of speech, turns up slowly and down at once, and never lifts a quiet room.
+class Leveller {
+    float loud = 0, gain = 1;
+public:
+    float now() const { return gain; }
+    void feed(short* s, int n, bool speaking) {      // 20 ms
+        int top = 0; for (int i = 0; i < n; i++) top = std::max(top, std::abs((int)s[i]));
+        if (speaking) loud = std::max(top / 32768.f, loud * .998f);      // half after seven seconds
+        float want = loud > .001f ? std::clamp(.5f / loud, 1.f, 16.f) : 1.f, was = gain;
+        gain = want < gain ? want : gain + (want - gain) * .10f; if (top * gain > 31000) gain = std::max(1.f, 31000.f / top);
+        for (int i = 0; i < n; i++) s[i] = (short)std::clamp(s[i] * (was + (gain - was) * std::min(1.f, i / 80.f)), -32768.f, 32767.f);
+    }
+};
+
 // A stream that the recognizer reads while the microphone fills it. A read waits until there is enough audio.
 class Pipe : public IStream {
     std::atomic<ULONG> refs{1}; std::mutex m; std::condition_variable cv; std::deque<BYTE> q; ULONGLONG at = 0; bool closed = false;
