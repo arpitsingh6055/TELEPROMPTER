@@ -34,6 +34,10 @@ def shot(hud, name, rest=1.2, whole=False):
     sys.stdout.flush()
 
 
+def place(hud):
+    r = wintypes.RECT(); u.GetWindowRect(wintypes.HWND(hud.h), ctypes.byref(r)); return r.left, r.top, r.right, r.bottom
+
+
 def facts(hud, name):
     h = wintypes.HWND(hud.h)
     a = wintypes.DWORD()
@@ -65,8 +69,11 @@ for paper, name in ((4, "light"), (0, "dark")):
     if paper == 4:
         hud.click(ZOOM); facts(hud, "maximized"); shot(hud, "maximized", whole=True); hud.click(ZOOM); facts(hud, "restored")
         hud.click(9); time.sleep(.5); facts(hud, "minimized"); shot(hud, "taskbar", whole=True); u.ShowWindow(wintypes.HWND(hud.h), 9); time.sleep(.5); facts(hud, "back")
-        u.ShowWindow(wintypes.HWND(hud.h), 6); time.sleep(.4)
-    u.SendMessageW(wintypes.HWND(hud.h), 0x8000 + 24, 1, 1); time.sleep(.3); facts(hud, "after a call"); shot(hud, name + "-by-itself")
+        usual = place(hud); hud.click(ZOOM); u.ShowWindow(wintypes.HWND(hud.h), 6); time.sleep(.5)      # filled the screen, then minimized: a call must bring back the usual size
+    u.SendMessageW(wintypes.HWND(hud.h), 0x8000 + 24, 1, 1); time.sleep(.3); facts(hud, "after a call")
+    if paper == 4:
+        print("FACT place before and after the call:", usual, place(hud)); assert place(hud) == usual and not u.IsZoomed(wintypes.HWND(hud.h)), "came back in another size"
+    shot(hud, name + "-by-itself")
     hud.click(PLAY); shot(hud, name + "-playing", 2.5); hud.click(OPENLY); shot(hud, name + "-asks", .8); hud.click(PLAY)
     if paper == 4:
         hud.click(SETTINGS); shot(hud, "settings"); hud.click(SETTINGS); hud.click(WRITE); shot(hud, "write", 5)
