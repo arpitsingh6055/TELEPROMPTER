@@ -1,6 +1,7 @@
 // Runtime OS, DWM, DXGI adapter, display topology, capture-affinity, privilege, and window-mode checks.
 #pragma once
 #include <windows.h>
+#include <dwmapi.h>
 #include <dxgi.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -247,6 +248,14 @@ inline bool applyWindowStyles(HWND h, PresentationMode mode, bool writing, bool 
 
     LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
     ex &= ~(LONG_PTR)(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_APPWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT);
+
+    // A normal window has what Windows needs to minimize, maximize and snap it. The frame itself is never drawn: WM_NCCALCSIZE gives it no room.
+    const LONG_PTR frame = WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX, style = GetWindowLongPtrW(h, GWL_STYLE), want = mode == MODE_STANDARD_WIN ? style | frame : style & ~frame;
+    if (want != style) {
+        const DWORD plain = mode == MODE_STANDARD_WIN ? DWMNCRP_DISABLED : DWMNCRP_USEWINDOWSTYLE, corners = 1;      // no shadow or corners of Windows' own around the glass
+        DwmSetWindowAttribute(h, DWMWA_NCRENDERING_POLICY, &plain, sizeof plain); DwmSetWindowAttribute(h, 33, &corners, sizeof corners);
+        SetWindowLongPtrW(h, GWL_STYLE, want);
+    }
 
     if (mode == MODE_STANDARD_WIN) {
         ex |= WS_EX_APPWINDOW;
