@@ -471,7 +471,7 @@ static void collectWords() {      // titles and cues are not read out, so they a
         if (left <= 9) b = stop; else { b = a + (left < 14 ? left / 2 : 7) - 1; for (size_t k = a + 2; k < a + 9; k++) if (ends[k] == 1 && stop - k >= 3) { b = k; break; } } while (b + 1 < w.size() && V.pos[b + 1] == V.pos[b]) b++;
         for (size_t k = a; k <= b; k++) V.phrase[k] = (int)a; a = b + 1;
     }
-    V.english = readable(w); V.given = 0; V.givenTo = (int)std::min<size_t>(w.size(), 400); { std::lock_guard<std::mutex> l(wordLock); wordList.assign(w.begin(), w.begin() + V.givenTo); } V.f.reset(std::move(w)); V.heard.clear(); V.self = -1; V.rate = A.wpm / 60; V.since = V.quiet = 0; V.said = V.skip = 0; scriptRun++;
+    V.english = readable(w); V.given = 0; V.givenTo = (int)std::min<size_t>(w.size(), 400); { std::lock_guard<std::mutex> l(wordLock); wordList.assign(w.begin(), w.begin() + V.givenTo); } V.f.reset(std::move(w)); V.f.opens.assign(ends.size(), 1); for (size_t i = 1; i < ends.size(); i++) V.f.opens[i] = ends[i - 1] == 2; V.heard.clear(); V.self = -1; V.rate = A.wpm / 60; V.since = V.quiet = 0; V.said = V.skip = 0; scriptRun++;
 }
 static void listenThread(int run, HWND h, ComPtr<voice::Pipe> pipe) {
 #ifdef CAPTURE_CONTROL
