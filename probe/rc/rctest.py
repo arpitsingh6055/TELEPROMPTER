@@ -617,7 +617,7 @@ def sizes(exe):
     """resizing from every side, and the controls one can use while the script runs"""
     a = "10 size and quick controls"
     text = "# The talk\n" + "\n".join(f"Line number {i} of the talk, long enough to break when the window gets narrow." for i in range(80))
-    hud = Hud(exe, settings="rect=150 130 720 360\ndesign=2\n", script=text, TELEPROMPTER_NOMIC="1")
+    hud = Hud(exe, settings="rect=60 130 720 360\ndesign=2\n", script=text, TELEPROMPTER_NOMIC="1")
     SMALLER, BIGGER, SLOWER, FASTER, CLEARER, DENSER = range(142, 148)
     playing = lambda: hud.send(1) >> 4 & 1
     def drag(x, y, dx, dy):
@@ -631,9 +631,10 @@ def sizes(exe):
     u.SetWindowPos(hud.h, None, 0, 0, r - l + 40, b - t, 0x16)
     u.SetWindowPos(hud.h, None, 0, 0, r - l, b - t, 0x16)
     check(a, "at the top of the script, a change of size and back moves nothing", hud.ask(7) == 0, f"scrolled to {hud.ask(7)}")
+    # at 125 % the smallest window is 875 of the 1024 pixels wide, so the steps are short
     for side in ("left", "top", "right", "bottom", "top left", "top right", "bottom left", "bottom right"):
         l, t, r, b = rect(hud.h)
-        dx, dy = (-40 if "left" in side else 40 if "right" in side else 0), (-30 if "top" in side else 30 if "bottom" in side else 0)
+        dx, dy = (-15 if "left" in side else 15 if "right" in side else 0), (-30 if "top" in side else 30 if "bottom" in side else 0)
         drag(*sides(l, t, r, b), dx, dy)
         want = (l + min(dx, 0), t + min(dy, 0), r + max(dx, 0), b + max(dy, 0))
         check(a, f"dragging the {side} makes the window larger there, and the other sides stay", rect(hud.h) == want, f"{(l, t, r, b)} to {rect(hud.h)}")
