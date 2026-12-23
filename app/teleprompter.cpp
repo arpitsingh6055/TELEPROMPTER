@@ -461,9 +461,15 @@ static void collectWords() {      // titles and cues are not read out, so they a
         voice::addWord(A.text.substr(i, e - i), w); V.pos.resize(w.size(), i); i = std::max(e, i + 1);
     }
     V.said_.assign(w.size(), 0); V.fresh0 = V.fresh1 = 0; V.phrase.assign(w.size(), 0); gradScriptDirty = true;
-    for (size_t i = 0, start = 0; i < w.size(); i++) {      // the script in phrases, the way people take it in: up to a comma or a full stop, or about seven words
-        if (i > start && V.pos[i] != V.pos[i - 1]) { UINT32 e = V.pos[i - 1]; while (e < V.pos[i] && !voice::between(A.text[e])) e++; const wchar_t c = e ? A.text[e - 1] : 0; const bool stop = wcschr(L".?!:;\"\u201d\u2026", c) && c, comma = c == L',' || c == L')', row = A.text.substr(e, V.pos[i] - e).find(L'\n') != std::wstring::npos; if (stop || row || (comma && i - start >= 3) || i - start >= 7) start = i; }
-        V.phrase[i] = (int)start;
+    std::vector<char> ends(w.size(), 0);      // how strongly the text pauses after each word: 2 at a full stop or a new line, 1 at a comma
+    for (size_t i = 0; i < w.size(); i++) {
+        if (i + 1 == w.size()) { ends[i] = 2; break; } if (V.pos[i + 1] == V.pos[i]) continue; UINT32 e = V.pos[i]; while (e < V.pos[i + 1] && !voice::between(A.text[e])) e++; const wchar_t c = e ? A.text[e - 1] : 0;
+        ends[i] = (c && wcschr(L".?!:;\"\u201d\u2026", c)) || A.text.substr(e, V.pos[i + 1] - e).find(L'\n') != std::wstring::npos ? 2 : c == L',' || c == L')' ? 1 : 0;
+    }
+    for (size_t a = 0; a < w.size();) {      // the script in phrases, the way people take it in: up to a pause, or about seven words, and never with a word or two left over
+        size_t b = a, stop = a; while (stop < w.size() - 1 && ends[stop] < 2) stop++; const size_t left = stop - a + 1;
+        if (left <= 9) b = stop; else { b = a + (left < 14 ? left / 2 : 7) - 1; for (size_t k = a + 2; k < a + 9; k++) if (ends[k] == 1 && stop - k >= 3) { b = k; break; } } while (b + 1 < w.size() && V.pos[b + 1] == V.pos[b]) b++;
+        for (size_t k = a; k <= b; k++) V.phrase[k] = (int)a; a = b + 1;
     }
     V.english = readable(w); V.given = 0; V.givenTo = (int)std::min<size_t>(w.size(), 400); { std::lock_guard<std::mutex> l(wordLock); wordList.assign(w.begin(), w.begin() + V.givenTo); } V.f.reset(std::move(w)); V.heard.clear(); V.self = -1; V.rate = A.wpm / 60; V.since = V.quiet = 0; V.said = V.skip = 0; scriptRun++;
 }
@@ -1059,6 +1065,10 @@ static void arc(D2D1_POINT_2F c, float r, float part, ID2D1Brush* b, float thick
     s->BeginFigure(D2D1::Point2F(c.x, c.y - r), D2D1_FIGURE_BEGIN_HOLLOW); s->AddArc(D2D1::ArcSegment(D2D1::Point2F(c.x + r * std::sin(a), c.y - r * std::cos(a)), D2D1::SizeF(r, r), 0, D2D1_SWEEP_DIRECTION_CLOCKWISE, part > .5f ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL)); s->EndFigure(D2D1_FIGURE_END_OPEN); if (SUCCEEDED(s->Close())) dc->DrawGeometry(g.Get(), b, thick, roundLine.Get());
 }
 static const float ROUND = 32;
+static ID2D1Geometry* sheetShape(float w, float h) {      // the outline of the window
+    static ComPtr<ID2D1RoundedRectangleGeometry> g; static float gw, gh, gx; static ID2D1Factory1* of; const float x = X0(); if (!g || of != d2f.Get() || gw != w || gh != h || gx != x) { of = d2f.Get(); gw = w; gh = h; gx = x; g.Reset(); d2f->CreateRoundedRectangleGeometry(D2D1::RoundedRect(D2D1::RectF(1 - x, 1, w - 1, h - 1), 32, 32), &g); }
+    return g.Get();
+}
 static float sheetAlpha() { return mix(A.alpha, A.glass, clear_); }
 static void paintPane(float w, float h) {      // the sheet itself, drawn once and kept, because its lights and grain are the same in every frame
     auto all = round(D2D1::RectF(.5f, .5f, w - .5f, h - .5f), ROUND); auto stops = [&](std::initializer_list<D2D1_GRADIENT_STOP> s) { ComPtr<ID2D1GradientStopCollection> c; dc->CreateGradientStopCollection(s.begin(), (UINT32)s.size(), &c); return c; };
@@ -1257,7 +1267,7 @@ static void drawBar(float w) {
     drawLights(); const float cy = BAR / 2; if (A.writing) return drawWriteBar(w);
     static const Tab all[] = {{SCRIPT, L"Script", 62}, {WRITE, L"Write", 58}, {FONT, L"Text", 54}, {OPACITY, L"Look", 54}, {SPEED, L"Speed", 60}}; int on = A.panel == SCRIPT || A.panel == OPENFILE ? 0 : A.panel == FONT ? 2 : A.panel == OPACITY ? 3 : A.panel == SPEED ? 4 : -1;
     if (A.playing && !A.panel) drawQuick(cy); else tabs(TABS, all, 5, w / 2 - 147, cy, 34, on);
-    float x = w - 16 - 108; auto g = D2D1::RectF(x, cy - 17, x + 108, cy + 17); dc->FillRoundedRectangle(round(g, 17), fg(.075f)); dc->DrawRoundedRectangle(round(g, 17), fg(.09f), 1);
+    float x = w - 16 - 108; auto g = D2D1::RectF(x, cy - 17, x + 108, cy + 17); if (clear_ > .01f) dc->FillRoundedRectangle(round(g, 17), ink(.085f, .085f, .115f, .72f * clear_)); dc->FillRoundedRectangle(round(g, 17), fg(.075f)); dc->DrawRoundedRectangle(round(g, 17), fg(.09f), 1);
     iconButton(SNAP, L"\uE722", x + 3, cy, 34); iconButton(LOCK, L"\uE72E", x + 37, cy, 34); iconButton(SETTINGS, L"\uE713", x + 71, cy, 34, A.panel == SETTINGS, .90f, 90 * motion::to(GEAR, A.panel == SETTINGS ? 1.f : 0.f, .55f, .25f));
 }
 static void drawPanel(Id p, float w, float bottom) {
@@ -1316,6 +1326,10 @@ static void draw(bool dotOnly = false) {
     if (!A.hidden) {
         const bool chrome = !A.locked; const float foot = footNow(), bottom = h - foot, home = chrome ? BAR : 12; Fade whole(there); Place grow(scaled(.965f + .035f * there, D2D1::Point2F(w / 2, h / 2)));
         sheet(w + x0, h, bm.Get()); if (A.stage && clear_ < .99f) { Fade f(1 - clear_); drawStageLight(h, bottom); drawStage(h); } if (concealed() && (A.panel == SCRIPT || A.panel == OPENFILE)) { A.panel = NONE; shownPanel = NONE; }      // no file names either
+        if (clear_ > .01f) {      // the glass is a little darker behind the words, with a soft edge; beside them it is clear
+            static ComPtr<ID2D1LinearGradientBrush> shade; static ID2D1DeviceContext* of; if (!shade || of != dc.Get()) { of = dc.Get(); shade.Reset(); D2D1_GRADIENT_STOP q[2] = {{0, {.02f, .02f, .03f, 0}}, {1, {.02f, .02f, .03f, 1}}}; ComPtr<ID2D1GradientStopCollection> c; dc->CreateGradientStopCollection(q, 2, &c); if (c) dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, 0), D2D1::Point2F(1, 0)), c.Get(), &shade); }
+            if (shade) { shade->SetStartPoint(D2D1::Point2F(A.stage ? -70.f : -1.f, 0)); shade->SetEndPoint(D2D1::Point2F(A.stage ? 24.f : 0.f, 0)); shade->SetOpacity(ga * .30f * clear_); dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), sheetShape(w, h)), nullptr); dc->FillRectangle(D2D1::RectF(-X0(), 0, w, h), shade.Get()); dc->PopLayer(); }
+        }
         if (A.panel && A.panel != shownPanel) { openedAt = GetTickCount64(); motion::set(CONTENT, 0); } if (A.panel) shownPanel = A.panel;
         float calm = motion::to(CALM, A.playing && A.hover == NONE && !A.panel && !A.writing && A.count <= 0 ? 1.f : 0.f, .7f), quiet = 1 - mix(.70f, 1.f, clear_) * calm;      // while the script runs and the pointer is elsewhere, the buttons step back
 
