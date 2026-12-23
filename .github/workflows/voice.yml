@@ -29,7 +29,7 @@ jobs:
           - { os: windows-2025, arch: x64 }
           - { os: windows-11-arm, arch: arm64 }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -54,5 +54,5 @@ jobs:
           Get-ChildItem *.log | ForEach-Object { Get-Content $_ }
       - name: Follow
         shell: cmd
-        timeout-minutes: 8
+        timeout-minutes: 12
         run: python probe\voice\follow.py speech

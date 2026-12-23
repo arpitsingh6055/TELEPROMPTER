@@ -23,8 +23,8 @@ static void drawArt(int n, bool big, D2D1_POINT_2F c, float size, float strength
 
 struct Palette { Rgb from, to, on, accLight, accDark; };      // the block from corner to corner, the text on it, and the accent in the script on light and on dark
 static const Palette PALETTES[5] = {
-    {{1, .843f, .369f, 1}, {.976f, .698f, .200f, 1}, {.165f, .110f, .020f, 1}, {.500f, .270f, 0, 1}, {1, .784f, .380f, 1}},
-    {{1, .616f, .541f, 1}, {.957f, .388f, .310f, 1}, {.200f, .030f, .024f, 1}, {.640f, .130f, .080f, 1}, {1, .670f, .610f, 1}},
+    {{1, .843f, .369f, 1}, {.976f, .698f, .200f, 1}, {.165f, .110f, .020f, 1}, {.460f, .245f, 0, 1}, {1, .784f, .380f, 1}},
+    {{1, .616f, .541f, 1}, {.957f, .388f, .310f, 1}, {.200f, .030f, .024f, 1}, {.600f, .110f, .066f, 1}, {1, .670f, .610f, 1}},
     {{.498f, .890f, .816f, 1}, {.130f, .722f, .643f, 1}, {.012f, .160f, .143f, 1}, {0, .360f, .305f, 1}, {.498f, .890f, .816f, 1}},
     {{.780f, .725f, 1, 1}, {.580f, .490f, .965f, 1}, {.080f, .040f, .240f, 1}, {.290f, .196f, .780f, 1}, {.780f, .735f, 1, 1}},
     {{1, .710f, .820f, 1}, {.945f, .460f, .640f, 1}, {.220f, .024f, .110f, 1}, {.600f, .070f, .335f, 1}, {1, .665f, .780f, 1}}};
@@ -73,7 +73,7 @@ static ComPtr<ID2D1LinearGradientBrush> blockBrush(const Palette& p, float h, fl
 static void drawStageLight(float h, float bottom) {      // the colour of the block spills a little onto the paper beside it
     static ComPtr<ID2D1RadialGradientBrush> b; static int version = -1; static ID2D1DeviceContext* of; Rgb c = T.fillB; const float x = STAGE * .10f, rx = 250, ry = 230, y = h - 150;
     if (!b || version != accVersion || of != dc.Get()) { version = accVersion; of = dc.Get(); D2D1_GRADIENT_STOP s[4]; const float at[] = {0, .35f, .7f, 1}, much[] = {1, .55f, .14f, 0}; for (int i = 0; i < 4; i++) { s[i] = {at[i], c}; s[i].color.a = much[i]; } ComPtr<ID2D1GradientStopCollection> g; dc->CreateGradientStopCollection(s, 4, &g); b.Reset(); if (g) dc->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties(D2D1::Point2F(x, y), D2D1::Point2F(0, 0), rx, ry), g.Get(), &b); }
-    if (!b) return; b->SetCenter(D2D1::Point2F(x, y)); b->SetOpacity(ga * mix(.26f, .40f, T.light)); dc->PushAxisAlignedClip(D2D1::RectF(-20, BAR, x + rx, h - 2), D2D1_ANTIALIAS_MODE_ALIASED); dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), rx, ry), b.Get()); dc->PopAxisAlignedClip(); (void)bottom;
+    if (!b) return; b->SetCenter(D2D1::Point2F(x, y)); b->SetOpacity(ga * mix(.26f, .40f, T.light)); dc->PushAxisAlignedClip(D2D1::RectF(-STAGE + 8, BAR, x + rx, h - 2), D2D1_ANTIALIAS_MODE_ALIASED); dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), rx, ry), b.Get()); dc->PopAxisAlignedClip(); (void)bottom;
 }
 static void drawTitle(const Scene& s, const Title& t, const Palette& p, float x, float y, float in, bool leaving) {      // each line is wiped on from the left, or away to the right
     auto line = [&](int i, float wide, float top, float tall, auto&& what) {
