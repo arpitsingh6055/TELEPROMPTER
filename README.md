@@ -8,6 +8,12 @@ Native Win32, Direct2D and DirectComposition. The window is a sheet of tinted gl
 
 ## The window
 
+- **The big button at the top** says who can see the window, and changes it.
+  - **Hidden** (green) is how it always starts: you see the window, and screen shares, recordings and screenshots do not. Green means that the app has just looked for itself in a real capture and was not there.
+  - **Normal** (amber, with an amber edge around the whole window) makes it an ordinary window: on the taskbar, in Alt+Tab, and visible to everybody. If a call is on, a recorder is open, something is full screen or your script is running, it asks for a second press.
+  - While it is Normal it goes back to Hidden by itself when an app starts using your microphone or camera, OBS or another recorder opens, a slide show or another full-screen app starts, a second screen is connected, or the PC is locked. It looks twice a second. It never opens itself.
+  - Windows does not tell apps that a screen is being shared, so a share without any of these signs is not noticed. Press Hidden before you share.
+  - When your screen starts to be duplicated to a projector, the hidden window leaves the screen, because a projector shows everything. It is back when the duplication ends; Ctrl+Alt+H brings it back sooner, without the script.
 - **Top left:** close, hide, and small or full size, as on a Mac. Hidden is not closed: Ctrl+Alt+H brings it back.
 - **Top:** Script, Write, Text, Look and Speed. Each opens its panel under the bar, and closes it again. On the right are the camera button (park under the webcam), the lock and the settings.
 - **Bottom:** the player. Back to the start, previous section, play, next section, and the microphone check. The line above it is the whole script, split at your section titles: press or drag it to go anywhere.
@@ -70,7 +76,7 @@ When most of the script is points, it does not scroll by itself: Ctrl+Alt+Down g
     - Start reading another paragraph that you can see and it goes there. It never goes beyond what is on the screen. Scroll yourself, and it goes on from there.
     - It understands English, with many accents, and evens out a quiet microphone. In another language the script scrolls while you speak. The recognizer is inside the program and runs on this PC: audio is never stored or sent. Use a headset if other people in the call come out of your speakers.
 - **Script, PowerPoint** loads the speaker notes of the open deck and jumps to the notes of the slide you are on. Scrolling waits at the end of each slide's notes. Edits to the notes show up by themselves.
-- **Settings:** float over your slides, a small strip, or a normal window with a taskbar button; always on top; shortcuts on or off; pause when you switch windows; and a log for a problem report, which holds none of your words and stays on this PC.
+- **Settings:** float over your slides, a small strip, or a window with a taskbar button; always on top; shortcuts on or off; pause when you switch windows; and a log for a problem report, which holds none of your words and stays on this PC.
 - A locked or hidden window always keeps its own shortcut, also when shortcuts are off. If another app has taken that shortcut, the window does not lock or hide.
 - Click any line to continue from there.
 - The dot at the bottom left is live: green means the app looked for itself in a real screen capture and was not there. If it ever finds itself, it blanks the script and turns red.
@@ -90,7 +96,7 @@ When most of the script is points, it does not scroll by itself: Ctrl+Alt+Down g
 | Ctrl+Alt+C | Park under the camera |
 | Ctrl+Alt+R | Back to the start, clear the timer |
 
-There is no switch, button or setting that lets captures see the window.
+Only the Normal button at the top lets captures see the window, and it is off every time the app starts.
 
 Needs Windows 10 version 2004 or later. On anything older the app keeps the script blank instead of showing it unprotected.
 

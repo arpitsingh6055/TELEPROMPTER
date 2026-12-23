@@ -16,7 +16,8 @@ static ID2D1Bitmap1* art(int n, bool big) {
         || FAILED(c->Initialize(frame.Get(), premultiplied, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) return nullptr;
     dc->CreateBitmapFromWicBitmap(c.Get(), nullptr, &b); return b.Get();
 }
-static void dropArt() { for (auto& p : D.pics) p.second.b.Reset(); for (auto& b : artBig) b.Reset(); for (auto& b : artSmall) b.Reset(); memset(artTried, 0, sizeof artTried); }
+static ComPtr<ID2D1RadialGradientBrush> spill;      // the light beside the block
+static void dropArt() { spill.Reset(); for (auto& p : D.pics) p.second.b.Reset(); for (auto& b : artBig) b.Reset(); for (auto& b : artSmall) b.Reset(); memset(artTried, 0, sizeof artTried); }
 static int deckSlide();
 static ID2D1Bitmap1* slidePicture(int slide) {      // the slide as PowerPoint draws it
     if (slide < 1 || slide > (int)D.cards.size()) return nullptr; auto f = D.pics.find(D.cards[slide - 1].id); if (f == D.pics.end()) return nullptr; auto& p = f->second;
@@ -83,9 +84,9 @@ static ComPtr<ID2D1LinearGradientBrush> blockBrush(const Palette& p, float h, fl
     if (c) dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(-x0, 0), D2D1::Point2F(-x0 * .25f, h)), c.Get(), &b); if (b) b->SetOpacity(ga); return b;
 }
 static void drawStageLight(float h, float bottom) {      // the colour of the block spills a little onto the paper beside it
-    static ComPtr<ID2D1RadialGradientBrush> b; static int version = -1; static ID2D1DeviceContext* of; Rgb c = T.fillB; const float x = STAGE * .10f, rx = 250, ry = 230, y = h - 150;
-    if (!b || version != accVersion || of != dc.Get()) { version = accVersion; of = dc.Get(); D2D1_GRADIENT_STOP s[4]; const float at[] = {0, .35f, .7f, 1}, much[] = {1, .55f, .14f, 0}; for (int i = 0; i < 4; i++) { s[i] = {at[i], c}; s[i].color.a = much[i]; } ComPtr<ID2D1GradientStopCollection> g; dc->CreateGradientStopCollection(s, 4, &g); b.Reset(); if (g) dc->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties(D2D1::Point2F(x, y), D2D1::Point2F(0, 0), rx, ry), g.Get(), &b); }
-    if (!b) return; b->SetCenter(D2D1::Point2F(x, y)); b->SetOpacity(ga * mix(.26f, .40f, T.light)); dc->PushAxisAlignedClip(D2D1::RectF(-STAGE + 8, BAR, x + rx, h - 2), D2D1_ANTIALIAS_MODE_ALIASED); dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), rx, ry), b.Get()); dc->PopAxisAlignedClip(); (void)bottom;
+    auto& b = spill; static int version = -1; Rgb c = T.fillB; const float x = STAGE * .10f, rx = 250, ry = 230, y = h - 150;
+    if (!b || version != accVersion) { version = accVersion; D2D1_GRADIENT_STOP s[4]; const float at[] = {0, .35f, .7f, 1}, much[] = {1, .55f, .14f, 0}; for (int i = 0; i < 4; i++) { s[i] = {at[i], c}; s[i].color.a = much[i]; } ComPtr<ID2D1GradientStopCollection> g; dc->CreateGradientStopCollection(s, 4, &g); b.Reset(); if (g) dc->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties(D2D1::Point2F(x, y), D2D1::Point2F(0, 0), rx, ry), g.Get(), &b); }
+    if (!b) return; b->SetCenter(D2D1::Point2F(x, y)); b->SetOpacity(ga * mix(.26f, .40f, T.light)); dc->PushAxisAlignedClip(D2D1::RectF(-STAGE + 8, barEnd(), x + rx, h - 2), D2D1_ANTIALIAS_MODE_ALIASED); dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), rx, ry), b.Get()); dc->PopAxisAlignedClip(); (void)bottom;
 }
 static void drawTitle(const Scene& s, const Title& t, const Palette& p, float x, float y, float in, bool leaving) {      // each line is wiped on from the left, or away to the right
     auto line = [&](int i, float wide, float top, float tall, auto&& what) {

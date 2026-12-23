@@ -6,17 +6,20 @@ on:
 permissions:
   contents: write
 env:
-  TAG: rc1-preview8
+  TAG: rc1-preview9
   GH_TOKEN: ${{ github.token }}
 jobs:
   publish:
     runs-on: windows-2025
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Build
         shell: cmd
-        run: package\compile.cmd x64
+        run: |
+          call package\compile.cmd x64 /DCAPTURE_CONTROL || exit /b 1
+          mkdir out && move x64\teleprompter.exe out\teleprompter-test.exe || exit /b 1
+          call package\compile.cmd x64 || exit /b 1
       - name: It starts and stays open
         shell: pwsh
         run: |
@@ -25,4 +28,4 @@ jobs:
         shell: bash
         run: |
           sum=$(sha256sum x64/teleprompter.exe | cut -d' ' -f1); echo "$sum $(stat -c %s x64/teleprompter.exe)"
-          gh release create "$TAG" x64/teleprompter.exe -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Preview $TAG" --notes "Preview for 64-bit Windows, not signed. SHA-256: $sum"
+          gh release create "$TAG" x64/teleprompter.exe out/teleprompter-test.exe -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Preview $TAG" --notes "Preview for 64-bit Windows, not signed. SHA-256: $sum. teleprompter-test.exe is only for tests: it can be made visible to cameras."
