@@ -30,5 +30,17 @@ for name,c in th.items():
                     for k,v in t.items(): worst[k]=min(worst.get(k,99),v)
         w=sorted(worst.items(),key=lambda x:x[1]); print(f'{name:9}{alpha}', '  '.join(f'{k} {v:.1f}' for k,v in w[:5])); lowest=min(lowest,w[0][1])
     print('          on the coloured button',round(min(cr(on[:3],fa[:3]),cr(on[:3],fb[:3])),1))
+# the coloured sections: headings in the colour of the section, and words on the coloured block
+stage=(Path(__file__).resolve().parents[2] / 'app' / 'stage.h').read_text(encoding='utf-8'); k=stage.index('PALETTES[5] = {'); found=0
+for l in stage[k:].split('\n')[1:6]:
+    a,b,on,dark,bright=cols(l); found+=1; worst=99
+    for name,c in th.items():
+        top,low,ga,gb=c[:4]; light=c[-1]; head=dark if light else bright
+        for alpha in (.80,.86):
+            for page in ((1,1,1),(0,0,0)):
+                for base,g in ((top,ga),(low,gb),(top,gb),(low,ga)):
+                    for ge in (0,g[3]): worst=min(worst,cr(head[:3],over(g[:3],over(base[:3],page,alpha),ge)))
+    block=min(cr(over(on[:3],q[:3],.85),q[:3]) for q in (a,b)); print(f'section {found}: heading {worst:.1f}, on the block {block:.1f}'); lowest=min(lowest,worst,block)
+assert found==5
 print('lowest', round(lowest, 2), 'PASS' if lowest >= 4.5 else 'FAIL')
 sys.exit(lowest < 4.5)

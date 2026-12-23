@@ -81,7 +81,7 @@ struct Tint { const wchar_t* name; Rgb onDark, onLight; };
 static const Tint INKS[5] = {{L"White", {1, 1, 1, 1}, {.07f, .07f, .10f, 1}}, {L"Yellow", {1, .93f, .55f, 1}, {.33f, .22f, 0, 1}}, {L"Mint", {.66f, .97f, .80f, 1}, {.01f, .28f, .16f, 1}}, {L"Sky", {.66f, .84f, 1, 1}, {.03f, .20f, .50f, 1}}, {L"Pink", {1, .84f, .89f, 1}, {.50f, .05f, .23f, 1}}};
 struct Theme { const wchar_t* name; Rgb top, low, glowA, glowB, acc, fillA, fillB, onFill, dot; float light; };      // dot: how it is shown in the Look panel
 static const Theme THEMES[5] = {
-    {L"Graphite", {.100f, .100f, .122f, 1}, {.072f, .072f, .090f, 1}, {.300f, .300f, .400f, .22f}, {.250f, .220f, .260f, .18f}, {1, .78f, .38f, 1}, {1, .84f, .52f, 1}, {1, .62f, .32f, 1}, {.13f, .07f, .02f, 1}, {.24f, .25f, .34f, 1}, 0},
+    {L"Graphite", {.100f, .100f, .122f, 1}, {.072f, .072f, .090f, 1}, {.220f, .220f, .295f, .20f}, {.250f, .220f, .260f, .18f}, {1, .78f, .38f, 1}, {1, .84f, .52f, 1}, {1, .62f, .32f, 1}, {.13f, .07f, .02f, 1}, {.24f, .25f, .34f, 1}, 0},
     {L"Black", {0, 0, 0, 1}, {0, 0, 0, 1}, {.06f, .06f, .07f, .40f}, {.05f, .05f, .06f, .30f}, {1, .78f, .38f, 1}, {1, .84f, .52f, 1}, {1, .66f, .30f, 1}, {.13f, .07f, .02f, 1}, {0, 0, 0, 1}, 0},
     {L"Ocean", {.022f, .085f, .155f, 1}, {.012f, .032f, .095f, 1}, {.020f, .285f, .330f, .60f}, {.185f, .140f, .500f, .55f}, {.52f, .93f, .89f, 1}, {.60f, .97f, .90f, 1}, {.20f, .68f, .88f, 1}, {.01f, .10f, .14f, 1}, {.10f, .46f, .60f, 1}, 0},
     {L"Sakura", {.165f, .042f, .088f, 1}, {.095f, .022f, .060f, 1}, {.460f, .130f, .230f, .55f}, {.400f, .070f, .210f, .50f}, {1, .76f, .82f, 1}, {1, .72f, .78f, 1}, {.98f, .40f, .54f, 1}, {.17f, .02f, .06f, 1}, {.80f, .32f, .46f, 1}, 0},
@@ -429,12 +429,17 @@ static void checkDisplays() {
 // ---------- following the voice ----------
 // The microphone is read only while this is on. Nothing is stored or sent. With the recognizer that ships with Windows the
 // script follows the words; without one, or in a language it does not know, it moves while somebody speaks.
-static std::atomic<bool> speaking{false}, listening{false}; static std::atomic<float> micLevel{-100}; static std::atomic<int> micRun{0}, scriptRun{0}; static voice::SpeechGate testGate;
-static std::mutex wordLock; static std::vector<std::wstring> wordList;      // the words of the script, for the listening thread
+static std::atomic<bool> speaking{false}, listening{false}; static std::atomic<float> micLevel{-100}; static std::atomic<int> micRun{0}, scriptRun{0}, viewRun{0}; static voice::SpeechGate testGate;
+static std::mutex wordLock; static std::vector<std::wstring> wordList;      // the words in view and a little more, for the listening thread
 #ifdef CAPTURE_CONTROL
 static std::atomic<bool> testGo{false}; static std::atomic<ULONGLONG> testStart{0};
 #endif
-static struct { voice::Follower f; std::vector<UINT32> pos; std::vector<float> y; float line = 0, self = 0, rate = 2, since = 0, quiet = 0; int from = 0, said = 0, skip = 0; } V;      // self: where following put the script last; since: seconds of speech after the last known place
+static struct { voice::Follower f; std::vector<UINT32> pos; std::vector<float> y; float line = 0, self = 0, rate = 2, since = 0, quiet = 0; int said = 0, skip = 0, given = 0, givenTo = 0; bool english = true; std::wstring heard; } V;      // self: where following put the script last; since: seconds of speech after the last known place; given: the words that the recognizer listens for
+static bool readable(const std::vector<std::wstring>& w) {      // the recognizer knows English. In another language the script moves while somebody speaks
+    static const std::wstring COMMON = L" the and to of a in is we you i for it on that this with our are be was were will your my have has not at by from as "; int common = 0, other = 0;
+    for (auto& x : w) { if (COMMON.find(L' ' + x + L' ') != std::wstring::npos) common++; if (std::any_of(x.begin(), x.end(), [](wchar_t c) { return c > 0x24F; })) other++; }
+    return w.empty() || (other * 3 < (int)w.size() && (w.size() < 60 || common * 20 >= (int)w.size()));
+}
 
 static float slideEnd();
 static void collectWords() {      // titles and cues are not read out, so they are not listened for
@@ -445,7 +450,7 @@ static void collectWords() {      // titles and cues are not read out, so they a
         UINT32 e = i; while (e < A.text.size() && !voice::between(A.text[e])) e++;
         std::wstring t = voice::plain(A.text.substr(i, e - i)); if (!t.empty()) { w.push_back(t); V.pos.push_back(i); } i = std::max(e, i + 1);
     }
-    { std::lock_guard<std::mutex> l(wordLock); wordList = w; } V.f.reset(std::move(w)); V.self = -1; V.rate = A.wpm / 60; V.since = V.quiet = 0; V.said = V.skip = 0; scriptRun++;
+    V.english = readable(w); V.f.reset(std::move(w)); V.given = V.givenTo = 0; V.heard.clear(); V.self = -1; V.rate = A.wpm / 60; V.since = V.quiet = 0; V.said = V.skip = 0; scriptRun++;
 }
 static void listenThread(int run, HWND h, ComPtr<voice::Pipe> pipe) {
 #ifdef CAPTURE_CONTROL
@@ -453,10 +458,10 @@ static void listenThread(int run, HWND h, ComPtr<voice::Pipe> pipe) {
 #endif
     if (!A.allowSpeech) { A.log.record("info", "speech", "On-device SAPI speech recognition disabled by configuration; using loudness gate"); return; }
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    { voice::Listener l; int seen = -1; HRESULT startHr = l.start(pipe.Get());
+    { voice::Listener l; int seen = -1, view = -1; HRESULT startHr = l.start(pipe.Get());
       if (FAILED(startHr)) { A.log.record("warning", "speech", "SAPI recognizer unavailable; falling back to loudness gate", 0, startHr); }
       else for (bool on = true; on && micRun == run;) {
-        if (int now = scriptRun; now != seen) { std::vector<std::wstring> w; { std::lock_guard<std::mutex> g(wordLock); w = wordList; } bool ok = !w.empty() && SUCCEEDED(l.listenFor(w)); seen = now; if (micRun == run) listening = ok; }
+        if (int now = scriptRun, part = viewRun; now != seen || part != view) { std::vector<std::wstring> w; { std::lock_guard<std::mutex> g(wordLock); w = wordList; } bool ok = !w.empty() && SUCCEEDED(l.listenFor(w)); seen = now; view = part; if (micRun == run) listening = ok; }
         on = l.poll(50, [&](const voice::Heard& x) { auto m = new voice::Heard(x); if (!PostMessageW(h, WM_APP + 14, MAKEWPARAM(run, seen), (LPARAM)m)) delete m; }); if (on && listening && micRun == run) l.wake(speaking);
     } if (micRun == run) listening = false; }
     CoUninitialize();
@@ -502,8 +507,8 @@ static HRESULT record(int run, const std::wstring& id, const std::function<void(
 }
 static void micThread(int run, HWND h, bool words) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED); ComPtr<voice::Pipe> pipe; if (words) { pipe.Attach(new voice::Pipe); std::thread(listenThread, run, h, pipe).detach(); }
-    voice::SpeechGate gate; short block[voice::RATE / 50]; int n = 0;
-    auto take = [&](const short* d, UINT32 frames) { for (UINT32 i = 0; i < frames; i++) { block[n++] = d ? d[i] : 0; if (n == voice::RATE / 50) { n = 0; if (micRun != run) return; speaking = heardBlock(gate, block); micLevel = gate.level; if (pipe) pipe->write(block, voice::RATE / 50); } } };
+    voice::SpeechGate gate; voice::Leveller level; short block[voice::RATE / 50]; int n = 0;
+    auto take = [&](const short* d, UINT32 frames) { for (UINT32 i = 0; i < frames; i++) { block[n++] = d ? d[i] : 0; if (n == voice::RATE / 50) { n = 0; if (micRun != run) return; speaking = heardBlock(gate, block); micLevel = gate.level; if (pipe) { level.feed(block, voice::RATE / 50, speaking); pipe->write(block, voice::RATE / 50); } } } };
 #ifdef CAPTURE_CONTROL
     wchar_t file[MAX_PATH]; if (GetEnvironmentVariableW(L"TELEPROMPTER_WAV", file, MAX_PATH)) {      // the tests play a recording in place of the microphone
         std::vector<short> x; if (FILE* f = _wfopen(file, L"rb")) { short b[4096]; size_t k; fseek(f, 44, SEEK_SET); while ((k = fread(b, 2, 4096, f)) > 0) x.insert(x.end(), b, b + k); fclose(f); }
@@ -515,7 +520,7 @@ static void micThread(int run, HWND h, bool words) {
     bool worked = false; ULONGLONG lost = 0;
     while (micRun == run) {
         std::wstring id; bool ready; { std::lock_guard<std::mutex> l(micLock); id = mics.target; ready = micReady == run; } if (!ready) { Sleep(10); continue; }
-        HRESULT hr = id.empty() ? NO_MIC : record(run, id, take, [&] { meter.reset(); gate = voice::SpeechGate(); n = 0; worked = true; lost = 0; micError = S_OK; });
+        HRESULT hr = id.empty() ? NO_MIC : record(run, id, take, [&] { meter.reset(); gate = voice::SpeechGate(); level = voice::Leveller(); n = 0; worked = true; lost = 0; micError = S_OK; });
         if (micRun != run) break;
         speaking = false; if (SUCCEEDED(hr)) { micError = S_FALSE; continue; }      // another microphone was picked
         micError = hr; ULONGLONG now = GetTickCount64(); if (!lost) lost = now;
@@ -533,7 +538,7 @@ static void startMic() {      // or stop it, when nothing needs it
     if (A.test && GetEnvironmentVariableW(L"TELEPROMPTER_NOMIC", nullptr, 0)) { micError = S_OK; return; }
     std::thread(watchMics, run).detach(); std::thread(micThread, run, A.h, A.voice).detach();
 }
-static void setVoice(bool on) { A.voice = on; if (on) collectWords(); startMic(); toast(on ? L"The script follows while you speak" : L"Steady scrolling"); }
+static void setVoice(bool on) { A.voice = on; if (on) collectWords(); startMic(); toast(!on ? L"Steady scrolling" : A.playing ? L"Read any line you can see, and the script follows" : L"Press play, then read any line you can see"); }
 static void setMeter(bool on) { if (on == A.meter) return; bool was = micOn(); A.meter = on; if (micOn() != was) startMic(); if (!on && A.panel == MIC) A.panel = NONE; save(); A.dirty = true; }
 static void pickMic(int i) { std::wstring id; { std::lock_guard<std::mutex> l(micLock); if (i > (int)mics.all.size()) return; if (i) id = mics.all[i - 1].id; micChosen = id; mic::choose(mics, id); } A.micId = id; micNudge = true; save(); A.dirty = true; }
 
@@ -594,9 +599,9 @@ static void syncDiagSnapshot() {
     A.log.updateSnapshot(s);
 }
 
-// Words lead once they have been recognized a few times. Until then a short silence of matches is taken for a voice or a
-// language that the recognizer does not get, and loudness leads.
-static bool byWords() { return A.voice && listening && !V.pos.empty() && (V.f.hits >= 3 || V.since < (V.f.hits ? 8 : 4)); }
+// With a recognizer the words lead, and only the words: when nothing that can be seen fits what is said, the script stays where
+// it is. Without one, or in a language that it does not know, the script moves while somebody speaks.
+static bool byWords() { return A.voice && listening && !V.pos.empty() && V.english; }
 static void wordRows() {      // where each word is, going down evenly within a line so that the script glides and does not jump
     size_t n = V.pos.size(); if (V.y.size() == n) return; V.y.resize(n); for (size_t i = 0; i < n; i++) V.y[i] = posY(V.pos[i]); V.line = A.size * 1.42f;
     for (size_t a = 0, b; a < n; a = b) { for (b = a + 1; b < n && std::fabs(V.y[b] - V.y[a]) < 1; b++) {} float top = V.y[a]; for (size_t k = a; k < b; k++) V.y[k] = top + V.line * (k - a) / (b - a); }
@@ -605,23 +610,34 @@ static int wordAtTop() { wordRows(); return (int)(std::upper_bound(V.y.begin(), 
 static std::vector<std::pair<float, int>> chapters; static bool chaptersRead = false;      // where each section starts, as a part of the whole
 static void rowsChanged() { V.y.clear(); chaptersRead = false; }
 static void takePlace() {      // after a click, a shortcut or a new slide, go on from there and forget the words said before
-    wordRows(); if (std::fabs(A.target - V.self) <= 1) return; V.f.at = (int)(std::lower_bound(V.y.begin(), V.y.end(), A.target - 1) - V.y.begin()); V.self = A.target; V.since = 0; V.skip = V.said;
+    wordRows(); if (std::fabs(A.target - V.self) <= 1) return; V.f.moveTo((int)(std::lower_bound(V.y.begin(), V.y.end(), A.target - 1) - V.y.begin())); V.self = A.target; V.since = 0; V.skip = V.said;
+}
+static std::pair<int, int> inView() {      // the words that can be seen now. Somebody who reads looks no further than that
+    const float up = A.textY - A.area.top, down = A.area.bottom - A.textY; const int n = (int)V.y.size(); auto row = [](float y) { return (int)(std::lower_bound(V.y.begin(), V.y.end(), y) - V.y.begin()); };
+    int from = row(A.scroll - up + V.line * .3f), to = row(A.scroll + down - V.line * .6f); from = std::min(from, V.f.at); to = std::min(n, std::max(to, V.f.at + 12));      // a low window shows a line or two; the next words always count
+    if (A.slides && A.slide) { auto in = [](size_t s) { return s < A.sections.size() ? (int)(std::lower_bound(V.pos.begin(), V.pos.end(), A.sections[s].pos) - V.pos.begin()) : (int)V.pos.size(); }; from = std::max(from, in(A.slide - 1)); to = std::min(to, in(A.slide)); }
+    return {from, std::max(from, to)};
+}
+static void giveWords(bool pause) {      // tells the recognizer which words to expect: the ones in view, and enough beyond them that it need not be told at every line
+    if (V.pos.empty()) return; wordRows(); auto v = inView(); const int n = (int)V.pos.size(), seen = v.second - v.first;
+    if (V.givenTo && v.first >= V.given && v.second <= V.givenTo && !(pause && v.first - V.given > 60)) return;
+    V.given = std::max(0, v.first - 12); V.givenTo = std::min(n, v.second + std::max(40, seen / 2)); { std::lock_guard<std::mutex> l(wordLock); wordList.assign(V.f.words.begin() + V.given, V.f.words.begin() + V.givenTo); } viewRun++;
 }
 static void onHeard(const voice::Heard& all) {
     voice::Heard h = all; int n = (int)h.words.size(); if (n < V.skip) V.skip = 0; h.words.erase(h.words.begin(), h.words.begin() + V.skip); V.said = h.final ? 0 : n; if (h.final) V.skip = 0;
-    if (!A.voice || !A.playing || A.count > 0 || V.pos.empty()) return; takePlace(); int from = 0, to = (int)V.pos.size(), was = V.f.at;
-    if (A.slides && A.slide) { auto in = [](size_t s) { return s < A.sections.size() ? (int)(std::lower_bound(V.pos.begin(), V.pos.end(), A.sections[s].pos) - V.pos.begin()) : (int)V.pos.size(); }; from = in(A.slide - 1); to = in(A.slide); }
-    if (!V.f.hear(h, from, to) || V.f.at == was) return;
-    int d = V.f.at - was; if (d > 0 && d <= 25 && V.since > .3f) V.rate += (std::clamp(d / V.since, 1.f, 5.f) - V.rate) * std::min(.5f, d * .06f); V.since = 0; V.quiet = 0; A.dirty = true;
+    if (!h.words.empty()) { V.heard.clear(); for (size_t i = h.words.size() - std::min<size_t>(6, h.words.size()); i < h.words.size(); i++) V.heard += (V.heard.empty() ? L"" : L" ") + h.words[i]; }
+    if (!A.voice || !A.playing || A.count > 0 || V.pos.empty()) return; takePlace(); const int was = V.f.at; auto v = inView(); const bool found = V.f.hear(h, v.first, v.second); giveWords(h.final); if (!found) return;
+    int d = V.f.at - was; if (d > 0 && d <= 10 && V.since > .3f) V.rate += (std::clamp(d / V.since, 1.f, 5.f) - V.rate) * std::min(.5f, d * .06f); V.since = 0; V.quiet = 0; A.dirty = true;
 }
 static void followWords(float dt) {
-    takePlace(); if (speaking) { V.since += dt; V.quiet = 0; } else V.quiet += dt; if (!V.f.hits) return;
-    float to = V.f.at + std::min(6.f, V.rate * std::min(V.since + (speaking ? .4f : 0), 2.5f)); int n = (int)V.y.size(), i = std::min((int)to, n - 1); float y;
+    takePlace(); giveWords(false); if (speaking) { V.since += dt; V.quiet = 0; } else V.quiet += dt; if (!V.f.hits) return;
+    float to = V.f.at + std::min(4.f, V.rate * std::min(V.since + (speaking ? .4f : 0), 1.6f)); int n = (int)V.y.size(), i = std::min((int)to, n - 1); float y;
     if (A.byPoint) { y = 0; UINT32 p = V.pos[std::clamp(V.f.at - 1, 0, n - 1)]; for (auto s : A.stops) if (s <= p) y = posY(s); }
     else { float a = V.y[i], b = i + 1 < n ? V.y[i + 1] : a + V.line; y = a + (b - a) * std::min(1.f, to - i); }
-    y = std::min(y, slideEnd()); if (y > A.target || A.target - y > V.line * 1.5f) { A.target += (y - A.target) * (1 - std::exp(-dt * (std::fabs(y - A.target) > V.line * 2 ? 8 : 4))); A.dirty = true; } V.self = A.target;
+    y = std::min(y, slideEnd()); if (y > A.target || A.target - y > V.line * 1.5f) { A.target += (y - A.target) * (1 - std::exp(-dt * (std::fabs(y - A.target) > V.line * 2 ? 6 : 4))); A.dirty = true; } V.self = A.target;
     if (V.f.at >= n && V.quiet > 1.5f && !A.slides) { A.target = A.layoutH; A.playing = false; A.dirty = true; }
 }
+static bool offScript() { return V.since > 2.5f; }
 
 // ---------- PowerPoint notes ----------
 // PowerPoint is only read, and only on a worker thread, so a busy PowerPoint can never freeze the script.
@@ -748,7 +764,7 @@ static void scrollBy(float d) { A.target = std::clamp(A.target + d, 0.f, A.layou
 static float posY(UINT32 pos) { if (!script) return 0; FLOAT x, y; DWRITE_HIT_TEST_METRICS m; script->HitTestTextPosition(pos, FALSE, &x, &y, &m); return y; }
 static void jump(int dir) {
     if (A.sections.empty()) return; float best = dir > 0 ? A.layoutH : 0; 
-    for (auto& s : A.sections) { float y = posY(s.pos); if (dir > 0 && y > A.target + 2) { best = y; break; } if (dir < 0 && y < A.target - 2) best = y; } A.target = best; A.dirty = true;
+    for (auto& s : A.sections) { float y = posY(s.pos); if (dir > 0 && y > A.target + A.size * .6f) { best = y; break; } if (dir < 0 && y < A.target - 2) best = y; } A.target = best; A.dirty = true;
 }
 static void step(int dir) {      // to the next or previous point or heading
     float best = dir > 0 ? A.layoutH : 0; for (auto p : A.stops) { float y = posY(p); if (dir > 0 && y > A.target + 2) { best = y; break; } if (dir < 0 && y < A.target - 2) best = y; } A.target = best; A.dirty = true;
@@ -805,7 +821,7 @@ static Slide sliderAt(int row) {      // each panel has one or two sliders, then
     if (A.panel == SPEED && row < 2) return row ? Slide{L"Talk length", &A.length, 0, LENGTH_MAX} : Slide{L"Speed", &A.wpm, WPM_MIN, WPM_MAX};
     return {nullptr, nullptr, 0, 1};
 }
-static const float CARD = 60;
+static const float CARD = 70;
 static float footNow() { return A.locked || A.writing ? FOOT : A.stage ? DOCK_BIG : DOCK; }
 static float rowY(int i) { return PT + ROW * i + ROW / 2; }
 static int panelRows() { return A.panel == FONT || A.panel == SPEED ? 3 : A.panel == OPACITY ? 2 : A.panel == SETTINGS ? 4 : 0; }
@@ -877,7 +893,7 @@ static const wchar_t* hintText(Id id) {
     case RESET: return L"Back to the start and clear the timer   Ctrl+Alt+R"; case WRITE: return L"Type your speaking points   Ctrl+Alt+W"; case DONE: return L"Back to reading   Esc"; case HEADING: return L"Make this line a section title"; case BULLET: return L"Make this line a speaking point"; case CUE: return L"Add a note to yourself. It is not counted as spoken"; case FRESH: return L"Start a new script. Undo brings this one back";
     case UNDO: return L"Undo   Ctrl+Z"; case REDO: return L"Redo   Ctrl+Y"; case TALK: return L"Opening, three points, close"; case REPORT: return L"Question, finding, evidence, recommendation, next step"; case DECK: return L"One place to write for each slide of the open deck"; case MIC: return micOn() ? L"Choose the microphone   Ctrl+Alt+M turns this on and off" : L"See if your microphone hears you   Ctrl+Alt+M"; case MICOFF: return L"Stop listening to the microphone";
     case SCRIPT: return L"Choose what to read: PowerPoint, a document, copied text or your own points"; case SETTINGS: return L"Window, shortcuts and problem report"; case OPENFILE: return L"Pick one of your newest documents"; case FONT: return L"Size, margins and alignment"; case OPACITY: return L"Colours, background, mirror and flip"; case SPEED: return L"Speed, talk length, follow my voice and countdown";
-    case MIRROR: return L"Left to right, for a glass teleprompter"; case FLIP: return L"Upside down, for a glass teleprompter"; case VOICE: return L"Scrolls with the words you say. Audio stays on this PC and is never stored   Ctrl+Alt+V"; case SLIDES: return A.slides ? L"Go back to your own script   Ctrl+Alt+N" : L"Shows the notes of the slide you are on   Ctrl+Alt+N"; case CDOWN: return L"Count 3, 2, 1 before the script starts";
+    case MIRROR: return L"Left to right, for a glass teleprompter"; case FLIP: return L"Upside down, for a glass teleprompter"; case VOICE: return L"Read any line you can see and the script follows. Talk freely and it waits. Audio stays on this PC   Ctrl+Alt+V"; case SLIDES: return A.slides ? L"Go back to your own script   Ctrl+Alt+N" : L"Shows the notes of the slide you are on   Ctrl+Alt+N"; case CDOWN: return L"Count 3, 2, 1 before the script starts";
     case MODE0: return L"For slides and calls: floats above them and leaves them the keyboard"; case MODE0 + 1: return L"Like other apps: has a taskbar button, and Space plays"; case MODE2: return L"A low strip that covers less of your slides"; case TOPMOST: return L"Other windows cannot cover this one"; case HOTKEYS: return L"The Ctrl+Alt keys listed below, from any app"; case FOCUSPAUSE: return L"Stops when another window gets the keyboard"; case DIAGLOG: return L"Notes what the app does, without your words. Stays on this PC"; case DIAGEXP: return L"Saves the log as files that you can send to support"; case DIAGCLEAR: return L"Deletes the log and the saved reports";
     case PLAY: return L"Play or pause   Ctrl+Alt+Space"; case BODY: return A.playing ? nullptr : L"Click a line to continue from there"; case PASTE: return A.writing ? L"Paste here   Ctrl+V" : L"Use the copied text as the script"; case SNAP: return L"Park under the camera   Ctrl+Alt+C"; case LOCK: return L"Let clicks pass through   Ctrl+Alt+L";
     case HIDE: return L"Hide or show this window   Ctrl+Alt+H"; case CLOSE: return L"Close the teleprompter"; case PREV: return A.byPoint ? L"Previous point   Ctrl+Alt+Up" : A.sections.size() > 1 ? L"Previous section   Ctrl+Alt+Page Up" : L"Back a few lines"; case NEXT: return A.byPoint ? L"Next point   Ctrl+Alt+Down" : A.sections.size() > 1 ? L"Next section   Ctrl+Alt+Page Down" : L"On a few lines"; case ZOOM: return A.mode == compat::MODE_COMPACT_BAR ? L"Back to the full size" : L"Small: a low strip over your slides"; case PAPER4: return THEMES[4].name;
@@ -956,7 +972,7 @@ static float ga = 1;      // everything is drawn this much there: for fading a p
 static D2D1::Matrix3x2F world = D2D1::Matrix3x2F::Identity();
 static ComPtr<ID2D1LinearGradientBrush> fillBr; static ComPtr<ID2D1RadialGradientBrush> glowBr, lightBr; static ComPtr<ID2D1Bitmap1> pane; static ComPtr<ID2D1BitmapBrush> noise; static ComPtr<ID2D1StrokeStyle> roundLine;
 static int brushVersion = 0; static struct { float w, h, alpha; UINT dpi; int version; } paneIs{};
-enum Key { APPEAR = 1, CONTENT = 3, TOP_, CALM, HUD_, TIP_, LIGHTS, NEAR_, SEEKING, GEAR, SPIN = SPIN_KEY, MORPH, PICK, LINE_, TABS = 20, MODES = 30, ALIGNS = 40, WRITES = 50, HEAT = 1000, PRESS = 2000, FLIPPED = 3000, VALUE = 4000, RING = 5000 };
+enum Key { APPEAR = 1, CONTENT = 3, TOP_, CALM, HUD_, TIP_, LIGHTS, NEAR_, SEEKING, GEAR, SPIN = SPIN_KEY, MORPH, PICK, LINE_, SPOKEN, SPOKEN_ON, TABS = 20, MODES = 30, ALIGNS = 40, WRITES = 50, HEAT = 1000, PRESS = 2000, FLIPPED = 3000, VALUE = 4000, RING = 5000 };
 
 static float mix(float a, float b, float t) { return a + (b - a) * t; }
 static Rgb mix(Rgb a, Rgb b, float t) { return {mix(a.r, b.r, t), mix(a.g, b.g, t), mix(a.b, b.b, t), mix(a.a, b.a, t)}; }
@@ -964,8 +980,9 @@ static bool blendTheme() {      // a new theme flows in, colour by colour
     const Theme& to = THEMES[A.paperId]; if (!themeSet || !motion::on) { bool same = themeSet && T.name == to.name; T = to; themeSet = true; if (!same) themeVersion++; return false; }
     if (T.name == to.name) return false;
     float k = 1 - std::exp(-motion::dt * 11), far_ = 0; Rgb *a[] = {&T.top, &T.low, &T.glowA, &T.glowB, &T.acc, &T.fillA, &T.fillB, &T.onFill}; const Rgb* b[] = {&to.top, &to.low, &to.glowA, &to.glowB, &to.acc, &to.fillA, &to.fillB, &to.onFill};
-    for (int i = 0; i < 8; i++) { *a[i] = mix(*a[i], *b[i], k); far_ = std::max({far_, std::fabs(a[i]->r - b[i]->r), std::fabs(a[i]->g - b[i]->g), std::fabs(a[i]->b - b[i]->b)}); }
-    T.light = mix(T.light, to.light, k); themeVersion++; if (far_ < .006f && std::fabs(T.light - to.light) < .006f) T = to; else motion::moving = true; return true;
+    const int parts = A.stage ? 4 : 8;      // beside the coloured block the accent belongs to the section
+    for (int i = 0; i < parts; i++) { *a[i] = mix(*a[i], *b[i], k); far_ = std::max({far_, std::fabs(a[i]->r - b[i]->r), std::fabs(a[i]->g - b[i]->g), std::fabs(a[i]->b - b[i]->b)}); }
+    T.light = mix(T.light, to.light, k); themeVersion++; if (far_ < .006f && std::fabs(T.light - to.light) < .006f) { const Rgb c[4] = {T.acc, T.fillA, T.fillB, T.onFill}; T = to; if (A.stage) { T.acc = c[0]; T.fillA = c[1]; T.fillB = c[2]; T.onFill = c[3]; } } else motion::moving = true; return true;
 }
 static void dropArt(); static int accVersion = 0;
 static void dropLook() { fillBr.Reset(); glowBr.Reset(); lightBr.Reset(); pane.Reset(); noise.Reset(); roundLine.Reset(); brushVersion = 0; paneIs = {}; dropArt(); }
@@ -1100,7 +1117,7 @@ static void listRow(Id id, D2D1_RECT_F r) { A.hits.push_back({id, r}); hot(r, 9,
 static void bar(float w, float y, int first, int fit, int n) { if (fit >= n) return; float h = fit * MIC_ROW, k = h / n; dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(w - 21, y - h + k * first, w - 18, y - h + k * (first + fit)), 1.5f, 1.5f), fg(.40f)); }      // there are more: the wheel moves the list
 static float drawMicPanel(float w, float bottom) {      // returns where the panel ends
     Says q = micSays(); mic::Scan s; { std::lock_guard<std::mutex> l(micLock); s = mics; } float cy = PT + MIC_HEAD / 2, off = w - PAD - 82;
-    { Rise a(0); pill(MICOFF, L"Turn off", off, cy, 82); wave(PAD, cy, 30, 3, 3, 36, micTint(q.v)); float x = PAD + 30 * 6 + 16; leading(q.head, D2D1::RectF(x, cy - 20, off - 8, cy), q.v == QUIET || q.v == STARTING ? fg(1) : ink(micTint(q.v))); label(q.more, fUi.Get(), D2D1::RectF(x, cy, off - 8, cy + 20), q.other ? ink(warn()) : fg(.84f)); }
+    { Rise a(0); pill(MICOFF, L"Turn off", off, cy, 82); wave(PAD, cy, 30, 3, 3, 36, micTint(q.v)); float x = PAD + 30 * 6 + 16; leading(q.head, D2D1::RectF(x, cy - 20, off - 8, cy), q.v == QUIET || q.v == STARTING ? fg(1) : ink(micTint(q.v))); const bool words = A.voice && listening && q.v == HEARS && !q.other && !V.heard.empty(); label(words ? L"Heard: " + V.heard : q.more, fUi.Get(), D2D1::RectF(x, cy, off - 8, cy + 20), q.other ? ink(warn()) : fg(.84f)); }
     int n = std::min((int)s.all.size() + 1, MIC9 - MIC0 + 1), fit = std::clamp((int)((bottom - PT - 10 - MIC_HEAD) / MIC_ROW), 1, n); A.micTop = std::clamp(A.micTop, 0, n - fit); float y = PT + MIC_HEAD;
     for (int i = A.micTop; i < A.micTop + fit; i++, y += MIC_ROW) {
         Rise a(1 + i - A.micTop); Id id = (Id)(MIC0 + i); auto r = D2D1::RectF(PAD - 8, y, w - PAD + 4, y + MIC_ROW); listRow(id, r);
@@ -1114,7 +1131,13 @@ static const Rgb ORANGE[2] = {{1, .62f, .36f, 1}, {.88f, .32f, .12f, 1}}, BLUE[2
 static void card(Id id, int picture, const wchar_t* title, const std::wstring& more, float x, float y, float w, bool on, int i) {
     auto r = D2D1::RectF(x, y, x + w, y + CARD); A.hits.push_back({id, r}); Rise a(i); float t = motion::to(HEAT + id, A.hover == id ? 1.f : 0.f, .38f, .32f); Place p(scaled(1 - .035f * pressed(id), mid(r))); dc->FillRoundedRectangle(round(r, 18), ground(.085f)); if (t > .01f) dc->FillRoundedRectangle(round(r, 18), fg(.05f * std::min(t, 1.f))); if (on) dc->DrawRoundedRectangle(round(r, 18), acc(), 1.8f);
     float text = picture >= 0 && art(picture, false) ? r.right - 46 : r.right - 6; { Place q(D2D1::Matrix3x2F::Rotation(-7 * t, D2D1::Point2F(r.right - 27, y + 18)) * D2D1::Matrix3x2F::Translation(0, -3 * t)); drawArt(picture, false, D2D1::Point2F(r.right - 27, y + 18), 46 + 5 * t); }      // the picture stands out of the card a little
-    leading(title, D2D1::RectF(x + 13, y + 8, text, y + 34), fg(1)); label(more, fSmall.Get(), D2D1::RectF(x + 13, y + 32, r.right - 6, r.bottom - 7), fg(.84f));
+    leading(title, D2D1::RectF(x + 13, y + 12, text, y + 38), fg(1)); label(more, fSmall.Get(), D2D1::RectF(x + 13, y + 42, r.right - 8, r.bottom - 7), fg(.84f));
+}
+static void drawPlace(float top) {      // a line under the words that were heard, up to the last one. It turns pale while the speaker is off the script
+    if (V.f.at < 1 || V.f.at > (int)V.pos.size()) return; const UINT32 last = V.pos[V.f.at - 1]; FLOAT x, y, x0 = 0; DWRITE_HIT_TEST_METRICS m, a; if (FAILED(script->HitTestTextPosition(last, FALSE, &x, &y, &m))) return;
+    UINT32 e = last; while (e < A.text.size() && !voice::between(A.text[e])) e++; FLOAT x1, y1; if (FAILED(script->HitTestTextPosition(e ? e - 1 : 0, TRUE, &x1, &y1, &a)) || std::fabs(y1 - y) > 1) x1 = x + m.width;
+    BOOL in, tr; if (SUCCEEDED(script->HitTestPoint(0, y + 1, &tr, &in, &a))) x0 = a.left; static float on = -1; if (std::fabs(on - y) > 1) { on = y; motion::set(SPOKEN, x0); }
+    const float to = std::max(x0 + 2, motion::to(SPOKEN, x1, .28f)), here = motion::to(SPOKEN_ON, offScript() ? .35f : 1.f, .3f), under = top + y + A.size * 1.26f; dc->FillRoundedRectangle(round(D2D1::RectF(A.textX + x0, under, A.textX + to, under + 3.5f), 1.75f), ink(T.acc, .95f * here));
 }
 static void drawChoices(float w) {      // where the words come from: one button for each
     float each = (w - 2 * (PAD - 4) - 3 * 8) / 4, x = PAD - 4, y = PT + 6; bool waits = A.slides && !A.slide;
@@ -1254,7 +1277,7 @@ static void draw(bool dotOnly = false) {
             if (gradScriptDirty && amberGrad) { for (auto& r : A.ranges) script->SetDrawingEffect(amberGrad.Get(), DWRITE_TEXT_RANGE{r.pos, r.len}); gradScriptDirty = false; }
             { static float ly = 0, lt = 0; bool over = A.hover == BODY && !A.playing && A.press == NONE; if (over) { BOOL in, tr; DWRITE_HIT_TEST_METRICS q; float my = A.flip ? t + bottom - A.mouse.y : A.mouse.y; if (SUCCEEDED(script->HitTestPoint(0, my - ry + A.scroll, &tr, &in, &q)) && q.height > 0) { ly = q.top; lt = q.height; } }
               float k = motion::to(LINE_, over ? 1.f : 0.f, .22f); if (k > .01f && lt > 0) dc->FillRoundedRectangle(round(D2D1::RectF(20, ry - A.scroll + ly, w - 18, ry - A.scroll + ly + lt), 12), fg(.055f * k)); }      // the line that a click would go on from
-            if (scriptGrad && amberGrad) { const float show = A.count > 0 ? .35f : 1.f; scriptGrad->SetOpacity(ga * show); amberGrad->SetOpacity(ga * show); auto m = D2D1::RectF(13, ry + 5, 16.5f, ry + lh - 5); dc->FillRoundedRectangle(round(m, 1.75f), fill(m)); dc->DrawTextLayout(D2D1::Point2F(A.textX, ry - A.scroll), script.Get(), scriptGrad.Get()); } dc->SetTransform(world); dc->PopAxisAlignedClip();
+            if (scriptGrad && amberGrad) { const float show = A.count > 0 ? .35f : 1.f; scriptGrad->SetOpacity(ga * show); amberGrad->SetOpacity(ga * show); auto m = D2D1::RectF(13, ry + 5, 16.5f, ry + lh - 5); dc->FillRoundedRectangle(round(m, 1.75f), fill(m)); dc->DrawTextLayout(D2D1::Point2F(A.textX, ry - A.scroll), script.Get(), scriptGrad.Get()); if (A.playing && byWords() && V.f.hits && A.count <= 0) drawPlace(ry - A.scroll); } dc->SetTransform(world); dc->PopAxisAlignedClip();
             if (A.count > 0) {      // the last second of each number runs around it
                 auto c = D2D1::Point2F(w / 2, (t + bottom) / 2); float n = std::ceil(A.count), part = 1 - (n - A.count), pop = std::max(0.f, part - .72f) / .28f; dc->FillEllipse(D2D1::Ellipse(c, 84, 84), glow(glowBr.Get(), c, 84, 84, .40f)); auto disc = D2D1::RectF(c.x - 36, c.y - 36, c.x + 36, c.y + 36); dc->FillEllipse(D2D1::Ellipse(c, 36, 36), ink(T.low, .92f)); dc->DrawEllipse(D2D1::Ellipse(c, 34, 34), fg(.16f), 4); arc(c, 34, part, fill(disc), 4);
                 Place p(scaled(1 + .35f * pop * pop, c)); Fade f(1 - pop * .75f); label(std::to_wstring((int)n), fBig.Get(), D2D1::RectF(c.x - 30, c.y - 31, c.x + 30, c.y + 29), fg(1));
@@ -1272,7 +1295,7 @@ static void draw(bool dotOnly = false) {
         // the player: what the window is doing on the left, the controls in the middle, the time on the right
         const bool player = chrome && !A.writing; const float cy = !player ? h - foot / 2 : A.stage ? h - 42 : h - 27; A.dot = D2D1::Point2F(28, std::round(cy)); Says heard{QUIET, L"", L"", false}; if (micOn()) heard = micSays(); bool alarm = micOn() && (wrong(heard.v) || heard.other);
         std::wstring left; if (A.hover == BODY && !hintFor(BODY).empty()) left = hintFor(BODY); else if (alarm) left = heard.other && !wrong(heard.v) ? heard.more : heard.head; else if (A.locked) left = L"Locked. Clicks pass through. Ctrl+Alt+L unlocks";
-        else if (A.playing && A.holding) left = L"Waiting for the next slide"; else if (A.playing && A.voice && !speaking) left = L"Waiting for your voice"; else if (A.playing && A.voice && !byWords()) left = L"Moving while you speak"; else if (A.playing && A.voice) left = !V.f.hits ? L"Listening for the first words" : V.since > 3 ? L"Off script. Waiting for you" : L"Following your words";
+        else if (A.playing && A.holding) left = L"Waiting for the next slide"; else if (A.playing && A.voice && !speaking && !byWords()) left = L"Waiting for your voice"; else if (A.playing && A.voice && !byWords()) left = L"Moving while you speak"; else if (A.playing && A.voice && V.f.hits && V.quiet > 1) left = L"Paused with you"; else if (A.playing && A.voice) left = !V.f.hits ? (V.since > 6 ? L"No match yet. Read a line you can see" : L"Read any line you can see") : offScript() ? L"Off script. I'll wait here" : L"Following you";
         else if (A.writing) left = writeStatus();
         else if (A.playing && A.byPoint && A.length < 1 && A.globalHotkeys) left = L"Ctrl+Alt+Down: next point"; else if (A.slides && !A.slide) left = L"Open your deck in PowerPoint"; else if (A.playing && A.slides) left = L"Following your slides";
         else left = showInCaptures && !listing ? L"Test build: can be captured" : listing || A.shield == HIDDEN ? L"Hidden from screen sharing" : A.shield == VISIBLE ? L"Screen sharing can see this" : L"Checking screen sharing";
@@ -1723,7 +1746,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
     WritePrivateProfileStringW(L"hud", L"cleanExit", L"0", ini.c_str());
     if (prevClean == 0) A.log.record("recovery", "lifecycle", "Previous session did not exit cleanly; recovered persisted script/settings");
     A.size = std::clamp(num(L"size", 30), TEXT_MIN, TEXT_MAX); A.alpha = std::clamp(num(L"opacity", 86) / 100, ALPHA_MIN, 1.f); A.wpm = std::clamp(num(L"wpm", 130), WPM_MIN, WPM_MAX);
-    A.margin = std::clamp(num(L"margin", 0), 0.f, MARGIN_MAX); A.length = std::clamp(num(L"length", 0), 0.f, LENGTH_MAX); A.align = std::clamp((int)num(L"align", 0), 0, 2); A.inkId = std::clamp((int)num(L"ink", 0), 0, 4); A.paperId = std::clamp((int)num(L"paper", num(L"design", 0) < 2 ? 4 : 0), 0, 4); const bool older = num(L"design", 0) < 2; if (older && !A.paperId) A.paperId = 4; A.mirror = num(L"mirror", 0) != 0; A.flip = num(L"flip", 0) != 0; A.countdown = num(L"countdown", 1) != 0; A.meter = num(L"meter", 0) != 0;
+    A.margin = std::clamp(num(L"margin", 0), 0.f, MARGIN_MAX); A.length = std::clamp(num(L"length", 0), 0.f, LENGTH_MAX); A.align = std::clamp((int)num(L"align", 0), 0, 2); A.inkId = std::clamp((int)num(L"ink", 0), 0, 4); A.paperId = std::clamp((int)num(L"paper", num(L"design", 0) < 2 ? 4 : 0), 0, 4); const bool older = num(L"design", 0) < 2; if (older && !A.paperId) A.paperId = 4; if (older && THEMES[A.paperId].light > .5f && A.alpha < .94f) A.alpha = .94f; A.mirror = num(L"mirror", 0) != 0; A.flip = num(L"flip", 0) != 0; A.countdown = num(L"countdown", 1) != 0; A.meter = num(L"meter", 0) != 0;
     A.mode = (compat::PresentationMode)std::clamp((int)num(L"mode", 0), 0, 2);
     A.alwaysOnTop = num(L"topmost", A.mode == compat::MODE_STANDARD_WIN ? 0 : 1) != 0;
     A.globalHotkeys = num(L"hotkeys", 1) != 0; A.hideTold = num(L"hidetold", 0) != 0; A.tall = num(L"tall", 0); A.modeBefore = (int)num(L"modebefore", 0);

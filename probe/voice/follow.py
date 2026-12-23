@@ -52,8 +52,8 @@ def run(talk, words, results):
     app.process.kill(); results[(talk.stem, words)] = (marks, rows, ready)
 
 
-home = pathlib.Path(os.environ["LOCALAPPDATA"]) / "Teleprompter"; home.mkdir(exist_ok=True); (home / "settings.ini").write_text("[hud]\ncountdown=0\n")
-results = {}; talks = sorted(p for p in pathlib.Path(sys.argv[1]).glob("*.wav") if p.with_suffix(".json").exists()); jobs = [threading.Thread(target=run, args=(t, w, results)) for t in talks for w in (True, False)]
+home = pathlib.Path(os.environ["LOCALAPPDATA"]) / "Teleprompter"; home.mkdir(exist_ok=True); (home / "settings.ini").write_text("[hud]\ncountdown=0\ndesign=2\n")
+results = {}; talks = sorted(p for p in pathlib.Path(sys.argv[1]).glob("*.wav") if p.with_suffix(".json").exists()); jobs = [threading.Thread(target=run, args=(t, w, results)) for t in talks for w in (True, False) if w or not t.stem.startswith("free_")]
 half = 6
 for i in range(0, len(jobs), half):
     for j in jobs[i:i + half]: j.start()
