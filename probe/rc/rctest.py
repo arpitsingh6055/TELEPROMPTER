@@ -542,6 +542,7 @@ def ease(exe):
     hud.close()
     (docs / "Quarterly report.txt").unlink()
     player(exe)
+    sizes(exe)
 
 
 def player(exe):
@@ -610,6 +611,57 @@ def player(exe):
     check(a, "animations switched off in Windows: the panel is there at once", hud.has(HOTKEYS) and not hud.ask(25))
     hud.close()
     u.SystemParametersInfoW(0x1043, 0, ctypes.c_void_p(1), 0)
+
+
+def sizes(exe):
+    """resizing from every side, and the controls one can use while the script runs"""
+    a = "10 size and quick controls"
+    text = "\n".join(f"Line number {i} of the talk, long enough to break when the window gets narrow." for i in range(80))
+    hud = Hud(exe, settings="rect=300 200 1040 480\n", script=text, TELEPROMPTER_NOMIC="1")
+    SMALLER, BIGGER, SLOWER, FASTER, CLEARER, DENSER = range(142, 148)
+    playing = lambda: hud.send(1) >> 4 & 1
+    def drag(x, y, dx, dy):
+        u.SetCursorPos(x, y); time.sleep(.1); u.mouse_event(2, 0, 0, 0, 0)
+        for i in range(1, 6):
+            u.SetCursorPos(x + dx * i // 5, y + dy * i // 5); time.sleep(.03)
+        u.mouse_event(4, 0, 0, 0, 0); time.sleep(.3)
+    def sides(l, t, r, b):      # where to take hold, for an edge or a corner
+        return (l + 3 if "left" in side else r - 4 if "right" in side else (l + r) // 2), (t + 3 if "top" in side else b - 4 if "bottom" in side else (t + b) // 2)
+    for side in ("left", "top", "right", "bottom", "top left", "top right", "bottom left", "bottom right"):
+        l, t, r, b = rect(hud.h)
+        dx, dy = (-40 if "left" in side else 40 if "right" in side else 0), (-30 if "top" in side else 30 if "bottom" in side else 0)
+        drag(*sides(l, t, r, b), dx, dy)
+        want = (l + min(dx, 0), t + min(dy, 0), r + max(dx, 0), b + max(dy, 0))
+        check(a, f"dragging the {side} makes the window larger there, and the other sides stay", rect(hud.h) == want, f"{(l, t, r, b)} to {rect(hud.h)}")
+    l, t, r, b = rect(hud.h)
+    drag(l + 3, (t + b) // 2, 3000, 0)
+    check(a, "the left edge cannot be dragged past the smallest size, and the right side stays", rect(hud.h)[2] == r and rect(hud.h)[2] - rect(hud.h)[0] >= 300, rect(hud.h))
+    drag(rect(hud.h)[0] + 3, (t + b) // 2, l - rect(hud.h)[0], 0)
+    hud.click(SEEK); time.sleep(.3)
+    line = hud.ask(31)
+    l, t, r, b = rect(hud.h)
+    drag(r - 4, (t + b) // 2, -260, 0); drag(l + 3, (t + b) // 2, 60, 0)
+    check(a, "the line one is reading stays in place when the window gets narrower", 0 <= line - hud.ask(31) < 60, f"character {line}, then {hud.ask(31)}")
+    kept = rect(hud.h)
+    size, glass = hud.ask(28), hud.ask(29)
+    hud.click(PLAY)
+    check(a, "play turns the window to clear glass", until(lambda: hud.ask(30) >= 99, 4))
+    line = hud.ask(31)
+    for b_ in (BIGGER, BIGGER, DENSER, FASTER, SLOWER, SMALLER, CLEARER, DENSER):
+        hud.click(b_)
+    check(a, "text size and glass change while the script runs, and it keeps running", playing() and hud.ask(28) == size + 2 and hud.ask(29) > glass, f"text {size} to {hud.ask(28)}, glass {glass} to {hud.ask(29)}")
+    check(a, "and the place in the script is kept", 0 <= hud.ask(31) - line + 60 < 400, f"character {line}, then {hud.ask(31)}")
+    size, glass = hud.ask(28), hud.ask(29)
+    hud.click(PLAY)
+    check(a, "pause brings the full window back", until(lambda: hud.ask(30) <= 1, 4))
+    x, y = (p := hud.send(2, 7) & 0xFFFFFFFF) & 0xFFFF, p >> 16
+    u.SetCursorPos(x, y)
+    check(a, "resting the mouse on a button shows what it does", until(lambda: hud.ask(27) > 50, 4))
+    u.SetCursorPos(4, 900)
+    hud.close()
+    hud = Hud(exe, settings=None, script=text, TELEPROMPTER_NOMIC="1")
+    check(a, "size, place, text size and glass are the same after a restart", rect(hud.h) == kept and hud.ask(28) == size and hud.ask(29) == glass, f"{kept} and {rect(hud.h)}")
+    hud.close()
 
 
 def main(exe, control):
