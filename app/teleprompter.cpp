@@ -962,7 +962,22 @@ static void setMode(compat::PresentationMode to) {
 }
 // Hidden or normal. Hiding is always one press and happens at once. Opening asks for a second press when something says that others may be watching.
 static std::atomic<int> watchRun{0};
-static void watchThread(int run, HWND h) { while (watchRun == run) { auto s = new watch::Seen(watch::look()); if (!PostMessageW(h, WM_APP + 23, run, (LPARAM)s)) delete s; for (int i = 0; i < 25 && watchRun == run; i++) Sleep(20); } }
+static void watchThread(int run, HWND h) {      // looks twice a second, and at once when Windows notes that a microphone or camera went on or off
+    HKEY rk = nullptr; HANDLE ev = nullptr; auto drop = [&] { if (rk) RegCloseKey(rk); if (ev) CloseHandle(ev); rk = nullptr; ev = nullptr; };
+    if (!RegOpenKeyExW(HKEY_CURRENT_USER, watch::STORE, 0, KEY_NOTIFY, &rk) && !(ev = CreateEventW(nullptr, FALSE, FALSE, nullptr))) drop();
+    bool armed = false; ULONGLONG last = 0;
+    while (watchRun == run) {
+        if (ev && !armed && !(armed = !RegNotifyChangeKeyValue(rk, TRUE, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, ev, TRUE))) drop();      // before reading, or a change in between is lost
+        auto s = new watch::Seen(watch::look()); if (!PostMessageW(h, WM_APP + 23, run, (LPARAM)s)) delete s;
+        bool fired = false;
+        for (int i = 0; i < 25 && !fired && watchRun == run; i++) {
+            const DWORD w = armed ? WaitForSingleObject(ev, 20) : WAIT_TIMEOUT; if (!armed) Sleep(20);
+            if (w == WAIT_OBJECT_0) { fired = true; armed = false; } else if (w == WAIT_FAILED) { drop(); armed = false; }
+        }
+        if (fired) { while (last && GetTickCount64() - last < 100 && watchRun == run) Sleep(20); last = GetTickCount64(); }      // at most ten looks a second
+    }
+    drop();
+}
 static void taskbar(bool on) {      // the shell does not always notice by itself that a window has become an ordinary one, or stopped being one
     const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); struct End { HRESULT hr; ~End() { if (SUCCEEDED(hr)) CoUninitialize(); } } end{com};
     ComPtr<ITaskbarList> t; if (FAILED(CoCreateInstance(__uuidof(TaskbarList), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&t))) || FAILED(t->HrInit())) return; if (on) t->AddTab(A.h); else t->DeleteTab(A.h);
@@ -1588,7 +1603,7 @@ static void draw(bool dotOnly = false) {
             drawMic(cx + 69, cy, heard, true, false);
         }
         drawTip(w, h); drawToast(w, bottom);
-        ga = there; dc->FillEllipse(D2D1::Ellipse(A.dot, 9, 9), glow(lightBr.Get(), A.dot, 9, 9, .22f)); dc->SetTransform(D2D1::Matrix3x2F::Translation(x0, 0)); br->SetColor(A.open ? warn() : DOTS[listing ? HIDDEN : A.shield][A.phase]); dc->FillEllipse(D2D1::Ellipse(A.dot, 4.5f, 4.5f), br.Get());      // last, on top and always solid, because the capture check looks for its colour
+        ga = there; dc->FillEllipse(D2D1::Ellipse(A.dot, 9, 9), glow(lightBr.Get(), A.dot, 9, 9, .22f)); dc->SetTransform(D2D1::Matrix3x2F::Translation(x0, 0)); br->SetColor(A.open ? D2D1::ColorF(.96f, .62f, .10f) : DOTS[listing ? HIDDEN : A.shield][A.phase]); dc->FillEllipse(D2D1::Ellipse(A.dot, 4.5f, 4.5f), br.Get());      // last, on top and always solid, because the capture check looks for its colour
     }
     ga = 1; if (motion::moving && !A.hidden) A.dirty = true;
     if (part) dc->PopAxisAlignedClip();
@@ -2052,7 +2067,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_CLOSE: DestroyWindow(h); return 0;
     case WM_QUERYENDSESSION: save(); allWritten(); return TRUE;
     case WM_ENDSESSION: if (wp) { save(); allWritten(); WritePrivateProfileStringW(L"hud", L"cleanExit", L"1", (dataDir() + L"\\settings.ini").c_str()); } return 0;
-    case WM_DESTROY:
+    case WM_DESTROY: ++watchRun;
         save(); allWritten();
         A.globalHotkeys = false; registerKeys(false);
         if (dotBmp) { DeleteObject(dotBmp); dotBmp = nullptr; }
