@@ -47,10 +47,20 @@ class Follower {
         }
         return before;
     }
+    // A noisy room turns "drivers told us they finally" into "driver stove or see finally": hardly a word is right, but most letters are.
+    // Compares the letters heard with the letters from the beginning of a visible sentence on. 1: all the same; talk about something else gets about .4.
+    float letters(const std::wstring& heard, int begin, int to, int& end) const {
+        std::wstring text; std::vector<int> of; const size_t n = heard.size();
+        for (int i = begin; i < to && text.size() < n + n / 3; i++) for (wchar_t c : words[i]) { text += c; of.push_back(i); }
+        const size_t m = text.size(); if (m < n * 2 / 3) return 0; std::vector<int> row(m + 1); for (size_t j = 0; j <= m; j++) row[j] = (int)j;
+        for (size_t i = 1; i <= n; i++) { int corner = row[0]; row[0] = (int)i; for (size_t j = 1; j <= m; j++) { int up = row[j]; row[j] = std::min({up + 1, row[j - 1] + 1, corner + (heard[i - 1] != text[j - 1])}); corner = up; } }
+        size_t best = 1; for (size_t j = 2; j <= m; j++) if (row[j] <= row[best]) best = j;
+        end = of[best - 1] + (best == m || of[best] != of[best - 1]); return 1 - (float)row[best] / n;
+    }
 public:
     std::vector<std::wstring> words; int at = 0, hits = 0, first = 0;      // at: the next word to be said; first: where the words that were just matched begin
     float nearBy = 1.3f, away = 2.2f, lead = .8f; int tail = 9;
-    float fresh = 2.2f, opening = 1.2f, pair = 1.9f; std::vector<char> opens;      // opens: the words that begin a sentence, if they are known
+    float fresh = 2.2f, opening = 1.2f, pair = 1.9f, sound = .58f, margin = .15f; std::vector<char> opens;      // opens: the words that begin a sentence, if they are known
     void reset(std::vector<std::wstring> w) {
         words = std::move(w); at = hits = used = 0; leap = -1; opens.clear(); std::map<std::wstring, int> seen; for (auto& x : words) seen[x]++; worth.clear();
         for (auto& x : words) { float often = (float)seen[x] / std::max<size_t>(words.size(), 60); worth.push_back(std::clamp(1.15f - 11 * often - (x.size() < 4 ? .35f : 0), .25f, 1.f)); }
@@ -92,6 +102,12 @@ public:
                 for (auto& f : places) if (f.end >= 0 && std::abs(f.begin - best.begin) > 3) second = std::max(second, f.score);
                 if (best.score >= second + .5f) { at = best.end; first = best.begin; leap = -1; used = before + best.heard + 1; hits++; return true; }
             }
+        }
+        if (h.free && !opens.empty()) for (int cut = used; cut <= used + 2 && cut < all; cut++) {      // the first of the new words may still belong to the old place
+            std::wstring heard; for (int i = cut; i < all; i++) heard += h.words[i]; if (heard.size() < 9 || heard.size() > 60) continue; const float need = heard.size() < 12 ? sound + .17f : sound;      // a few letters say little
+            float best = 0, second = 0; int begin = -1, end = -1;
+            for (int i = from; i < to && i < (int)opens.size(); i++) if (opens[i]) { int e = i; const float a = letters(heard, i, to, e); if (a > best) { second = best; best = a; begin = i; end = e; } else second = std::max(second, a); }
+            if (best >= need && best >= second + margin && end > begin + 1) { at = end; first = begin; leap = -1; used = all; hits++; return true; }
         }
         if (stay) { leap = -1; if (on.end == at) { first = std::min(at, on.begin); hits++; return true; } }
         return false;
