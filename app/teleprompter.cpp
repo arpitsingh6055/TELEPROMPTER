@@ -641,9 +641,9 @@ static void rowsChanged() { V.y.clear(); chaptersRead = false; }
 static void takePlace() {      // after a click, a shortcut or a new slide, go on from there and forget the words said before
     wordRows(); if (std::fabs(A.target - V.self) <= 1) return; V.f.moveTo((int)(std::lower_bound(V.y.begin(), V.y.end(), A.target - 1) - V.y.begin())); V.self = A.target; V.since = 0; V.skip = V.said; std::fill(V.said_.begin() + std::min<size_t>(V.f.at, V.said_.size()), V.said_.end(), 0); V.fresh0 = V.fresh1 = 0; gradScriptDirty = true;
 }
-static std::pair<int, int> inView() {      // the words that can be seen now. Somebody who reads looks no further than that
+static std::pair<int, int> inView() {      // the words that can be seen now, and the last few sentences said, for somebody who stumbles and says one again after it moved off the top
     const float up = A.textY - A.area.top, down = A.area.bottom - A.textY; const int n = (int)V.y.size(); auto row = [](float y) { return (int)(std::lower_bound(V.y.begin(), V.y.end(), y) - V.y.begin()); };
-    int from = row(A.scroll - up + V.line * .3f), to = row(A.scroll + down - V.line * .6f); from = std::min(from, V.f.at); to = std::min(n, std::max(to, V.f.at + 12));      // a low window shows a line or two; the next words always count
+    int from = row(A.scroll - up + V.line * .3f), to = row(A.scroll + down - V.line * .6f); from = std::max(0, std::min(from, V.f.at - 40)); to = std::min(n, std::max(to, V.f.at + 12));      // a low window shows a line or two; the next words always count
     if (A.slides && A.slide) { auto in = [](size_t s) { return s < A.sections.size() ? (int)(std::lower_bound(V.pos.begin(), V.pos.end(), A.sections[s].pos) - V.pos.begin()) : (int)V.pos.size(); }; from = std::max(from, in(A.slide - 1)); to = std::min(to, in(A.slide)); }
     return {from, std::max(from, to)};
 }
