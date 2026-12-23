@@ -6,6 +6,13 @@ on:
 permissions:
   contents: read
 jobs:
+  notes:
+    name: a talk is split over the slides
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: g++ -std=c++17 -Wall -Wno-misleading-indentation probe/notes/splittest.cpp -o splittest && ./splittest
   test:
     name: ${{ matrix.test }} on ${{ matrix.os }}
     strategy:
