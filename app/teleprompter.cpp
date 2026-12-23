@@ -688,6 +688,7 @@ static int number(IDispatch* o, const wchar_t* name) { Var v, n; return SUCCEEDE
 static std::wstring words(IDispatch* o, const wchar_t* name) { Var v; return SUCCEEDED(ask(o, name, &v)) && v.vt == VT_BSTR && v.bstrVal ? std::wstring(v.bstrVal, SysStringLen(v.bstrVal)) : L""; }
 static std::wstring shapeText(IDispatch* shape) { return words(node(node(shape, L"TextFrame").Get(), L"TextRange").Get(), L"Text"); }
 static std::wstring slideNotes(IDispatch* slide) {
+    { Var v, n; if (SUCCEEDED(ask(slide, L"HasNotesPage", &v)) && SUCCEEDED(VariantChangeType(&n, &v, 0, VT_I4)) && !n.lVal) return L""; }      // only asking for the notes page would add an empty one to the deck
     auto ph = node(node(node(slide, L"NotesPage").Get(), L"Shapes").Get(), L"Placeholders"); int n = number(ph.Get(), L"Count"); std::wstring t;
     for (int i = 1; i <= n; i++) { auto s = node(ph.Get(), L"Item", i); if (number(node(s.Get(), L"PlaceholderFormat").Get(), L"Type") == 2) t = shapeText(s.Get()); }      // 2 is ppPlaceholderBody
     return t;
