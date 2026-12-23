@@ -113,7 +113,7 @@ static struct {
     bool locked = false, hidden = false; Id panel = NONE, hover = NONE, press = NONE;
     Shield shield = UNKNOWN; int phase = 0, seen = 0, unseen = 0; bool flagOk = false;
     bool mirrored = false, remote = false;
-    bool open = false, openTop = true, gone = false; compat::PresentationMode openFrom = compat::MODE_OVERLAY_HUD; ULONGLONG armed = 0, whyEnd = 0, seenSign[6] = {}; unsigned allowed = 0; std::wstring whyHid;      // open: an ordinary window that captures contain. Never kept: the app starts hidden. armed: until when a second press opens it. allowed: the signs that were there when it was opened. gone: out of sight because the screen is duplicated
+    bool open = false, openTop = true, gone = false; compat::PresentationMode openFrom = compat::MODE_OVERLAY_HUD; ULONGLONG armed = 0, whyEnd = 0, seenSign[6] = {}; unsigned allowed = 0, sign = 0; std::wstring whyHid;      // open: an ordinary window that captures contain. Never kept: the app starts hidden. armed: until when a second press opens it. allowed: the signs that were there when it was opened. gone: out of sight because the screen is duplicated
     std::wstring toast; ULONGLONG toastEnd = 0;
     std::vector<Hit> hits; D2D1_POINT_2F mouse{-999, -999}; float tall = 0; int modeBefore = 0; POINT grab{}; RECT grabRect{}; bool dirty = true, dotDirty = false;
     D2D1_POINT_2F dot{};
@@ -963,8 +963,8 @@ static void setOpen(bool on, unsigned why) {
     if (on) { A.openFrom = A.mode; A.openTop = A.alwaysOnTop; A.whyEnd = 0; for (auto& t : A.seenSign) t = GetTickCount64(); protect(); setMode(compat::MODE_STANDARD_WIN); ++watchRun; if (!noSigns()) std::thread(watchThread, (int)watchRun, A.h).detach(); toast(L"A normal window now. It hides itself when a call or a slide show starts"); }
     else {
         ++watchRun; protect();      // first of all, out of the picture
-        if (A.mode == compat::MODE_STANDARD_WIN) { setMode(A.openFrom); A.alwaysOnTop = A.openTop; applyModeStyles(); } save(); A.whyHid = watch::why(why); A.whyEnd = why ? GetTickCount64() + 12000 : 0; if (why) SetTimer(A.h, 6, 12050, nullptr);
-        toast(why ? L"Hidden by itself: " + A.whyHid : std::wstring(L"Hidden from screen sharing and recordings"));
+        if (A.mode == compat::MODE_STANDARD_WIN) { setMode(A.openFrom); A.alwaysOnTop = A.openTop; applyModeStyles(); } save(); A.whyHid = watch::why(why); A.sign = why; A.whyEnd = why ? GetTickCount64() + 12000 : 0; if (why) SetTimer(A.h, 6, 12050, nullptr);
+        A.toastEnd = 0;      // the button says it, and says why
     }
     A.log.record("info", "exposure", on ? "Opened as a normal window" : why ? "Hidden by itself" : "Hidden"); A.shield = UNKNOWN; A.seen = A.unseen = 0; A.dirty = true;
 }
@@ -1379,7 +1379,7 @@ static std::wstring clock(double s) { wchar_t b[24]; int t = (int)s; if (t >= 36
 static void drawWriteBar(float w); static void drawEditor(float w, float top, float bottom); static std::wstring writeStatus(); static std::wstring writeCount();
 
 static void drawLights() {      // close, hide and small, where a Mac has them; the signs show when the pointer is near
-    const struct { Id id; Rgb c; } all[] = {{CLOSE, {1, .373f, .341f, 1}}, {HIDE, {.996f, .737f, .18f, 1}}, {ZOOM, {.157f, .784f, .251f, 1}}}; const float cy = barMid() + (A.stage ? 5 : 0), left = A.stage ? 41 - STAGE : 25; const Rgb quiet = PALETTES[G.now.palette].on; float near_ = motion::to(LIGHTS, A.hover == CLOSE || A.hover == HIDE || A.hover == ZOOM ? 1.f : 0.f, .2f);
+    const struct { Id id; Rgb c; } all[] = {{CLOSE, {1, .373f, .341f, 1}}, {HIDE, {.996f, .737f, .18f, 1}}, {ZOOM, {.157f, .784f, .251f, 1}}}; const float cy = A.stage ? 30.f : barMid(), left = A.stage ? 41 - STAGE : 25; const Rgb quiet = PALETTES[G.now.palette].on; float near_ = motion::to(LIGHTS, A.hover == CLOSE || A.hover == HIDE || A.hover == ZOOM ? 1.f : 0.f, .2f);
     for (int i = 0; i < 3; i++) {
         auto& q = all[i]; auto c = D2D1::Point2F(left + i * 23.f, cy); A.hits.push_back({q.id, D2D1::RectF(c.x - 11.5f, cy - 15, c.x + 11.5f, cy + 15)}); float r = 6.6f + .7f * heat(q.id); Place p(scaled(1 - .12f * pressed(q.id), c));
         Rgb rest = quiet; rest.a = .30f; dc->FillEllipse(D2D1::Ellipse(c, r, r), ink(A.stage ? mix(rest, q.c, near_) : q.c)); if (!A.stage) dc->DrawEllipse(D2D1::Ellipse(c, r, r), ink(0, 0, 0, .16f), .8f); if (near_ < .02f) continue; auto b = ink(.12f, .05f, .02f, .78f * near_); const float k = 2.7f; auto line = [&](float x0, float y0, float x1, float y1) { dc->DrawLine(D2D1::Point2F(c.x + x0, cy + y0), D2D1::Point2F(c.x + x1, cy + y1), b, 1.5f, roundLine.Get()); };
@@ -1394,15 +1394,15 @@ static void drawQuick(float cy) {      // what one wants to change in the middle
     };
     group(SMALLER, BIGGER, L"A", L"A", .82f, 1.22f, L"Text " + std::to_wstring((int)A.size), 44);
     if (!A.voice) group(SLOWER, FASTER, L"\u2212", L"+", 1.2f, 1.2f, std::to_wstring((int)std::lround(A.wpm)) + L" wpm", 52);
-    group(CLEARER, DENSER, L"\u2212", L"+", 1.2f, 1.2f, L"Glass " + std::to_wstring((int)std::lround(A.glass * 100)) + L"%", 62);
+    if (W() >= 780) group(CLEARER, DENSER, L"\u2212", L"+", 1.2f, 1.2f, L"Glass " + std::to_wstring((int)std::lround(A.glass * 100)) + L"%", 62);
     const float vw = 128; ground_(vw); auto r = D2D1::RectF(x, cy - 17, x + vw, cy + 17); A.hits.push_back({VOICE, r}); hot(r, 17, VOICE); if (A.voice) dc->FillRoundedRectangle(round(r, 17), ink(T.acc)); label(A.voice ? L"Following voice" : L"Follow my voice", fUiBold.Get(), D2D1::RectF(x, cy - 14, x + vw, cy + 14), A.voice ? ink(.05f, .04f, .02f) : fg(.96f));
 }
 // Two halves, one of them lit: who can see this window, and the way to change it. A single switch would leave open whether its word
 // is the state or what a press does. It says it with a word, a sign, a colour and a place, so that no one of them has to carry it.
 static void drawBand(float w, float h, float calm) {
-    const float tall = band() - 12, wide = std::min(w - 48, A.locked ? 270.f : tall < 40 ? 470.f : 540.f), x = (w - wide) / 2, y = 8, half = wide / 2, k = tall / 2; const bool big = tall >= 40, single = A.locked, armed = GetTickCount64() < A.armed, told = GetTickCount64() < A.whyEnd, leak = !A.open && A.shield == VISIBLE && !showInCaptures, sure = listing || A.shield == HIDDEN; const Rgb green{.055f, .50f, .31f, 1}, amber{1, .70f, .20f, 1}, red{.80f, .14f, .13f, 1}, grey{.36f, .40f, .47f, 1};
+    const float tall = band() - 12, wide = std::min(w - 48, A.locked ? 270.f : tall < 40 ? 470.f : 540.f), x = (w - wide) / 2, y = 8, half = wide / 2, k = tall / 2; const bool big = tall >= 40, single = A.locked, armed = GetTickCount64() < A.armed, told = GetTickCount64() < A.whyEnd, leak = !A.open && concealed(), sure = listing || A.shield == HIDDEN; const Rgb green{.055f, .50f, .31f, 1}, amber{1, .70f, .20f, 1}, red{.80f, .14f, .13f, 1}, grey{.36f, .40f, .47f, 1};
     if (A.open) for (int i = 0; i < 2; i++) dc->DrawRoundedRectangle(round(D2D1::RectF(2 - X0(), 2, w - 2, h - 2), ROUND - 2), ink(amber, i ? 1.f : .35f), i ? 2.5f : 6.f);      // the whole window says so
-    const float at = motion::to(OPEN_, A.open ? 1.f : 0.f, .38f, .10f), other = single ? 0 : 1 - .85f * calm;      // while the script runs, only what is true now stays
+    const float rest = 1 - .85f * calm, at = motion::to(OPEN_, A.open ? 1.f : 0.f, .38f, .10f), other = single ? 0 : armed ? 1 : rest;      // while the script runs, only what is true now stays
     auto all = D2D1::RectF(x, y, x + wide, y + tall); { Fade f(other); dc->FillRoundedRectangle(round(all, k), ink(.06f, .06f, .085f, mix(.62f, .80f, clear_))); dc->DrawRoundedRectangle(round(all, k), ink(1, 1, 1, .20f), 1); }
     const float px = single ? x + 3 : x + 3 + at * (half - 3); auto lit = D2D1::RectF(px, y + 3, px + (single ? wide - 6 : half - 3), y + tall - 3); const Rgb c = A.open ? amber : leak ? red : sure ? green : grey, sign = A.open ? Rgb{.14f, .08f, 0, 1} : Rgb{1, 1, 1, 1};
     dc->FillRoundedRectangle(round(lit, k - 3), ink(c)); dc->DrawRoundedRectangle(round(lit, k - 3), ink(1, 1, 1, .30f), 1);
@@ -1411,9 +1411,9 @@ static void drawBand(float w, float h, float calm) {
         Fade f(on ? 1 : other); Place p(scaled(1 - .04f * pressed(id), mid(r))); auto b = on ? ink(sign) : ink(1, 1, 1, .92f); if (!on && !single) hot(D2D1::RectF(r.left + 3, r.top + 3, r.right - 3, r.bottom - 3), k - 3, id);
         const bool ask = i && armed && !A.open; if (ask) { dc->FillRoundedRectangle(round(D2D1::RectF(r.left + 3, r.top + 3, r.right - 3, r.bottom - 3), k - 3), ink(amber, .30f)); b = ink(1, .86f, .56f); }
         const std::wstring head = ask ? L"Press again to show it" : i ? L"Normal" : leak ? L"Not hidden" : L"Hidden", more = ask ? L"Careful: " + A.whyHid : i ? (on ? L"Everyone can see it" : L"Show it like any window") : !on ? L"Hide it from others" : told ? L"By itself: " + A.whyHid : leak ? L"The script is blanked" : sure ? L"Others can't see it" : L"Checking";
-        const float ix = r.left + (big ? 16.f : 12.f), tx = ix + 32; label(i ? L"\uE890" : L"\uED1A", fIcon.Get(), D2D1::RectF(ix, r.top, ix + 24, r.bottom), b); const float my = (r.top + r.bottom) / 2;
+        const float ix = r.left + (big ? 16.f : 12.f), tx = ix + 32; label(i ? L"\uE890" : leak ? L"\uE7BA" : L"\uED1A", fIcon.Get(), D2D1::RectF(ix, r.top, ix + 24, r.bottom), b); const float my = (r.top + r.bottom) / 2;
         if (big) { { Place q(D2D1::Matrix3x2F::Scale(1.16f, 1.16f, D2D1::Point2F(tx, my - 9))); leading(head, D2D1::RectF(tx, my - 21, tx + (r.right - tx) / 1.16f, my + 3), b); } label(more, fSmall.Get(), D2D1::RectF(tx, my + 2, r.right - 8, my + 20), b); }
-        else leading(ask ? head + L": " + A.whyHid : !on ? head : i ? L"Normal: everyone sees it" : told ? L"Hidden: " + A.whyHid : leak ? L"Not hidden: script blanked" : sure ? L"Hidden from others" : L"Hidden: checking", D2D1::RectF(tx, my - 12, r.right - 6, my + 12), b);
+        else leading(ask ? L"Press again to show" : !on ? head : i ? L"Normal: everyone sees it" : told && !leak ? std::wstring(L"Hidden: ") + watch::why(A.sign, true) : leak ? L"Not hidden: script blanked" : sure ? L"Hidden from others" : L"Hidden: checking", D2D1::RectF(tx, my - 12, r.right - 6, my + 12), b);
     }
 }
 static void drawCorners(float w, float h) {      // shows that the window can be made larger or smaller from any corner
