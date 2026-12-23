@@ -7,7 +7,18 @@ on:
 permissions:
   contents: read
 jobs:
+  build:      # one build for both: on windows-2022 the build does not finish
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build it
+        shell: cmd
+        run: package\compile.cmd x64 /DCAPTURE_CONTROL
+      - uses: actions/upload-artifact@v4
+        with: { name: app, path: x64/teleprompter.exe }
   screens:
+    needs: build
     strategy:
       fail-fast: false
       matrix:
@@ -18,9 +29,8 @@ jobs:
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
-      - name: Build it
-        shell: cmd
-        run: package\compile.cmd x64 /DCAPTURE_CONTROL
+      - uses: actions/download-artifact@v4
+        with: { name: app, path: x64 }
       - name: Take the pictures
         shell: pwsh
         run: |
