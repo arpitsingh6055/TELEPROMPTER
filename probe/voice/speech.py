@@ -100,4 +100,9 @@ LOOSE = {1: "Today I want to um show you how the delivery times have changed ove
 x, marks = talk(l2, hindi[0], [(LOOSE.get(i), i) for i in range(14)], seed=13); save("free_loose_reading", x, text, marks)
 rng = np.random.default_rng(5); n = int(.35 * RATE); tail = rng.normal(0, 1, n) * np.exp(-np.arange(n) / (.07 * RATE)); tail /= np.sqrt((tail ** 2).sum()); x, marks = talk(l2, hindi[1], [0, 1, 2, 3, ADLIB[0], 4, 5, 6, 7, 8, 11, 12, 13], seed=14)      # a laptop microphone across a room
 wet = np.fft.irfft(np.fft.rfft(x, len(x) + n) * np.fft.rfft(tail, len(x) + n))[:len(x)]; x = x + .7 * wet; hiss = np.convolve(rng.normal(0, 1, len(x)), np.ones(12) / 12, "same"); x = x + hiss / hiss.std() * np.sqrt(np.mean(x ** 2)) * .06; save("free_laptop_in_a_room", x / np.abs(x).max() * .3, text, marks)
+# A quiet microphone whose own noise removal cuts everything between phrases to nothing: speech peaks at a tenth of full level.
+def gated(x, peak=.1):
+    n = RATE // 50; e = np.sqrt(np.convolve(x ** 2, np.ones(n) / n, "same")); open_ = np.convolve((e > e.max() * .04).astype(float), np.ones(n * 6) / (n * 6), "same") > .15
+    return np.where(open_, x, 0) / np.abs(x).max() * peak
+x, marks = talk(l2, hindi[1], [0, 1, 2, 3, EXPLAIN[0], 4, 5, 6, 9, 10, 11, 12], seed=15); save("free_quiet_laptop", gated(x), text, marks)
 print(sorted(p.name for p in out.iterdir()))

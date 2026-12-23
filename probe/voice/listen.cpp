@@ -10,6 +10,7 @@
 #include <thread>
 int wmain(int c, wchar_t** v) {
     if (c < 3) return 2;
+    const bool raw = c > 7 && _wtoi(v[7]);      // without evening out the volume
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     std::ifstream a(v[1], std::ios::binary); std::vector<char> b((std::istreambuf_iterator<char>(a)), {}); std::wifstream s(v[2]); std::wstringstream t; t << s.rdbuf();
     auto words = voice::split(t.str()); const short* pcm = (const short*)(b.data() + 44); size_t n = (b.size() - 44) / 2;
@@ -19,7 +20,7 @@ int wmain(int c, wchar_t** v) {
     std::thread feed([&] {
         auto next = std::chrono::steady_clock::now(); auto wait = [&] { next += std::chrono::milliseconds(20); std::this_thread::sleep_until(next); };
         while (!ready) { pipe->write(silence.data(), 320); wait(); }
-        t0 = next; voice::SpeechGate gate; for (size_t i = 0; i < n; i += 320) { if (i + 320 <= n) speaking = gate.feed(pcm + i); pipe->write(pcm + i, std::min<size_t>(320, n - i)); wait(); }
+        t0 = next; voice::SpeechGate gate; voice::Leveller level; short x[320]; for (size_t i = 0; i + 320 <= n; i += 320) { std::copy(pcm + i, pcm + i + 320, x); speaking = gate.feed(x); if (!raw) level.feed(x, 320, speaking); pipe->write(x, 320); wait(); }
         for (int i = 0; i < 100; i++) { pipe->write(silence.data(), 320); wait(); }
         over = true; pipe->close();
     });
