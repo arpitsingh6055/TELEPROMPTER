@@ -621,7 +621,7 @@ def sizes(exe):
     SMALLER, BIGGER, SLOWER, FASTER, CLEARER, DENSER = range(142, 148)
     playing = lambda: hud.send(1) >> 4 & 1
     def drag(x, y, dx, dy):
-        u.SetCursorPos(x, y); time.sleep(.1); u.mouse_event(2, 0, 0, 0, 0)
+        u.SetCursorPos(x, y); time.sleep(.1); u.mouse_event(2, 0, 0, 0, 0); time.sleep(.03)      # no hand leaves the window in the same instant as it presses; then the press can go to the window below
         for i in range(1, 6):
             u.SetCursorPos(x + dx * i // 5, y + dy * i // 5); time.sleep(.03)
         u.mouse_event(4, 0, 0, 0, 0); time.sleep(.3)
