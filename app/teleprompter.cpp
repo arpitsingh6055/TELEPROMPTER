@@ -678,10 +678,13 @@ static void followWords(float dt) {
 // ---------- PowerPoint notes ----------
 // PowerPoint is only read, and only on a worker thread, so a busy PowerPoint can never freeze the script.
 struct Var : VARIANT { Var() { VariantInit(this); } ~Var() { VariantClear(this); } Var(const Var&) = delete; void operator=(const Var&) = delete; };
+static thread_local bool noAnswer = false;      // PowerPoint did not answer, which is not the same as an empty answer
+static HRESULT heard(HRESULT hr) { if (hr == RPC_E_CALL_REJECTED || hr == RPC_E_SERVERCALL_RETRYLATER || hr == RPC_E_DISCONNECTED || hr == RPC_E_SERVERFAULT || hr == HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE) || hr == HRESULT_FROM_WIN32(RPC_S_CALL_FAILED)) noAnswer = true; return hr; }
 static HRESULT ask(IDispatch* o, const wchar_t* name, VARIANT* out, int index = 0) {
-    if (!o) return E_POINTER; LPOLESTR n = const_cast<LPOLESTR>(name); DISPID id; HRESULT hr; for (int i = 0; ((hr = o->GetIDsOfNames(IID_NULL, &n, 1, LOCALE_USER_DEFAULT, &id)) == RPC_E_CALL_REJECTED || hr == RPC_E_SERVERCALL_RETRYLATER) && i < 40; i++) Sleep(50); if (FAILED(hr)) return hr;
+    if (!o) return E_POINTER; if (noAnswer) return RPC_E_CALL_REJECTED;      // the rest of this round would only wait as well
+    LPOLESTR n = const_cast<LPOLESTR>(name); DISPID id; HRESULT hr; for (int i = 0; ((hr = o->GetIDsOfNames(IID_NULL, &n, 1, LOCALE_USER_DEFAULT, &id)) == RPC_E_CALL_REJECTED || hr == RPC_E_SERVERCALL_RETRYLATER) && i < 40; i++) Sleep(50); if (FAILED(hr)) return heard(hr);
     VARIANT a; VariantInit(&a); a.vt = VT_I4; a.lVal = index; DISPPARAMS p{index ? &a : nullptr, nullptr, index ? 1u : 0u, 0}; 
-    for (int i = 0;; i++) { hr = o->Invoke(id, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYGET | DISPATCH_METHOD, &p, out, nullptr, nullptr); if ((hr != RPC_E_CALL_REJECTED && hr != RPC_E_SERVERCALL_RETRYLATER) || i == 40) return hr; Sleep(50); }      // PowerPoint refuses calls while it is busy
+    for (int i = 0;; i++) { hr = o->Invoke(id, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYGET | DISPATCH_METHOD, &p, out, nullptr, nullptr); if ((hr != RPC_E_CALL_REJECTED && hr != RPC_E_SERVERCALL_RETRYLATER) || i == 40) return heard(hr); Sleep(50); }      // PowerPoint refuses calls while it is busy
 }
 static ComPtr<IDispatch> node(IDispatch* o, const wchar_t* name, int index = 0) { Var v; ComPtr<IDispatch> r; if (SUCCEEDED(ask(o, name, &v, index)) && v.vt == VT_DISPATCH) r = v.pdispVal; return r; }
 static int number(IDispatch* o, const wchar_t* name) { Var v, n; return SUCCEEDED(ask(o, name, &v)) && SUCCEEDED(VariantChangeType(&n, &v, 0, VT_I4)) ? n.lVal : 0; }
@@ -711,12 +714,12 @@ static ComPtr<IDispatch> powerPoint() {
     return app;
 }
 struct Card { int id; std::wstring title, notes, first, body; };      // first: the largest words on a slide that has no title. body: the words on it, as points
-struct Deck { int run = 0, slide = 0; bool found = false, fresh = false, live = false; std::wstring name; std::vector<Card> cards; };      // live: a slide show is running
+struct Deck { int run = 0, slide = 0; DWORD from = 0; bool found = false, fresh = false, live = false; std::wstring name; std::vector<Card> cards; };      // live: a slide show is running. from: the PowerPoint it is open in
 struct Look { int run = 0, id = 0; bool words = false; std::wstring first, body; std::vector<BYTE> px; UINT w = 0, h = 0; };      // what is on one slide: its words, or its picture. id 0: all of them have been read
 struct Picture { std::vector<BYTE> px; UINT w = 0, h = 0; ComPtr<ID2D1Bitmap1> b; };
 // Points written here belong to the app, not to the deck: PowerPoint is never written to. They are kept by slide ID, so moving a slide moves its points along.
 // A slide that was emptied here stays empty; one that was never touched here shows its PowerPoint notes.
-static struct { std::wstring name; std::vector<Card> cards; std::map<int, std::wstring> mine; std::map<int, Picture> pics; bool live = false, asked = false, renamed = false; } D;
+static struct { std::wstring name; DWORD from = 0; std::vector<Card> cards; std::map<int, std::wstring> mine; std::map<int, Picture> pics; bool live = false, asked = false, renamed = false; } D;
 static std::wstring tidy(std::wstring t) { for (auto& c : t) if (c == L'\r' || c == L'\v') c = L'\n'; size_t a = 0; while (a < t.size() && t[a] == L'\n') a++; size_t e = t.find_last_not_of(L" \n\t"); return e == std::wstring::npos || e < a ? L"" : t.substr(a, e + 1 - a); }
 static const std::wstring& pointsOf(const Card& c) { auto m = D.mine.find(c.id); return m == D.mine.end() ? c.notes : m->second; }
 static const std::wstring& nameOf(const Card& c) { return c.title.empty() ? c.first : c.title; }
@@ -728,13 +731,17 @@ static std::wstring leaf(const std::wstring& p) { return p.substr(p.find_last_of
 static std::wstring deckFile(std::wstring name) { std::wstring d = dataDir() + L"\\decks"; CreateDirectoryW(d.c_str(), nullptr); UINT64 k = 14695981039346656037ull; for (auto c : name) { k ^= towlower(c); k *= 1099511628211ull; } wchar_t b[32]; swprintf(b, 32, L"\\%08x%08x.txt", (UINT)(k >> 32), (UINT)k); return d + b; }
 static void saveMine() {
     if (!onDisk(D.name)) return; std::wstring f = deckFile(D.name), t = D.name + L"\n"; if (D.mine.empty()) { allWritten(); DeleteFileW(f.c_str()); return; }
-    for (auto& m : D.mine) { t += L"@@ " + std::to_wstring(m.first) + L"\n"; size_t a = 0; while (a <= m.second.size()) { size_t e = std::min(m.second.find(L'\n', a), m.second.size()); if (!m.second.compare(a, 2, L"@@")) t += L' '; t += m.second.substr(a, e - a) + L"\n"; a = e + 1; } }
+    for (auto& m : D.mine) { int i = slideOf(m.first); t += L"@@ " + std::to_wstring(m.first) + (i && !D.cards[i - 1].title.empty() ? L" " + D.cards[i - 1].title : L"") + L"\n"; size_t a = 0; while (a <= m.second.size()) { size_t e = std::min(m.second.find(L'\n', a), m.second.size()); if (!m.second.compare(a, 2, L"@@")) t += L' '; t += m.second.substr(a, e - a) + L"\n"; a = e + 1; } }
     writeFile(f, t);
 }
-static void loadMine() {
+static bool sameDeck(const std::wstring& t, const std::vector<Card>& cards) {      // t: the points of a deck with the same file name in another folder. It was moved or copied, or it is a different deck: new decks give their slides the same numbers
+    int same = 0, other = 0, lost = 0, all = 0; size_t a = 0; while ((a = t.find(L"\n@@ ", a)) != std::wstring::npos) { a += 4; std::wstring l = t.substr(a, t.find(L'\n', a) - a); int id = _wtoi(l.c_str()); size_t k = l.find(L' '); auto c = std::find_if(cards.begin(), cards.end(), [&](const Card& q) { return q.id == id; }); all++; if (c == cards.end()) { lost++; continue; } if (k != std::wstring::npos && !c->title.empty()) (l.substr(k + 1) == c->title ? same : other)++; }
+    if (same || other) return same > other; std::wstring was = t.substr(0, t.find(L'\n')); return lost * 2 <= all && was.size() > 2 && was[1] == L':' && GetDriveTypeW(was.substr(0, 3).c_str()) == DRIVE_FIXED && GetFileAttributesW(was.c_str()) == INVALID_FILE_ATTRIBUTES;      // slides without titles: only when the first file is gone
+}
+static void loadMine(const std::vector<Card>& cards) {
     D.mine.clear(); if (!onDisk(D.name)) return; allWritten(); std::wstring t; auto named = [&](const std::wstring& f) { return readFile(f, t, nullptr) && !_wcsicmp(leaf(t.substr(0, t.find(L'\n'))).c_str(), leaf(D.name).c_str()); };
     if (!named(deckFile(D.name))) {      // the deck was moved or copied to another folder: use the points of the deck with the same file name
-        std::wstring dir = dataDir() + L"\\decks\\"; bool got = false; WIN32_FIND_DATAW w; HANDLE h = FindFirstFileW((dir + L"*.txt").c_str(), &w); if (h != INVALID_HANDLE_VALUE) { do got = named(dir + w.cFileName); while (!got && FindNextFileW(h, &w)); FindClose(h); } if (!got) return;
+        std::wstring dir = dataDir() + L"\\decks\\"; bool got = false; WIN32_FIND_DATAW w; HANDLE h = FindFirstFileW((dir + L"*.txt").c_str(), &w); if (h != INVALID_HANDLE_VALUE) { do got = named(dir + w.cFileName) && sameDeck(t, cards); while (!got && FindNextFileW(h, &w)); FindClose(h); } if (!got) return;
     }
     size_t a = t.find(L'\n'); std::wstring* to = nullptr; while (a != std::wstring::npos && ++a < t.size()) { size_t e = t.find(L'\n', a); std::wstring l = t.substr(a, e == std::wstring::npos ? e : e - a); if (!l.compare(0, 3, L"@@ ")) to = &D.mine[_wtoi(l.c_str() + 3)]; else if (to) *to += l + L"\n"; a = e; }
     for (auto& m : D.mine) m.second = tidy(m.second);
@@ -763,23 +770,25 @@ static void deckThread(int run, HWND h) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED); { std::wstring key; int last = -1, round = 0; std::vector<int> order; std::vector<std::wstring> titles, noted; std::set<int> read, drawn; std::map<int, int> failed; bool told = false;
     auto send = [&](Look* l) { l->run = run; if (deckRun != run || !PostMessageW(h, WM_APP + 22, 0, (LPARAM)l)) delete l; };
     while (deckRun == run) {
-        auto d = new Deck; d->run = run; ComPtr<IDispatch> view, pres, all; int n = 0; if (auto app = powerPoint()) {
+        noAnswer = false; auto d = new Deck; d->run = run; ComPtr<IDispatch> view, pres, all; int n = 0; if (auto app = powerPoint()) {
             auto shows = node(app.Get(), L"SlideShowWindows"); if (number(shows.Get(), L"Count")) { auto win = node(shows.Get(), L"Item", 1); view = node(win.Get(), L"View"); pres = node(win.Get(), L"Presentation"); d->live = true; } else { view = node(node(app.Get(), L"ActiveWindow").Get(), L"View"); pres = node(app.Get(), L"ActivePresentation"); }
             if (int go = goSlide.exchange(0); go && !d->live) { Var v; ask(view.Get(), L"GotoSlide", &v, go); }      // never in a running show
             auto slide = node(view.Get(), L"Slide"); d->slide = number(slide.Get(), L"SlideIndex"); all = node(pres.Get(), L"Slides"); n = number(all.Get(), L"Count"); d->found = n > 0;
             if (n && d->slide) {
-                std::wstring k = words(pres.Get(), L"FullName") + L"|" + std::to_wstring(n), now = slideNotes(slide.Get()); if (k != key) { read.clear(); drawn.clear(); failed.clear(); told = false; }
+                if (HWND w = (HWND)(INT_PTR)number(app.Get(), L"HWND")) GetWindowThreadProcessId(w, &d->from); d->name = words(pres.Get(), L"FullName"); std::wstring k = d->name + L"|" + std::to_wstring(n), now = slideNotes(slide.Get()); if (k != key) { read.clear(); drawn.clear(); failed.clear(); told = false; }
                 bool moved = d->slide > (int)order.size() || number(slide.Get(), L"SlideID") != order[d->slide - 1]; if (d->slide != last && last > 0 && last <= (int)order.size()) { read.erase(order[last - 1]); drawn.erase(order[last - 1]); told = false; }      // what was left may have been changed
                 if (!moved && k == key && ++round % 12 == 0) for (int i = 1; i <= n && !moved && deckRun == run; i++) { auto s = node(all.Get(), L"Item", i); moved = number(s.Get(), L"SlideID") != order[i - 1] || slideTitle(s.Get()) != titles[i - 1]; }      // slides that were moved or renamed keep the count
                 bool edited = !moved && k == key && now != noted[d->slide - 1]; if (!moved && !edited && k == key && last > 0 && d->slide != last && last <= n) edited = slideNotes(node(all.Get(), L"Item", last).Get()) != noted[last - 1];      // typed in PowerPoint just before the next slide was chosen
-                if (k != key || moved || edited) { order.clear(); titles.clear(); noted.clear(); for (int i = 1; i <= n && deckRun == run; i++) { auto s = node(all.Get(), L"Item", i); order.push_back(number(s.Get(), L"SlideID")); titles.push_back(slideTitle(s.Get())); noted.push_back(slideNotes(s.Get())); d->cards.push_back({order.back(), titles.back(), tidy(noted.back()), L"", L""}); } d->name = words(pres.Get(), L"FullName"); d->fresh = true; key = k; }
+                if (k != key || moved || edited) { order.clear(); titles.clear(); noted.clear(); for (int i = 1; i <= n && deckRun == run; i++) { auto s = node(all.Get(), L"Item", i); order.push_back(number(s.Get(), L"SlideID")); titles.push_back(slideTitle(s.Get())); noted.push_back(slideNotes(s.Get())); d->cards.push_back({order.back(), titles.back(), tidy(noted.back()), L"", L""}); } d->fresh = true; key = k; }
+                if (noAnswer || d->name.empty()) { key.clear(); d->fresh = false; d->found = false; }      // half an answer would look like slides without notes: ask again
                 last = d->slide; }
         }
+        if (noAnswer) { delete d; for (int i = 0; i < 10 && deckRun == run; i++) Sleep(50); continue; }
         const bool live = d->live, found = d->found && d->slide; if (deckRun != run || !PostMessageW(h, WM_APP + 10, 0, (LPARAM)d)) delete d;
         // Then, a little at a time, what is on the slides: the words, and pictures while somebody writes. The slide that is open comes first.
         const ULONGLONG until = GetTickCount64() + 150; auto next = [&](const std::set<int>& done) { int here = nearSlide, best = -1; for (int i = 0; i < (int)order.size(); i++) if (!done.count(order[i]) && (best < 0 || std::abs(i + 1 - here) < std::abs(best + 1 - here))) best = i; return best; };
         while (found && deckRun == run && GetTickCount64() < until) {
-            int i = next(read); if (i < 0) { if (!told) { told = true; send(new Look); } break; } auto shapes = node(node(all.Get(), L"Item", i + 1).Get(), L"Shapes"); std::vector<split::Words> w; int many = number(shapes.Get(), L"Count"), left = 160; for (int k = 1; k <= many && left > 0 && deckRun == run; k++) readShape(node(shapes.Get(), L"Item", k).Get(), w, left);
+            int i = next(read); if (i < 0) { if (!told) { told = true; send(new Look); } break; } auto shapes = node(node(all.Get(), L"Item", i + 1).Get(), L"Shapes"); std::vector<split::Words> w; int many = number(shapes.Get(), L"Count"), left = 160; for (int k = 1; k <= many && left > 0 && deckRun == run; k++) readShape(node(shapes.Get(), L"Item", k).Get(), w, left); if (noAnswer) break;
             auto l = new Look; l->id = order[i]; l->words = true; l->first = titles[i].empty() ? split::nameOf(w) : L""; l->body = split::draft(w, titles[i].empty() ? l->first : titles[i]); read.insert(order[i]); send(l);
         }
         if (found && wantPics && !live && deckRun == run) if (int i = next(drawn); i >= 0) {
@@ -801,7 +810,9 @@ static void onDeck(Deck* d) {
     if (d->run != deckRun || !A.slides) { delete d; return; } D.live = d->live; bool start = false; if (d->found) D.asked = true;
     if (d->fresh) {
         if (A.writing) commit();      // against the slides it was written for
-        if (d->name != D.name) { bool saved = !D.cards.empty() && !onDisk(D.name) && onDisk(d->name) && !d->cards.empty() && d->cards[0].id == D.cards[0].id && d->cards[0].title == D.cards[0].title; D.name = d->name; if (saved) saveMine(); else { loadMine(); D.pics.clear(); } }      // a new deck that has just been saved keeps its points
+        if (d->name != D.name) { bool saved = !D.cards.empty() && !onDisk(D.name) && onDisk(d->name) && !d->cards.empty() && d->cards[0].id == D.cards[0].id && d->cards[0].title == D.cards[0].title; D.name = d->name; if (saved) saveMine(); else { loadMine(d->cards); D.pics.clear(); } }
+        else if (!onDisk(D.name) && D.from && d->from && D.from != d->from) { D.mine.clear(); D.pics.clear(); }      // PowerPoint was started again and calls another new deck Presentation1
+        D.from = d->from;      // a new deck that has just been saved keeps its points
         for (auto& c : d->cards) if (int i = slideOf(c.id)) { c.first = D.cards[i - 1].first; c.body = D.cards[i - 1].body; } D.cards = std::move(d->cards); refreshDeck(); A.slide = 0;
         if (A.panel == SCRIPT || (A.panel == OPENFILE && A.decks)) {      // it was chosen just now
             A.panel = NONE; int k = readySlides(), n = (int)D.cards.size(); start = !k && !D.live && !A.writing; if (!start) toast(k == n ? L"Reading the notes of " + leaf(D.name) + L". They follow your slides" : std::to_wstring(k) + L" of " + std::to_wstring(n) + L" slides have notes. Press Write to add the others"); }

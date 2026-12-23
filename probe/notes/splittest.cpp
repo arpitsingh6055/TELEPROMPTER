@@ -29,5 +29,15 @@ int main() {
     is("name of a slide without a title", u8(nameOf({{L"12", 40, 500, 0}, {L"Sales fell\vin March", 36, 40, 10}, {L"small print here", 9, 10, 10}})), "Sales fell in March"); is("a picture has no name", u8(nameOf({})), "");
     is("draft from a slide", u8(draft({{L"Results", 40, 10, 10}, {L"First thing here\rSecond thing here", 20, 100, 10}, {L"7", 12, 500, 600}, {L"Right side text", 20, 100, 400}}, L"Results")), "- First thing here\n- Second thing here\n- Right side text");
     { std::vector<Words> v; for (int i = 0; i < 43; i++) v.push_back({L"label number " + std::to_wstring(i), i == 30 ? 24.f : 9.f, i * 10.f, 0}); auto d = draft(v, L""); is("a crowded slide gives eight lines, the largest among them", std::to_string(std::count(d.begin(), d.end(), L'\n') + 1) + (d.find(L"number 30") != std::wstring::npos ? " with it" : " without"), "8 with it"); }
+    // found by another reader of the code, and confirmed here
+    is("numbers with a decimal are not a list", show(talk(L"1.5 million parcels shipped.\n2.3 days average wait time.\n3.8 percent fewer returns.", bareDeck)), "guess");
+    is("a hashtag is not a heading", show(talk(L"We grew fast this year.\n#growth\nOur costs dropped too.\n#savings\nNext year looks bright.\n#future", bareDeck)), "guess");
+    is("what is said before the first heading is not lost", show(talk(L"We grew fast this year.\n# One\nA.\n# Two\nB.\n# Three\nC.", bareDeck)), "sure 1<We grew fast this year.||A.> 2<B.> 3<C.>");
+    is("a short greeting before the first marker is not lost", show(talk(L"Hello everybody!\nSlide 1\nA.\nSlide 2\nB.", bareDeck)), "sure 1<Hello everybody!||A.> 2<B.>");
+    is("speech with a comma after the number", show(talk(L"Slide 1, as you can see, shows the plan.\nSlide 2, on the other hand, shows the money.", bareDeck)), "guess");
+    is("slides together, with spaces", show(talk(L"Slides 1 - 2: We open the talk.\nSlide 3: We close the talk.", bareDeck)), "sure 1<We open the talk.> 3<We close the talk.>");
+    is("a number after the dash that is speech", show(talk(L"Slide 1 - 5 reasons to buy it now, and one not to.\nSlide 2 - 3 people said no to us, and here is why.", bareDeck)), "sure 1<5 reasons to buy it now, and one not to.> 2<3 people said no to us, and here is why.>");
+    is("stars as a line inside a slide", show(talk(L"Slide 1\nFirst.\n***\nSecond.\nSlide 2\nThird.", bareDeck)), "sure 1<First.|Second.> 2<Third.>");
+    is("an introduction before the first line", show(talk(L"Here are your notes:\n\n---\n\nGood morning, everybody.\n\n---\n\nLabels are printed late.", named)), "sure 1<Good morning, everybody.> 2<Labels are printed late.>");
     printf(bad ? "%d FAILED\n" : "PASSED: %d failed\n", bad); return bad != 0;
 }
