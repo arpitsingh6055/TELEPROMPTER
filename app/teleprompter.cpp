@@ -759,7 +759,7 @@ static bool exportSlide(IDispatch* slide, const std::wstring& file, int w, int h
     SysFreeString(a[3].bstrVal); SysFreeString(a[2].bstrVal); return SUCCEEDED(hr);
 }
 static void deckThread(int run, HWND h) {
-    CoInitializeEx(nullptr, COINIT_MULTITHREADED); { std::wstring key, current; int last = -1, round = 0; std::vector<int> order; std::vector<std::wstring> titles; std::set<int> read, drawn; std::map<int, int> failed; bool told = false;
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED); { std::wstring key; int last = -1, round = 0; std::vector<int> order; std::vector<std::wstring> titles, noted; std::set<int> read, drawn; std::map<int, int> failed; bool told = false;
     auto send = [&](Look* l) { l->run = run; if (deckRun != run || !PostMessageW(h, WM_APP + 22, 0, (LPARAM)l)) delete l; };
     while (deckRun == run) {
         auto d = new Deck; d->run = run; ComPtr<IDispatch> view, pres, all; int n = 0; if (auto app = powerPoint()) {
@@ -770,8 +770,9 @@ static void deckThread(int run, HWND h) {
                 std::wstring k = words(pres.Get(), L"FullName") + L"|" + std::to_wstring(n), now = slideNotes(slide.Get()); if (k != key) { read.clear(); drawn.clear(); failed.clear(); told = false; }
                 bool moved = d->slide > (int)order.size() || number(slide.Get(), L"SlideID") != order[d->slide - 1]; if (d->slide != last && last > 0 && last <= (int)order.size()) { read.erase(order[last - 1]); drawn.erase(order[last - 1]); told = false; }      // what was left may have been changed
                 if (!moved && k == key && ++round % 12 == 0) for (int i = 1; i <= n && !moved && deckRun == run; i++) { auto s = node(all.Get(), L"Item", i); moved = number(s.Get(), L"SlideID") != order[i - 1] || slideTitle(s.Get()) != titles[i - 1]; }      // slides that were moved or renamed keep the count
-                if (k != key || moved || (d->slide == last && now != current)) { order.clear(); titles.clear(); for (int i = 1; i <= n && deckRun == run; i++) { auto s = node(all.Get(), L"Item", i); order.push_back(number(s.Get(), L"SlideID")); titles.push_back(slideTitle(s.Get())); d->cards.push_back({order.back(), titles.back(), tidy(slideNotes(s.Get())), L"", L""}); } d->name = words(pres.Get(), L"FullName"); d->fresh = true; key = k; }
-                last = d->slide; current = now; }
+                bool edited = !moved && k == key && now != noted[d->slide - 1]; if (!moved && !edited && k == key && last > 0 && d->slide != last && last <= n) edited = slideNotes(node(all.Get(), L"Item", last).Get()) != noted[last - 1];      // typed in PowerPoint just before the next slide was chosen
+                if (k != key || moved || edited) { order.clear(); titles.clear(); noted.clear(); for (int i = 1; i <= n && deckRun == run; i++) { auto s = node(all.Get(), L"Item", i); order.push_back(number(s.Get(), L"SlideID")); titles.push_back(slideTitle(s.Get())); noted.push_back(slideNotes(s.Get())); d->cards.push_back({order.back(), titles.back(), tidy(noted.back()), L"", L""}); } d->name = words(pres.Get(), L"FullName"); d->fresh = true; key = k; }
+                last = d->slide; }
         }
         const bool live = d->live, found = d->found && d->slide; if (deckRun != run || !PostMessageW(h, WM_APP + 10, 0, (LPARAM)d)) delete d;
         // Then, a little at a time, what is on the slides: the words, and pictures while somebody writes. The slide that is open comes first.
