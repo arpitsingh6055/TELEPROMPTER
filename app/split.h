@@ -25,9 +25,9 @@ inline std::vector<std::wstring> lines(const std::wstring& t) {
     std::vector<std::wstring> v; std::wstring l; for (size_t i = 0; i < t.size(); i++) if (t[i] == L'\n' || t[i] == L'\r' || t[i] == L'\v') { if (t[i] == L'\r' && i + 1 < t.size() && t[i + 1] == L'\n') i++; v.push_back(l); l.clear(); } else l += t[i];
     v.push_back(l); return v;
 }
-inline wchar_t small(wchar_t c) { return c < 128 ? (c >= L'A' && c <= L'Z' ? c + 32 : c) : (wchar_t)std::towlower(c); }
-inline bool letter(wchar_t c) { return c > 127 ? c != 0xa0 && !(c >= 0x2000 && c <= 0x206f) : (c >= L'0' && c <= L'9') || (small(c) >= L'a' && small(c) <= L'z'); }
-inline std::vector<std::wstring> words(const std::wstring& t) { std::vector<std::wstring> v; std::wstring w; for (wchar_t c : t + L" ") if (letter(c)) w += small(c); else if (c != L'\'' && c != 0x2019 && !w.empty()) { v.push_back(w); w.clear(); } return v; }
+inline wchar_t lowered(wchar_t c) { return c < 128 ? (c >= L'A' && c <= L'Z' ? c + 32 : c) : (wchar_t)std::towlower(c); }
+inline bool letter(wchar_t c) { return c > 127 ? c != 0xa0 && !(c >= 0x2000 && c <= 0x206f) : (c >= L'0' && c <= L'9') || (lowered(c) >= L'a' && lowered(c) <= L'z'); }
+inline std::vector<std::wstring> words(const std::wstring& t) { std::vector<std::wstring> v; std::wstring w; for (wchar_t c : t + L" ") if (letter(c)) w += lowered(c); else if (c != L'\'' && c != 0x2019 && !w.empty()) { v.push_back(w); w.clear(); } return v; }
 inline std::wstring key(const std::wstring& t) { std::wstring k; for (auto& w : words(t)) k += w + L" "; return k; }
 // The signs that assistants and Markdown put around words. They would be read aloud.
 inline std::wstring plain(std::wstring l) {
@@ -38,7 +38,7 @@ inline bool rule(const std::wstring& l) { std::wstring t = trim(l); return t.siz
 inline std::wstring bare(const std::wstring& l) { return trim(plain(l), L" \t#*_-:\x2013\x2014\x2022\x00a0"); }
 // "Slide 3", "## Slide 3: Results", "[Slide 3]", "Slide #3 - Results". Not "Slide 3 shows the results", which is speech.
 inline int marker(const std::wstring& line, std::wstring& rest) {
-    std::wstring l = trim(plain(line), L" \t#*_[(\x00a0"); size_t a = 0; for (const wchar_t* w : {L"slides", L"slide", L"\x0938\x094d\x0932\x093e\x0907\x0921", L"folie", L"diapositiva", L"diapositive"}) { size_t n = std::wstring(w).size(); bool same = l.size() > n; for (size_t i = 0; same && i < n; i++) same = small(l[i]) == w[i]; if (same) { a = n; break; } }
+    std::wstring l = trim(plain(line), L" \t#*_[(\x00a0"); size_t a = 0; for (const wchar_t* w : {L"slides", L"slide", L"\x0938\x094d\x0932\x093e\x0907\x0921", L"folie", L"diapositiva", L"diapositive"}) { size_t n = std::wstring(w).size(); bool same = l.size() > n; for (size_t i = 0; same && i < n; i++) same = lowered(l[i]) == w[i]; if (same) { a = n; break; } }
     if (!a) return 0; bool spaced = false; while (a < l.size() && (l[a] == L' ' || l[a] == L'#' || l[a] == 0xa0)) { a++; spaced = true; } (void)spaced; int n = 0, digits = 0; while (a < l.size() && l[a] >= L'0' && l[a] <= L'9' && digits < 4) { n = n * 10 + l[a++] - L'0'; digits++; } if (!digits) return 0;
     auto dash = [](wchar_t c) { return c == L'-' || c == 0x2013 || c == 0x2014; }; if (a + 1 < l.size() && dash(l[a]) && l[a + 1] >= L'0' && l[a + 1] <= L'9') { a++; while (a < l.size() && l[a] >= L'0' && l[a] <= L'9') a++; }      // Slides 3-4: they belong to the first of them
     size_t b = a; while (b < l.size() && (l[b] == L' ' || l[b] == 0xa0)) b++; if (b < l.size() && !dash(l[b]) && !std::wcschr(L":.)]|(,", l[b])) return 0; while (b < l.size() && (l[b] == L' ' || l[b] == 0xa0 || dash(l[b]) || std::wcschr(L":.)]|", l[b]))) b++; rest = trim(l.substr(b), L" \t\x00a0"); return n;
