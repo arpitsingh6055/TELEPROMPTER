@@ -653,15 +653,18 @@ static void onHeard(const voice::Heard& all) {
     for (int i = V.fresh0; i < V.fresh1; i++) V.said_[i] = 2; if (V.f.at < was) std::fill(V.said_.begin() + V.f.first, V.said_.end(), 0); V.fresh0 = std::max(0, V.f.first); V.fresh1 = V.f.at; while (V.fresh0 < V.fresh1 && V.said_[V.fresh0]) V.fresh0++; for (int i = V.fresh0; i < V.fresh1; i++) V.said_[i] = 1; V.freshFor = 0; gradScriptDirty = true;      // words that were jumped over stay bright: they have not been said
     int d = V.f.at - was; if (d > 0 && d <= 10 && V.since > .3f) V.rate += (std::clamp(d / V.since, 1.f, 5.f) - V.rate) * std::min(.5f, d * .06f); V.since = 0; V.quiet = 0; A.dirty = true;
 }
+static bool offScript() { return V.since > 4; }
+static float ahead() {      // words said since the last ones that were understood. The recognizer answers about a second late, so the voice is a little further on
+    return V.f.hits && !offScript() ? std::min(5.f, V.rate * std::min(V.since + (speaking ? .9f : 0), 2.2f)) : 0;
+}
 static void followWords(float dt) {
     takePlace(); giveWords(false); if (speaking) { V.since += dt; V.quiet = 0; } else V.quiet += dt; if (!V.f.hits) return;
-    float to = V.f.at + std::min(4.f, V.rate * std::min(V.since + (speaking ? .4f : 0), 1.6f)); int n = (int)V.y.size(), i = std::min((int)to, n - 1); float y;
+    const float to = V.f.at + ahead(); int n = (int)V.y.size(), i = std::min((int)to, n - 1); float y;
     if (A.byPoint) { y = 0; UINT32 p = V.pos[std::clamp(V.f.at - 1, 0, n - 1)]; for (auto s : A.stops) if (s <= p) y = posY(s); }
-    else { float a = V.y[i], b = i + 1 < n ? V.y[i + 1] : a + V.line; y = a + (b - a) * std::min(1.f, to - i); }
-    y = std::min(y, slideEnd()); if (y > A.target || A.target - y > V.line * 1.5f) { A.target += (y - A.target) * (1 - std::exp(-dt * (std::fabs(y - A.target) > V.line * 2 ? 6 : 4))); A.dirty = true; } V.self = A.target;
+    else y = posY(V.pos[std::min(i + 2, n - 1)]);      // the text stands still while a line is read, and moves up one line as the voice comes to its end, so that the eyes never chase it
+    y = std::min(y, slideEnd()); if (y > A.target || A.target - y > V.line * 1.5f) { A.target += (y - A.target) * (1 - std::exp(-dt * (std::fabs(y - A.target) > V.line * 2 ? 5 : 4))); A.dirty = true; } V.self = A.target;
     if (V.f.at >= n && V.quiet > 1.5f && !A.slides) { A.target = A.layoutH; A.playing = false; A.dirty = true; }
 }
-static bool offScript() { return V.since > 2.5f; }
 
 // ---------- PowerPoint notes ----------
 // PowerPoint is only read, and only on a worker thread, so a busy PowerPoint can never freeze the script.
@@ -1184,7 +1187,7 @@ static void colourSaid() {      // words that were said step back
     if (!saidGrad || !A.playing || !byWords()) return;
     for (size_t i = 0; i < V.said_.size() && i < V.pos.size(); i++) if (V.said_[i]) script->SetDrawingEffect(V.said_[i] == 1 ? freshGrad.Get() : saidGrad.Get(), DWRITE_TEXT_RANGE{V.pos[i], wordEnd(V.pos[i]) - V.pos[i]});
 }
-static int sayNow() { const int n = (int)V.pos.size(); return std::clamp((int)(V.f.at + (V.f.hits && !offScript() ? std::min(4.f, V.rate * std::min(V.since + (speaking ? .5f : 0), 1.6f)) : 0)), 0, n - 1); }      // the recognizer answers about a second late, so the voice is a little further on
+static int sayNow() { return std::clamp((int)(V.f.at + ahead()), 0, (int)V.pos.size() - 1); }
 static void drawPlace(float top) {      // a soft pill in the colour of the section lies under the phrase to say next. It glides from phrase to phrase, and off the script it waits as an outline
     const int n = (int)V.pos.size(); if (!n || V.phrase.size() != V.pos.size()) return; const int a = V.phrase[sayNow()]; int b = a; while (b + 1 < n && V.phrase[b + 1] == a) b++;
     const UINT32 p0 = V.pos[a], p1 = wordEnd(V.pos[b]); DWRITE_HIT_TEST_METRICS m[8]; UINT32 rows = 0; if (FAILED(script->HitTestTextRange(p0, p1 - p0, 0, 0, m, 8, &rows)) || !rows) return;
@@ -1331,7 +1334,8 @@ static void draw(bool dotOnly = false) {
             float my = (textTop + bottom) / 2; label(n, fNotice.Get(), D2D1::RectF(PAD + 10, my - 38, w - PAD - 10, my + 38), fg(1));
         } else if (A.writing) drawEditor(w, home, bottom);
         else if (script && bottom - textTop > 40) {
-            const float t = textTop; float lh = A.size * 1.42f, ry = t + 12 + (bottom - t) * (A.stage && !A.panel ? .24f : .10f); dc->PushAxisAlignedClip(D2D1::RectF(0, t + 1, w, bottom), D2D1_ANTIALIAS_MODE_ALIASED); const Rgb tc = inkOf(A.inkId); float dim = A.inkId || T.light > .5f ? .96f : .78f;
+            const float t = textTop; float lh = A.size * 1.42f, ry = t + 12 + std::clamp((bottom - t) - 12 - 4.6f * lh, 0.f, (bottom - t) * (A.stage && !A.panel ? .24f : .10f));      // some lines above to pick up from again, but first of all four lines ahead: the eyes are well in front of the voice
+            dc->PushAxisAlignedClip(D2D1::RectF(0, t + 1, w, bottom), D2D1_ANTIALIAS_MODE_ALIASED); const Rgb tc = inkOf(A.inkId); float dim = A.inkId || T.light > .5f ? .96f : .78f;
             A.area = D2D1::RectF(0, t, w, bottom); A.textX = PAD + w * A.margin / 100; A.textY = ry; dc->SetTransform(D2D1::Matrix3x2F(A.mirror ? -1.f : 1.f, 0, 0, A.flip ? -1.f : 1.f, A.mirror ? w : 0, A.flip ? t + bottom : 0) * world);
             if (!scriptGrad || !amberGrad || gradInkId != A.inkId * 100000 + themeVersion + accVersion || gradSize != A.size || gradTop != t || gradBot != bottom) {
                 float fade = 1 - std::min(.3f, A.size * .9f / (bottom - t));
