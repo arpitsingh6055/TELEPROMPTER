@@ -1,0 +1,26 @@
+name: test-release
+# Puts the x64 program of one finished release-candidate run on a public pre-release, exactly as it was tested. To publish another one, change RUN and TAG.
+on:
+  push:
+    paths: [".github/workflows/test-release.yml"]
+permissions:
+  contents: write
+  actions: read
+env:
+  RUN: "51198032812"
+  COMMIT: 0b871c35a8510f6810d661249a369744dd33729b
+  TAG: rc1-test1
+  GH_TOKEN: ${{ github.token }}
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Get the tested program
+        run: gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n rc -D rc
+      - name: Publish it
+        run: |
+          cd "$(dirname "$(find rc -path '*x64/teleprompter.exe' | head -1)")"
+          sha256sum teleprompter.exe | tee /tmp/sum; stat -c %s teleprompter.exe
+          gh release create "$TAG" teleprompter.exe -R "$GITHUB_REPOSITORY" --target "$COMMIT" --prerelease --title "Test build $TAG" \
+            --notes "Test build for 64-bit Windows, not signed. SHA-256: $(cut -d' ' -f1 /tmp/sum)"
