@@ -42,7 +42,8 @@ inline unsigned signs() {
     QUERY_USER_NOTIFICATION_STATE q; if (SUCCEEDED(SHQueryUserNotificationState(&q))) { if (q == QUNS_BUSY || q == QUNS_RUNNING_D3D_FULL_SCREEN || q == QUNS_PRESENTATION_MODE) r |= SHOW; if (q == QUNS_NOT_PRESENT) r |= AWAY; }
     return r;
 }
-inline const wchar_t* why(unsigned s) {      // the most telling one
+inline const wchar_t* why(unsigned s, bool brief = false) {      // the most telling one
+    if (brief) return s & CALL ? L"mic or camera on" : s & CAPTURE ? L"screen captured" : s & RECORDER ? L"recorder open" : s & SCREEN ? L"new screen" : s & SHOW ? L"full screen" : s & AWAY ? L"PC was locked" : L"";
     return s & CALL ? L"microphone or camera in use" : s & CAPTURE ? L"the screen is being captured" : s & RECORDER ? L"a recorder is open" : s & SCREEN ? L"another screen is connected" : s & SHOW ? L"something is full screen" : s & AWAY ? L"the PC was locked" : L"";
 }
 }
