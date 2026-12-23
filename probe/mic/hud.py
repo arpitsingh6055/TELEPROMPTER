@@ -23,7 +23,7 @@ class Hud:
     def __init__(self, exe, *args, settings="", script="Good morning, and thank you for joining. Today I will show you how we cut the time a customer waits for an answer, and what we want to do next.", **env):
         DATA.mkdir(exist_ok=True)
         if settings is not None:
-            (DATA / "settings.ini").write_text("[hud]\ncountdown=0\n" + settings, encoding="utf-8")
+            (DATA / "settings.ini").write_text("[hud]\ndesign=2\ncountdown=0\n" + settings, encoding="utf-8")
         (DATA / "script.txt").write_text(script, encoding="utf-8")
         self.p = subprocess.Popen([exe, *args], env=dict(os.environ, TELEPROMPTER_TEST="1", **env))
         self.h = None

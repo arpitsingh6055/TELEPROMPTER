@@ -1,9 +1,28 @@
 #include <winver.h>
 1 ICON "app.ico"
 1 24 "app.manifest"
+200 RCDATA "art/mic.png"
+201 RCDATA "art/stack.png"
+202 RCDATA "art/bubble.png"
+203 RCDATA "art/coil.png"
+204 RCDATA "art/flag.png"
+205 RCDATA "art/pencil.png"
+220 RCDATA "art/mic-small.png"
+221 RCDATA "art/stack-small.png"
+222 RCDATA "art/bubble-small.png"
+223 RCDATA "art/coil-small.png"
+224 RCDATA "art/flag-small.png"
+225 RCDATA "art/pencil-small.png"
+226 RCDATA "art/page-small.png"
+227 RCDATA "art/clip-small.png"
+228 RCDATA "art/deck-small.png"
+240 RCDATA "art/outfit-200.ttf"
+241 RCDATA "art/outfit-400.ttf"
+242 RCDATA "art/outfit-600.ttf"
+243 RCDATA "art/outfit-800.ttf"
 1 VERSIONINFO
-FILEVERSION 1,2,0,0
-PRODUCTVERSION 1,2,0,0
+FILEVERSION 1,3,0,0
+PRODUCTVERSION 1,3,0,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -13,12 +32,12 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "Teleprompter Project"
       VALUE "FileDescription", "Teleprompter"
-      VALUE "FileVersion", "1.2.0.0"
+      VALUE "FileVersion", "1.3.0.0"
       VALUE "InternalName", "Teleprompter"
       VALUE "LegalCopyright", "Copyright (c) 2026 Teleprompter Contributors"
       VALUE "OriginalFilename", "teleprompter.exe"
       VALUE "ProductName", "Teleprompter"
-      VALUE "ProductVersion", "1.2.0.0"
+      VALUE "ProductVersion", "1.3.0.0"
     END
   END
   BLOCK "VarFileInfo"

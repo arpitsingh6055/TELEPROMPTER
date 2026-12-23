@@ -29,7 +29,8 @@
 #include <d3d11.h>
 #include <dxgi1_3.h>
 #include <d2d1_1.h>
-#include <dwrite.h>
+#include <dwrite_3.h>
+#include <wincodec.h>
 #include <dcomp.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -63,7 +64,7 @@ using Microsoft::WRL::ComPtr;
 enum Id { NONE, RESET, FONT, OPACITY, SPEED, PLAY, PASTE, SNAP, LOCK, HIDE, CLOSE, SLIDER, DRAG, SIZE_R, SIZE_B, SIZE_RB, BODY,
     SLIDER2, LEFT_, CENTER_, RIGHT_, MIRROR, FLIP, VOICE, SLIDES, CDOWN, INK0, INK4 = INK0 + 4, PAPER0, PAPER3 = PAPER0 + 3,
     WRITE, DONE, HEADING, BULLET, CUE, FRESH, UNDO, REDO, EDIT, TALK, REPORT, DECK, MIC, MICOFF, MIC0, MIC9 = MIC0 + 32,
-    WINMODE, TOPMOST, HOTKEYS, FOCUSPAUSE, DIAGLOG, DIAGEXP, DIAGCLEAR, SCRIPT, SETTINGS, OPENFILE, MODE0, MODE2 = MODE0 + 2, FILE0, FILE31 = FILE0 + 31, SEEK, PREV, NEXT, ZOOM, PAPER4 };      // MIC0 is Automatic, then one for each microphone; append new IDs after MIC9 to preserve test-harness enum values
+    WINMODE, TOPMOST, HOTKEYS, FOCUSPAUSE, DIAGLOG, DIAGEXP, DIAGCLEAR, SCRIPT, SETTINGS, OPENFILE, MODE0, MODE2 = MODE0 + 2, FILE0, FILE31 = FILE0 + 31, SEEK, PREV, NEXT, ZOOM, PAPER4, THUMB0, THUMB4 = THUMB0 + 4 };      // MIC0 is Automatic, then one for each microphone; append new IDs after MIC9 to preserve test-harness enum values
 enum Shield { UNKNOWN, HIDDEN, VISIBLE };
 struct Hit { Id id; D2D1_RECT_F r; };
 struct Section { UINT32 pos; std::wstring name; };
@@ -71,7 +72,8 @@ enum Kind { CUES, HEADS, DOTS_ };
 struct Range { UINT32 pos, len; Kind kind; };
 struct Parsed { std::wstring text; std::vector<Section> sections; std::vector<Range> ranges; std::vector<UINT32> lines, stops; int words = 0, pointWords = 0, points = 0; };
 
-static const float BAR = 50, FOOT = 34, DOCK = 60, ROW = 36, PAD = 28, PT = BAR + 6, SEEK_X = 26, MIN_W = 700, MIN_H = 270;      // PT: where a panel starts; DOCK: the player under the text, FOOT: the thin line there while it is locked or written in
+static const float BAR = 50, FOOT = 34, DOCK = 60, DOCK_BIG = 92, ROW = 36, PAD = 28, PT = BAR + 6, SEEK_X = 26, MIN_W = 700, MIN_H = 270, STAGE = 330, STAGE_H = 440;      // PT: where a panel starts; DOCK: the player under the text, FOOT: the thin line there while it is locked or written in
+static const int THUMBS = 5;
 static const float TEXT_MIN = 20, TEXT_MAX = 120, WPM_MIN = 60, WPM_MAX = 240, MARGIN_MAX = 30, LENGTH_MAX = 90;
 static const float ALPHA_MIN = 0.80f;    // every word stays at 4.5:1 or better even over a pure white or black page: probe/rc/contrast.py
 using Rgb = D2D1_COLOR_F;
@@ -79,11 +81,11 @@ struct Tint { const wchar_t* name; Rgb onDark, onLight; };
 static const Tint INKS[5] = {{L"White", {1, 1, 1, 1}, {.07f, .07f, .10f, 1}}, {L"Yellow", {1, .93f, .55f, 1}, {.33f, .22f, 0, 1}}, {L"Mint", {.66f, .97f, .80f, 1}, {.01f, .28f, .16f, 1}}, {L"Sky", {.66f, .84f, 1, 1}, {.03f, .20f, .50f, 1}}, {L"Pink", {1, .84f, .89f, 1}, {.50f, .05f, .23f, 1}}};
 struct Theme { const wchar_t* name; Rgb top, low, glowA, glowB, acc, fillA, fillB, onFill, dot; float light; };      // dot: how it is shown in the Look panel
 static const Theme THEMES[5] = {
-    {L"Graphite", {.085f, .088f, .118f, 1}, {.040f, .042f, .060f, 1}, {.215f, .180f, .520f, .52f}, {.420f, .165f, .090f, .42f}, {1, .78f, .38f, 1}, {1, .84f, .52f, 1}, {1, .62f, .32f, 1}, {.13f, .07f, .02f, 1}, {.24f, .25f, .34f, 1}, 0},
+    {L"Graphite", {.100f, .100f, .122f, 1}, {.072f, .072f, .090f, 1}, {.300f, .300f, .400f, .22f}, {.250f, .220f, .260f, .18f}, {1, .78f, .38f, 1}, {1, .84f, .52f, 1}, {1, .62f, .32f, 1}, {.13f, .07f, .02f, 1}, {.24f, .25f, .34f, 1}, 0},
     {L"Black", {0, 0, 0, 1}, {0, 0, 0, 1}, {.06f, .06f, .07f, .40f}, {.05f, .05f, .06f, .30f}, {1, .78f, .38f, 1}, {1, .84f, .52f, 1}, {1, .66f, .30f, 1}, {.13f, .07f, .02f, 1}, {0, 0, 0, 1}, 0},
     {L"Ocean", {.022f, .085f, .155f, 1}, {.012f, .032f, .095f, 1}, {.020f, .285f, .330f, .60f}, {.185f, .140f, .500f, .55f}, {.52f, .93f, .89f, 1}, {.60f, .97f, .90f, 1}, {.20f, .68f, .88f, 1}, {.01f, .10f, .14f, 1}, {.10f, .46f, .60f, 1}, 0},
     {L"Sakura", {.165f, .042f, .088f, 1}, {.095f, .022f, .060f, 1}, {.460f, .130f, .230f, .55f}, {.400f, .070f, .210f, .50f}, {1, .76f, .82f, 1}, {1, .72f, .78f, 1}, {.98f, .40f, .54f, 1}, {.17f, .02f, .06f, 1}, {.80f, .32f, .46f, 1}, 0},
-    {L"Frost", {.988f, .984f, .992f, 1}, {.940f, .945f, .965f, 1}, {1, .840f, .745f, .55f}, {.860f, .840f, 1, .55f}, {.56f, .16f, .01f, 1}, {1, .66f, .38f, 1}, {.98f, .40f, .18f, 1}, {.17f, .05f, 0, 1}, {.97f, .96f, .98f, 1}, 1}};
+    {L"Frost", {.992f, .990f, .984f, 1}, {.968f, .966f, .960f, 1}, {1, 1, 1, .50f}, {.930f, .925f, .940f, .40f}, {.56f, .16f, .01f, 1}, {1, .66f, .38f, 1}, {.98f, .40f, .18f, 1}, {.17f, .05f, 0, 1}, {.97f, .96f, .98f, 1}, 1}};
 
 // The app has no way to show itself in captures. The tests need one to prove that their cameras work, so they build a
 // second program from this file with CAPTURE_CONTROL defined. In the app these are constants and the code behind them is gone.
@@ -115,7 +117,7 @@ static struct {
     int gfxFailCount = 0; ULONGLONG lastGfxRetry = 0;
     std::wstring osVersionStr, gfxBackend, dxgiAdapter, testId;
     int dxgiAdapterCount = 0;
-    bool elevated = false, dxgiSoftwareAdapter = false; bool deckOpen = false, hideTold = false; ULONGLONG hoverAt = 0; bool used = false; int fileTop = 0;
+    bool elevated = false, dxgiSoftwareAdapter = false; bool deckOpen = false, hideTold = false; ULONGLONG hoverAt = 0; bool used = false, stage = false; int thumbTop = 0; int fileTop = 0;
     double lastFrameRenderMs = 0.0, lastCaptureCheckMs = 0.0, lastDisplayPollMs = 0.0;
     diag::Logger log;
     assistant::AssistantModule assistant;
@@ -124,18 +126,20 @@ static struct {
 
 static const UINT BUFFERS = 3; static ComPtr<ID3D11Device> d3d; static ComPtr<IDXGISwapChain1> chain; static ComPtr<ID2D1Factory1> d2f; static ComPtr<ID2D1Device> d2d; static ComPtr<ID2D1DeviceContext> dc;
 static ComPtr<IDCompositionDevice> comp; static ComPtr<IDCompositionTarget> compTarget; static ComPtr<IDCompositionVisual> visual;
-static ComPtr<IDWriteFactory> dw; static ComPtr<IDWriteTextFormat> fUi, fUiBold, fSmall, fIcon, fTimer, fNotice, fBig; static ComPtr<IDWriteTextLayout> script; static ComPtr<ID2D1SolidColorBrush> br, amberBr;
+static ComPtr<IDWriteFactory> dw; static ComPtr<IDWriteTextFormat> fUi, fUiBold, fSmall, fIcon, fTimer, fNotice, fBig, fClock; static ComPtr<IDWriteTextLayout> script; static ComPtr<ID2D1SolidColorBrush> br, amberBr;
 static ComPtr<ID2D1LinearGradientBrush> scriptGrad, amberGrad;
 static int gradInkId = -1; static float gradSize = -1, gradTop = -1, gradBot = -1; static bool gradScriptDirty = true;
 #ifdef CAPTURE_CONTROL
 static int testLose = 0, testFailInit = 0; static HRESULT testFrame = S_OK;      // the tests lose the graphics device on purpose: 1 while drawing, 2 while resizing; the next testFailInit attempts to make a new one fail
 #endif
 static HDC dotMemDc = nullptr; static HBITMAP dotBmp = nullptr;
-static std::wstring uiFont, iconFont;
+static std::wstring uiFont, iconFont; static ComPtr<IDWriteFontCollection> brand;      // Outfit, which is in the program itself
 static double qpcMs(LARGE_INTEGER t0, LARGE_INTEGER t1) { static LARGE_INTEGER freq{}; if (!freq.QuadPart) QueryPerformanceFrequency(&freq); return freq.QuadPart ? (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / freq.QuadPart : 0.0; }
 
-static float W() { RECT r; GetClientRect(A.h, &r); return r.right * 96.f / A.dpi; }
-static float H() { RECT r; GetClientRect(A.h, &r); return r.bottom * 96.f / A.dpi; }
+static float wholeW() { RECT r{}; GetClientRect(A.h, &r); return r.right * 96.f / A.dpi; }
+static float H() { RECT r{}; GetClientRect(A.h, &r); return r.bottom * 96.f / A.dpi; }
+static float X0() { return !A.mirror && !A.flip && H() >= STAGE_H && wholeW() >= MIN_W + STAGE ? STAGE : 0; }      // how wide the stage is. A window that is small, or read in a mirror, has none
+static float W() { return wholeW() - X0(); }      // the part with the script. Everything is placed from its left edge
 static void toast(const std::wstring& t) { A.toast = t; A.toastEnd = GetTickCount64() + 2600; A.dirty = true; }
 static bool sample = false;      // nobody has put a script in yet
 static bool concealed() { return A.mirrored || A.remote || (!showInCaptures && (!A.osSupported || !A.dwmComposing || !A.flagOk || A.shield == VISIBLE)); }
@@ -151,7 +155,7 @@ static void rowsChanged(); static void collectWords();
 static void buildLayout() {
     if (!dw) return;
     float w = std::max(120.f, W() * (1 - 2 * A.margin / 100) - 2 * PAD - 8); float keep = A.layoutH > 1 ? A.scroll / A.layoutH : 0;
-    ComPtr<IDWriteTextFormat> f; dw->CreateTextFormat(uiFont.c_str(), nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, A.size, L"", &f);
+    ComPtr<IDWriteTextFormat> f; dw->CreateTextFormat(uiFont.c_str(), brand.Get(), DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, A.size, L"", &f);
     f->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, A.size * 1.42f, A.size * 1.08f); f->SetTextAlignment(A.align == 1 ? DWRITE_TEXT_ALIGNMENT_CENTER : A.align == 2 ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING);
     script.Reset(); dw->CreateTextLayout(A.text.c_str(), (UINT32)A.text.size(), f.Get(), w, 1e6f, &script); if (!script) return;
     for (auto& r : A.ranges) { DWRITE_TEXT_RANGE t{r.pos, r.len}; script->SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, t); if (r.kind != DOTS_) script->SetFontSize(A.size * (r.kind == HEADS ? 0.62f : 0.72f), t); }
@@ -317,7 +321,7 @@ static void save() {
         {L"margin", (int)A.margin}, {L"length", (int)A.length}, {L"align", A.align}, {L"ink", A.inkId},
         {L"paper", A.paperId}, {L"mirror", A.mirror}, {L"flip", A.flip}, {L"countdown", A.countdown},
         {L"meter", A.meter}, {L"mode", (int)A.mode}, {L"topmost", A.alwaysOnTop},
-        {L"hotkeys", A.globalHotkeys}, {L"pauseonblur", A.pauseOnFocusLoss}, {L"callapps", A.identifyCallApps}, {L"voiceallowed", A.allowSpeech}, {L"hidetold", A.hideTold}, {L"tall", (int)A.tall}, {L"modebefore", A.modeBefore}
+        {L"hotkeys", A.globalHotkeys}, {L"pauseonblur", A.pauseOnFocusLoss}, {L"callapps", A.identifyCallApps}, {L"voiceallowed", A.allowSpeech}, {L"hidetold", A.hideTold}, {L"tall", (int)A.tall}, {L"modebefore", A.modeBefore}, {L"design", 2}
     };
     for (auto& m : more) { swprintf(b, 128, L"%d", m.v); put(m.k, b); }
     put(L"mic", A.micId.c_str()); put(L"file", (A.slides ? A.ownPath : A.path).c_str());
@@ -366,7 +370,7 @@ static void checkCapture() {
     }
     // The status dot alternates between two shades. Seeing the current shade in a screen capture twice running means this window is being captured.
     if (!A.hidden) {
-        POINT p{(LONG)std::lround(A.dot.x * A.dpi / 96), (LONG)std::lround(A.dot.y * A.dpi / 96)}; ClientToScreen(A.h, &p);
+        POINT p{(LONG)std::lround((A.dot.x + X0()) * A.dpi / 96), (LONG)std::lround(A.dot.y * A.dpi / 96)}; ClientToScreen(A.h, &p);
         if (MonitorFromPoint(p, MONITOR_DEFAULTTONULL)) {
             HDC s = GetDC(nullptr);
             COLORREF c = CLR_INVALID;
@@ -802,7 +806,7 @@ static Slide sliderAt(int row) {      // each panel has one or two sliders, then
     return {nullptr, nullptr, 0, 1};
 }
 static const float CARD = 60;
-static float footNow() { return A.locked || A.writing ? FOOT : DOCK; }
+static float footNow() { return A.locked || A.writing ? FOOT : A.stage ? DOCK_BIG : DOCK; }
 static float rowY(int i) { return PT + ROW * i + ROW / 2; }
 static int panelRows() { return A.panel == FONT || A.panel == SPEED ? 3 : A.panel == OPACITY ? 2 : A.panel == SETTINGS ? 4 : 0; }
 static float panelEnd() { return A.panel == SCRIPT ? PT + CARD + 36 : PT + 8 + ROW * panelRows(); }
@@ -821,7 +825,7 @@ static void act(Id id) {
     if (id >= MIC0 && id <= MIC9) { pickMic(id - MIC0); return; }
     if (id >= FILE0 && id <= FILE31) { if (size_t(id - FILE0) < docs.size()) { std::wstring p = docs[id - FILE0].path; finishWrite(); if (!isDocument(p)) remember(A.slides ? A.ownRaw : A.raw); openPath(p); } return; }
     switch (id) {
-    case RESET: motion::set(SPIN_KEY, 0); reset(); break; case PREV: skip(-1); break; case NEXT: skip(1); break; case PAPER4: A.paperId = 4; save(); break; case ZOOM: setMode(A.mode == compat::MODE_COMPACT_BAR ? (compat::PresentationMode)std::clamp(A.modeBefore == compat::MODE_COMPACT_BAR ? 0 : A.modeBefore, 0, 2) : compat::MODE_COMPACT_BAR); break; case PLAY: play(); break; case PASTE: paste(); break; case SNAP: snap(); break; case LOCK: setLock(true); break; case HIDE: if (A.hideTold || !A.globalHotkeys) { setHidden(true); break; } A.hideTold = true; save(); toast(L"Hiding. Ctrl+Alt+H brings it back"); SetTimer(A.h, 5, 1800, nullptr); break;      // the first time, say how to get it back before it is gone
+    case RESET: motion::set(SPIN_KEY, 0); reset(); break; case THUMB0: case THUMB0 + 1: case THUMB0 + 2: case THUMB0 + 3: case THUMB4: if (size_t i = A.thumbTop + id - THUMB0; i < chapters.size()) { A.target = posY(A.sections[chapters[i].second].pos); A.dirty = true; } break; case PREV: skip(-1); break; case NEXT: skip(1); break; case PAPER4: A.paperId = 4; save(); break; case ZOOM: setMode(A.mode == compat::MODE_COMPACT_BAR ? (compat::PresentationMode)std::clamp(A.modeBefore == compat::MODE_COMPACT_BAR ? 0 : A.modeBefore, 0, 2) : compat::MODE_COMPACT_BAR); break; case PLAY: play(); break; case PASTE: paste(); break; case SNAP: snap(); break; case LOCK: setLock(true); break; case HIDE: if (A.hideTold || !A.globalHotkeys) { setHidden(true); break; } A.hideTold = true; save(); toast(L"Hiding. Ctrl+Alt+H brings it back"); SetTimer(A.h, 5, 1800, nullptr); break;      // the first time, say how to get it back before it is gone
     case OPENFILE: A.panel = OPENFILE; findDocs(); break;
     case CLOSE: DestroyWindow(A.h); break; case FONT: case OPACITY: case SPEED: case SCRIPT: case SETTINGS: A.panel = A.panel == id ? NONE : id; break;
     case LEFT_: case CENTER_: case RIGHT_: A.align = id - LEFT_; buildLayout(); A.log.record("info", "config", "Text alignment changed"); break;
@@ -886,6 +890,16 @@ static std::wstring hintFor(Id id) {      // a shortcut that is switched off is 
 }
 
 // ---------- drawing ----------
+static void loadBrand() {
+    static bool tried = false; if (tried) return; tried = true;
+    ComPtr<IDWriteFactory5> f; if (FAILED(dw.As(&f))) return; static ComPtr<IDWriteInMemoryFontFileLoader> loader; if (FAILED(f->CreateInMemoryFontFileLoader(&loader)) || FAILED(f->RegisterFontFileLoader(loader.Get()))) return;
+    ComPtr<IDWriteFontSetBuilder1> b; if (FAILED(f->CreateFontSetBuilder(&b))) return; int n = 0;
+    for (int id = 240; id < 244; id++) {
+        HRSRC found = FindResourceW(nullptr, MAKEINTRESOURCEW(id), RT_RCDATA); HGLOBAL loaded = found ? LoadResource(nullptr, found) : nullptr; void* data = loaded ? LockResource(loaded) : nullptr; if (!data) continue;
+        ComPtr<IDWriteFontFile> file; if (SUCCEEDED(loader->CreateInMemoryFontFileReference(f.Get(), data, SizeofResource(nullptr, found), nullptr, &file)) && SUCCEEDED(b->AddFontFile(file.Get()))) n++;
+    }
+    ComPtr<IDWriteFontSet> set; ComPtr<IDWriteFontCollection1> c; if (n == 4 && SUCCEEDED(b->CreateFontSet(&set)) && SUCCEEDED(f->CreateFontCollectionFromFontSet(set.Get(), &c))) c.As(&brand);
+}
 static bool hasFont(const wchar_t* n) { ComPtr<IDWriteFontCollection> c; dw->GetSystemFontCollection(&c); UINT32 i; BOOL e = FALSE; c->FindFamilyName(n, &i, &e); return e; }
 static bool initGraphics() {
 #ifdef CAPTURE_CONTROL
@@ -918,10 +932,10 @@ static bool initGraphics() {
     if (FAILED(hr = comp->CreateTargetForHwnd(A.h, TRUE, &compTarget)) || FAILED(hr = comp->CreateVisual(&visual))) { A.log.record("error", "graphics", "DirectComposition target creation failed", 0, hr); return false; }
     visual->SetContent(chain.Get()); compTarget->SetRoot(visual.Get()); comp->Commit();
     if (!dw) DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)dw.ReleaseAndGetAddressOf());
-    uiFont = hasFont(L"Segoe UI Variable Text") ? L"Segoe UI Variable Text" : L"Segoe UI"; iconFont = hasFont(L"Segoe Fluent Icons") ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets";
-    auto mk = [&](ComPtr<IDWriteTextFormat>& f, const std::wstring& fam, float sz, DWRITE_FONT_WEIGHT w, DWRITE_TEXT_ALIGNMENT al) { dw->CreateTextFormat(fam.c_str(), nullptr, w, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, sz, L"", &f); f->SetTextAlignment(al); f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP); };
+    loadBrand(); uiFont = brand ? L"Outfit" : hasFont(L"Segoe UI Variable Text") ? L"Segoe UI Variable Text" : L"Segoe UI"; iconFont = hasFont(L"Segoe Fluent Icons") ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets";
+    auto mk = [&](ComPtr<IDWriteTextFormat>& f, const std::wstring& fam, float sz, DWRITE_FONT_WEIGHT w, DWRITE_TEXT_ALIGNMENT al) { dw->CreateTextFormat(fam.c_str(), fam == uiFont ? brand.Get() : nullptr, w, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, sz, L"", &f); f->SetTextAlignment(al); f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP); };
     mk(fUi, uiFont, 13, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING); mk(fSmall, uiFont, 12, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING); mk(fUiBold, uiFont, 13, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER); mk(fIcon, iconFont, 16, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER);
-    mk(fBig, uiFont, 32, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER); mk(fTimer, uiFont, 15, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING); mk(fNotice, uiFont, 17, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER); fNotice->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+    mk(fClock, uiFont, 27, DWRITE_FONT_WEIGHT_EXTRA_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING); mk(fBig, uiFont, 32, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER); mk(fTimer, uiFont, 15, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING); mk(fNotice, uiFont, 17, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER); fNotice->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
     { ComPtr<IDWriteInlineObject> dots; DWRITE_TRIMMING t{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0}; dw->CreateEllipsisTrimmingSign(fUi.Get(), &dots); fUi->SetTrimming(&t, dots.Get()); fSmall->SetTrimming(&t, dots.Get()); } return true;      // a long name ends in dots
 }
 static void paintText(); static void dropLook();
@@ -942,7 +956,7 @@ static float ga = 1;      // everything is drawn this much there: for fading a p
 static D2D1::Matrix3x2F world = D2D1::Matrix3x2F::Identity();
 static ComPtr<ID2D1LinearGradientBrush> fillBr; static ComPtr<ID2D1RadialGradientBrush> glowBr, lightBr; static ComPtr<ID2D1Bitmap1> pane; static ComPtr<ID2D1BitmapBrush> noise; static ComPtr<ID2D1StrokeStyle> roundLine;
 static int brushVersion = 0; static struct { float w, h, alpha; UINT dpi; int version; } paneIs{};
-enum Key { APPEAR = 1, CONTENT = 3, TOP_, CALM, HUD_, TIP_, LIGHTS, NEAR_, SEEKING, GEAR, SPIN = SPIN_KEY, MORPH, TABS = 20, MODES = 30, ALIGNS = 40, WRITES = 50, HEAT = 1000, PRESS = 2000, FLIPPED = 3000, VALUE = 4000, RING = 5000 };
+enum Key { APPEAR = 1, CONTENT = 3, TOP_, CALM, HUD_, TIP_, LIGHTS, NEAR_, SEEKING, GEAR, SPIN = SPIN_KEY, MORPH, PICK, LINE_, TABS = 20, MODES = 30, ALIGNS = 40, WRITES = 50, HEAT = 1000, PRESS = 2000, FLIPPED = 3000, VALUE = 4000, RING = 5000 };
 
 static float mix(float a, float b, float t) { return a + (b - a) * t; }
 static Rgb mix(Rgb a, Rgb b, float t) { return {mix(a.r, b.r, t), mix(a.g, b.g, t), mix(a.b, b.b, t), mix(a.a, b.a, t)}; }
@@ -953,9 +967,10 @@ static bool blendTheme() {      // a new theme flows in, colour by colour
     for (int i = 0; i < 8; i++) { *a[i] = mix(*a[i], *b[i], k); far_ = std::max({far_, std::fabs(a[i]->r - b[i]->r), std::fabs(a[i]->g - b[i]->g), std::fabs(a[i]->b - b[i]->b)}); }
     T.light = mix(T.light, to.light, k); themeVersion++; if (far_ < .006f && std::fabs(T.light - to.light) < .006f) T = to; else motion::moving = true; return true;
 }
-static void dropLook() { fillBr.Reset(); glowBr.Reset(); lightBr.Reset(); pane.Reset(); noise.Reset(); roundLine.Reset(); brushVersion = 0; paneIs = {}; }
+static void dropArt(); static int accVersion = 0;
+static void dropLook() { fillBr.Reset(); glowBr.Reset(); lightBr.Reset(); pane.Reset(); noise.Reset(); roundLine.Reset(); brushVersion = 0; paneIs = {}; dropArt(); }
 static void lookBrushes() {
-    if (brushVersion == themeVersion && fillBr) return; brushVersion = themeVersion;
+    static int accWas; if (brushVersion == themeVersion && accWas == accVersion && fillBr) return; brushVersion = themeVersion; accWas = accVersion;
     auto stops = [&](Rgb a, Rgb b) { D2D1_GRADIENT_STOP s[2] = {{0, a}, {1, b}}; ComPtr<ID2D1GradientStopCollection> c; dc->CreateGradientStopCollection(s, 2, &c); return c; };
     auto soft = [&](Rgb a) { D2D1_GRADIENT_STOP s[4]; const float at[] = {0, .35f, .7f, 1}, much[] = {1, .55f, .14f, 0}; for (int i = 0; i < 4; i++) { s[i] = {at[i], a}; s[i].color.a = much[i]; } ComPtr<ID2D1GradientStopCollection> c; dc->CreateGradientStopCollection(s, 4, &c); return c; };
     fillBr.Reset(); glowBr.Reset(); lightBr.Reset(); auto p = D2D1::Point2F(0, 0);
@@ -991,7 +1006,7 @@ static void arc(D2D1_POINT_2F c, float r, float part, ID2D1Brush* b, float thick
     part = std::clamp(part, .001f, .999f); float a = part * 6.2831853f; ComPtr<ID2D1PathGeometry> g; ComPtr<ID2D1GeometrySink> s; if (FAILED(d2f->CreatePathGeometry(&g)) || FAILED(g->Open(&s))) return;
     s->BeginFigure(D2D1::Point2F(c.x, c.y - r), D2D1_FIGURE_BEGIN_HOLLOW); s->AddArc(D2D1::ArcSegment(D2D1::Point2F(c.x + r * std::sin(a), c.y - r * std::cos(a)), D2D1::SizeF(r, r), 0, D2D1_SWEEP_DIRECTION_CLOCKWISE, part > .5f ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL)); s->EndFigure(D2D1_FIGURE_END_OPEN); if (SUCCEEDED(s->Close())) dc->DrawGeometry(g.Get(), b, thick, roundLine.Get());
 }
-static const float ROUND = 22;
+static const float ROUND = 32;
 static void paintPane(float w, float h) {      // the sheet itself, drawn once and kept, because its lights and grain are the same in every frame
     auto all = round(D2D1::RectF(.5f, .5f, w - .5f, h - .5f), ROUND); auto stops = [&](std::initializer_list<D2D1_GRADIENT_STOP> s) { ComPtr<ID2D1GradientStopCollection> c; dc->CreateGradientStopCollection(s.begin(), (UINT32)s.size(), &c); return c; };
     auto line = [&](D2D1_POINT_2F a, D2D1_POINT_2F b, std::initializer_list<D2D1_GRADIENT_STOP> s) { ComPtr<ID2D1LinearGradientBrush> g; dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(a, b), stops(s).Get(), &g); return g; };
@@ -1015,9 +1030,9 @@ static void sheet(float w, float h, ID2D1Image* back) {
         if (!pane || pane->GetPixelSize().width != size.width || pane->GetPixelSize().height != size.height || paneIs.dpi != A.dpi) { pane.Reset(); dc->CreateBitmap(size, nullptr, 0, D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), (float)A.dpi, (float)A.dpi), &pane); }
         if (!pane) return; auto at = world; dc->SetTransform(D2D1::Matrix3x2F::Identity()); dc->SetTarget(pane.Get()); paintPane(w, h); dc->SetTarget(back); dc->SetTransform(at); paneIs = {w, h, A.alpha, A.dpi, themeVersion};
     }
-    auto r = D2D1::RectF(0, 0, w, h); dc->DrawBitmap(pane.Get(), &r, ga, D2D1_INTERPOLATION_MODE_LINEAR);
+    const float x0 = X0(); auto r = D2D1::RectF(-x0, 0, w - x0, h); dc->DrawBitmap(pane.Get(), &r, ga, D2D1_INTERPOLATION_MODE_LINEAR);
     // the edge lights up near the pointer
-    float n = motion::to(NEAR_, A.hover != NONE && !A.playing ? 1.f : 0.f, .5f); if (n > .01f) dc->DrawRoundedRectangle(round(D2D1::RectF(1, 1, w - 1, h - 1), ROUND - .5f), glow(lightBr.Get(), A.mouse, 190, 150, .75f * n), 1.4f);
+    float n = motion::to(NEAR_, A.hover != NONE && !A.playing ? 1.f : 0.f, .5f); if (n > .01f) dc->DrawRoundedRectangle(round(D2D1::RectF(1 - x0, 1, w - x0 - 1, h - 1), ROUND - .5f), glow(lightBr.Get(), A.mouse, 190, 150, .75f * n), 1.4f);
 }
 
 // ---------- controls ----------
@@ -1029,6 +1044,8 @@ static void hot(D2D1_RECT_F r, float k, Id id, float rest = 0) {      // the gro
 static void iconButton(Id id, const wchar_t* t, float x, float cy, float w, bool on = false, float strength = .90f, float turn = 0) {
     auto r = D2D1::RectF(x, cy - 15, x + w, cy + 15); A.hits.push_back({id, D2D1::RectF(x, cy - 17, x + w, cy + 17)}); Place p(scaled(1 - .10f * pressed(id), mid(r))); hot(r, 15, id, on ? .16f : 0); Place q(D2D1::Matrix3x2F::Rotation(turn, mid(r))); label(t, fIcon.Get(), r, fg(strength));
 }
+static ID2D1SolidColorBrush* keyFill(float a = 1) { return ink(tone({.965f, .960f, .950f, a}, {.115f, .115f, .145f, a})); }      // the strongest thing on the window: the play button and the chosen tab
+static ID2D1SolidColorBrush* keySign() { return ink(tone({.075f, .075f, .095f, 1}, {1, 1, 1, 1})); }
 struct Tab { Id id; const wchar_t* t; float w; };
 static float tabs(int key, const Tab* t, int n, float x, float cy, float tall, int active) {
     float wide = 6, y0 = cy - tall / 2, y1 = cy + tall / 2; for (int i = 0; i < n; i++) wide += t[i].w; auto all = D2D1::RectF(x, y0, x + wide, y1);
@@ -1038,9 +1055,9 @@ static float tabs(int key, const Tab* t, int n, float x, float cy, float tall, i
     if (there > .01f) {      // the pill stretches a little while it travels, as a drop would
         float px = x + (active >= 0 ? motion::to(key, tx, .42f, .16f) : motion::all[key].x), pw = active >= 0 ? motion::to(key + 1, tw, .36f) : motion::all[key + 1].x, pull = std::min(12.f, std::fabs(motion::speed(key)) * .012f);
         auto r = D2D1::RectF(std::max(x + 3, px - pull / 2), y0 + 3 + pull * .12f, std::min(x + wide - 3, px + pw + pull / 2), y1 - 3 - pull * .12f); float k = (tall - 6) / 2; Fade f(there);
-        if (T.light > .02f) dc->FillRoundedRectangle(round(D2D1::RectF(r.left, r.top + 1.5f, r.right, r.bottom + 1.5f), k), ink(0, 0, 0, .14f * T.light)); dc->FillRoundedRectangle(round(r, k), ink(1, 1, 1, mix(.19f, .96f, T.light))); dc->DrawRoundedRectangle(round(r, k), ink(1, 1, 1, .16f), 1);
+        if (T.light > .02f) dc->FillRoundedRectangle(round(D2D1::RectF(r.left, r.top + 1.5f, r.right, r.bottom + 1.5f), k), ink(0, 0, 0, .14f * T.light)); dc->FillRoundedRectangle(round(r, k), keyFill());
     }
-    l = x + 3; for (int i = 0; i < n; i++) { auto r = D2D1::RectF(l, y0 + 3, l + t[i].w, y1 - 3); A.hits.push_back({t[i].id, D2D1::RectF(l, y0, l + t[i].w, y1)}); if (i != active) hot(r, (tall - 6) / 2, t[i].id); { Place p(scaled(1 - .06f * pressed(t[i].id), mid(r))); label(t[i].t, fUiBold.Get(), r, fg(i == active ? 1.f : .86f)); } l += t[i].w; }
+    l = x + 3; for (int i = 0; i < n; i++) { auto r = D2D1::RectF(l, y0 + 3, l + t[i].w, y1 - 3); A.hits.push_back({t[i].id, D2D1::RectF(l, y0, l + t[i].w, y1)}); if (i != active) hot(r, (tall - 6) / 2, t[i].id); { Place p(scaled(1 - .06f * pressed(t[i].id), mid(r))); label(t[i].t, fUiBold.Get(), r, i == active ? keySign() : fg(.86f)); } l += t[i].w; }
     return x + wide + 10;
 }
 static float toggle(Id id, const wchar_t* t, float x, float cy, float w, bool on) {
@@ -1068,6 +1085,9 @@ static ULONGLONG openedAt = 0; static Id shownPanel = NONE;
 static float arrives(int i) { if (!motion::on) return 1; float t = (GetTickCount64() - openedAt) / 1000.f - i * .035f, k = t <= 0 ? 0 : 1 - std::exp(-t * 13); if (k < .995f) { motion::moving = true; return k; } return 1; }      // the parts of a panel come one after another
 struct Rise { Fade f; Place p; explicit Rise(int i) : f(arrives(i)), p(D2D1::Matrix3x2F::Translation(0, 9 * (1 - arrives(i)))) {} };
 
+static bool E_deck(); static void layoutText();
+#include "stage.h"
+
 static const float MIC_HEAD = 56, MIC_ROW = 30;
 static Rgb good() { return tone({.50f, .93f, .70f, 1}, {.03f, .42f, .22f, 1}); }
 static Rgb bad() { return tone({1, .62f, .59f, 1}, {.74f, .11f, .09f, 1}); }
@@ -1091,14 +1111,15 @@ static float drawMicPanel(float w, float bottom) {      // returns where the pan
     bar(w, y, A.micTop, fit, n); return y + 10;
 }
 static const Rgb ORANGE[2] = {{1, .62f, .36f, 1}, {.88f, .32f, .12f, 1}}, BLUE[2] = {{.42f, .70f, 1, 1}, {.13f, .42f, .92f, 1}}, VIOLET[2] = {{.74f, .58f, 1, 1}, {.46f, .30f, .90f, 1}}, GREEN[2] = {{.42f, .84f, .60f, 1}, {.08f, .56f, .36f, 1}}, RED[2] = {{1, .52f, .50f, 1}, {.84f, .20f, .22f, 1}}, GREY[2] = {{.62f, .66f, .74f, 1}, {.38f, .42f, .50f, 1}};
-static void card(Id id, const Rgb* c, const wchar_t* icon, const wchar_t* title, const std::wstring& more, float x, float y, float w, bool on, int i) {
-    auto r = D2D1::RectF(x, y, x + w, y + CARD); A.hits.push_back({id, r}); Rise a(i); float t = heat(id); Place p(scaled(1 - .035f * pressed(id), mid(r), -1.5f * t)); dc->FillRoundedRectangle(round(r, 14), ground(.085f)); hot(r, 14, id); dc->DrawRoundedRectangle(round(r, 14), on ? acc() : fg(.10f + .10f * t), on ? 1.6f : 1);
-    tile(D2D1::RectF(x + 9, y + 8, x + 33, y + 32), c[0], c[1], icon); leading(title, D2D1::RectF(x + 41, y + 7, r.right - 4, y + 33), fg(1)); label(more, fSmall.Get(), D2D1::RectF(x + 10, y + 33, r.right - 6, r.bottom - 5), fg(.84f));
+static void card(Id id, int picture, const wchar_t* title, const std::wstring& more, float x, float y, float w, bool on, int i) {
+    auto r = D2D1::RectF(x, y, x + w, y + CARD); A.hits.push_back({id, r}); Rise a(i); float t = motion::to(HEAT + id, A.hover == id ? 1.f : 0.f, .38f, .32f); Place p(scaled(1 - .035f * pressed(id), mid(r))); dc->FillRoundedRectangle(round(r, 18), ground(.085f)); if (t > .01f) dc->FillRoundedRectangle(round(r, 18), fg(.05f * std::min(t, 1.f))); if (on) dc->DrawRoundedRectangle(round(r, 18), acc(), 1.8f);
+    float text = picture >= 0 && art(picture, false) ? r.right - 46 : r.right - 6; { Place q(D2D1::Matrix3x2F::Rotation(-7 * t, D2D1::Point2F(r.right - 27, y + 18)) * D2D1::Matrix3x2F::Translation(0, -3 * t)); drawArt(picture, false, D2D1::Point2F(r.right - 27, y + 18), 46 + 5 * t); }      // the picture stands out of the card a little
+    leading(title, D2D1::RectF(x + 13, y + 8, text, y + 34), fg(1)); label(more, fSmall.Get(), D2D1::RectF(x + 13, y + 32, r.right - 6, r.bottom - 7), fg(.84f));
 }
 static void drawChoices(float w) {      // where the words come from: one button for each
     float each = (w - 2 * (PAD - 4) - 3 * 8) / 4, x = PAD - 4, y = PT + 6; bool waits = A.slides && !A.slide;
-    card(SLIDES, ORANGE, L"\uE7F4", L"PowerPoint", waits ? L"Open your deck first" : A.slides ? L"On. Press to stop" : A.deckOpen ? L"Your deck is open" : L"Notes follow your slides", x, y, each, A.slides, 0); x += each + 8;
-    card(OPENFILE, BLUE, L"\uE8A5", L"Document", L"Word, PDF or text", x, y, each, false, 1); x += each + 8; card(PASTE, VIOLET, L"\uE77F", L"Paste", L"The text you copied", x, y, each, false, 2); x += each + 8; card(WRITE, GREEN, L"\uE70F", L"Write", L"Type your own points", x, y, each, false, 3);
+    card(SLIDES, DECK_ART, L"PowerPoint", waits ? L"Open your deck first" : A.slides ? L"On. Press to stop" : A.deckOpen ? L"Your deck is open" : L"Notes follow your slides", x, y, each, A.slides, 0); x += each + 8;
+    card(OPENFILE, PAGE_ART, L"Document", L"Word, PDF or text", x, y, each, false, 1); x += each + 8; card(PASTE, CLIP_ART, L"Paste", L"The text you copied", x, y, each, false, 2); x += each + 8; card(WRITE, PENCIL_ART, L"Write", L"Type your own points", x, y, each, false, 3);
     Rise a(4); label(L"Now: " + (sample ? std::wstring(L"the welcome text. Choose one of these to start") : A.slides ? L"the notes of " + (D.name.empty() ? std::wstring(L"your deck") : leaf(D.name)) : A.path.empty() ? L"your own script, " + std::to_wstring(A.words) + L" words" : leaf(A.path)), fUi.Get(), D2D1::RectF(PAD, y + CARD + 3, w - PAD, y + CARD + 25), fg(.84f));
 }
 static float drawDocs(float w, float bottom) {      // the newest documents, in this window because Windows' own file window would be seen in a shared screen
@@ -1116,7 +1137,8 @@ static void bubble(const std::wstring& t, float cx, float y, float w, float ther
     dc->FillRoundedRectangle(round(D2D1::RectF(r.left - 1, r.top + 2, r.right + 1, r.bottom + 4), 15), ink(0, 0, 0, .22f)); dc->FillRoundedRectangle(round(r, 14), ink(.15f, .155f, .19f, .985f)); dc->DrawRoundedRectangle(round(r, 14), ink(1, 1, 1, .20f), 1); label(t, fUi.Get(), D2D1::RectF(x + 14, y, x + wide - 8, y + 28), ink(1, 1, 1));
 }
 static void drawTip(float w, float h) {      // says what a button does, next to the button and not at the other end of the window
-    static Id last; static std::wstring t; if (A.hover != last) { last = A.hover; motion::set(TIP_, 0); } bool wait = GetTickCount64() - A.hoverAt < 430; if (A.press || A.used || A.hover == BODY || A.hover == NONE || wait) return;      // whoever pressed it knows what it does, and the hint would cover what it opened t = hintFor(A.hover);
+    static Id last; static std::wstring t; if (A.hover != last) { last = A.hover; motion::set(TIP_, 0); } bool wait = GetTickCount64() - A.hoverAt < 430; if (A.press || A.used || A.hover == BODY || A.hover == NONE || wait) return;      // whoever pressed it knows what it does, and the hint would cover what it opened
+    t = hintFor(A.hover); if (A.hover >= THUMB0 && A.hover <= THUMB4) { size_t i = A.thumbTop + A.hover - THUMB0; if (concealed() || i >= chapters.size()) return; t = A.sections[chapters[i].second].name; }
     if (A.hover == SEEK) { t = chapterAt(std::clamp((A.mouse.x - SEEK_X) / (w - 2 * SEEK_X), 0.f, 1.f)); if (concealed() || t.empty()) return; } if (t.empty()) return;
     for (auto& q : A.hits) if (q.id == A.hover) { float y = q.r.bottom + 6, k = motion::to(TIP_, 1, .26f, .1f); bool above = y + 30 > h - 4 || A.hover == SEEK; if (above) y = q.r.top - 34; bubble(t, A.hover == SEEK ? A.mouse.x : mid(q.r).x, y, w, k, above ? 6.f : -6.f); return; }
 }
@@ -1127,10 +1149,10 @@ static std::wstring clock(double s) { wchar_t b[24]; int t = (int)s; if (t >= 36
 static void drawWriteBar(float w); static void drawEditor(float w, float top, float bottom); static std::wstring writeStatus(); static std::wstring writeCount();
 
 static void drawLights() {      // close, hide and small, where a Mac has them; the signs show when the pointer is near
-    const struct { Id id; Rgb c; } all[] = {{CLOSE, {1, .373f, .341f, 1}}, {HIDE, {.996f, .737f, .18f, 1}}, {ZOOM, {.157f, .784f, .251f, 1}}}; float cy = BAR / 2, near_ = motion::to(LIGHTS, A.hover == CLOSE || A.hover == HIDE || A.hover == ZOOM ? 1.f : 0.f, .2f);
+    const struct { Id id; Rgb c; } all[] = {{CLOSE, {1, .373f, .341f, 1}}, {HIDE, {.996f, .737f, .18f, 1}}, {ZOOM, {.157f, .784f, .251f, 1}}}; const float cy = BAR / 2 + (A.stage ? 5 : 0), left = A.stage ? 41 - STAGE : 25; const Rgb quiet = PALETTES[G.now.palette].on; float near_ = motion::to(LIGHTS, A.hover == CLOSE || A.hover == HIDE || A.hover == ZOOM ? 1.f : 0.f, .2f);
     for (int i = 0; i < 3; i++) {
-        auto& q = all[i]; auto c = D2D1::Point2F(25 + i * 23.f, cy); A.hits.push_back({q.id, D2D1::RectF(c.x - 11.5f, cy - 15, c.x + 11.5f, cy + 15)}); float r = 6.6f + .7f * heat(q.id); Place p(scaled(1 - .12f * pressed(q.id), c));
-        dc->FillEllipse(D2D1::Ellipse(c, r, r), ink(q.c)); dc->DrawEllipse(D2D1::Ellipse(c, r, r), ink(0, 0, 0, .16f), .8f); if (near_ < .02f) continue; auto b = ink(.12f, .05f, .02f, .78f * near_); const float k = 2.7f; auto line = [&](float x0, float y0, float x1, float y1) { dc->DrawLine(D2D1::Point2F(c.x + x0, cy + y0), D2D1::Point2F(c.x + x1, cy + y1), b, 1.5f, roundLine.Get()); };
+        auto& q = all[i]; auto c = D2D1::Point2F(left + i * 23.f, cy); A.hits.push_back({q.id, D2D1::RectF(c.x - 11.5f, cy - 15, c.x + 11.5f, cy + 15)}); float r = 6.6f + .7f * heat(q.id); Place p(scaled(1 - .12f * pressed(q.id), c));
+        Rgb rest = quiet; rest.a = .30f; dc->FillEllipse(D2D1::Ellipse(c, r, r), ink(A.stage ? mix(rest, q.c, near_) : q.c)); if (!A.stage) dc->DrawEllipse(D2D1::Ellipse(c, r, r), ink(0, 0, 0, .16f), .8f); if (near_ < .02f) continue; auto b = ink(.12f, .05f, .02f, .78f * near_); const float k = 2.7f; auto line = [&](float x0, float y0, float x1, float y1) { dc->DrawLine(D2D1::Point2F(c.x + x0, cy + y0), D2D1::Point2F(c.x + x1, cy + y1), b, 1.5f, roundLine.Get()); };
         if (i == 0) { line(-k, -k, k, k); line(-k, k, k, -k); } else { line(-k - .4f, 0, k + .4f, 0); if (i == 2) line(0, -k - .4f, 0, k + .4f); }
     }
 }
@@ -1190,13 +1212,13 @@ static void draw(bool dotOnly = false) {
     LARGE_INTEGER tf0, tf1; QueryPerformanceCounter(&tf0); { static LARGE_INTEGER last{}; double ms = last.QuadPart ? qpcMs(last, tf0) : 100; last = tf0; motion::begin(ms > 60 ? .016f : (float)(ms / 1000)); }      // after a rest the first step is a normal one
     ComPtr<IDXGISurface> s; if (FAILED(chain->GetBuffer(0, IID_PPV_ARGS(&s)))) return; ComPtr<ID2D1Bitmap1> bm; auto bp = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), (float)A.dpi, (float)A.dpi);
     if (FAILED(dc->CreateBitmapFromDxgiSurface(s.Get(), &bp, &bm))) return; dc->SetTarget(bm.Get()); dc->SetDpi((float)A.dpi, (float)A.dpi); dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE); dc->BeginDraw(); A.hits.clear(); if (A.hits.capacity() < 64) A.hits.reserve(64);
-    blendTheme(); lookBrushes(); ga = 1; world = D2D1::Matrix3x2F::Identity(); dc->SetTransform(world); if (!roundLine) d2f->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND), nullptr, 0, &roundLine);
+    blendTheme(); ga = 1; const float x0 = X0(); if (A.stage != (x0 > 0)) { A.stage = x0 > 0; buildLayout(); layoutText(); part = false; same = 0; } stageColours(); lookBrushes(); world = D2D1::Matrix3x2F::Translation(x0, 0); dc->SetTransform(world); if (!roundLine) d2f->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND), nullptr, 0, &roundLine);
     float w = W(), h = H(); static bool fresh = true; if (A.hidden || fresh) { fresh = false; motion::set(APPEAR, 0); } float there = A.hidden ? 0 : std::clamp(motion::to(APPEAR, 1, .42f), 0.f, 1.f);
-    { static ULONGLONG asked; if (ULONGLONG now = GetTickCount64(); !asked || now - asked > 2000) { asked = now; const bool was = frost; frost = glass::allowed(A.dxgiSoftwareAdapter) && SUCCEEDED(glass::error) && glass::error != S_FALSE; if (frost != was) { part = false; same = 0; } } glass::fit(w * A.dpi / 96, h * A.dpi / 96, ROUND * A.dpi / 96, frost ? there : 0); }
+    { static ULONGLONG asked; if (ULONGLONG now = GetTickCount64(); !asked || now - asked > 2000) { asked = now; const bool was = frost; frost = glass::allowed(A.dxgiSoftwareAdapter) && SUCCEEDED(glass::error) && glass::error != S_FALSE; if (frost != was) { part = false; same = 0; } } glass::fit((w + x0) * A.dpi / 96, h * A.dpi / 96, ROUND * A.dpi / 96, frost ? there : 0); }
     if (part) dc->PushAxisAlignedClip(D2D1::RectF(A.dot.x - 10, A.dot.y - 10, A.dot.x + 10, A.dot.y + 10), D2D1_ANTIALIAS_MODE_ALIASED); dc->Clear(D2D1::ColorF(0, 0, 0, 0));
     if (!A.hidden) {
         const bool chrome = !A.locked; const float foot = footNow(), bottom = h - foot, home = chrome ? BAR : 12; Fade whole(there); Place grow(scaled(.965f + .035f * there, D2D1::Point2F(w / 2, h / 2)));
-        sheet(w, h, bm.Get()); if (concealed() && (A.panel == SCRIPT || A.panel == OPENFILE)) { A.panel = NONE; shownPanel = NONE; }      // no file names either
+        sheet(w + x0, h, bm.Get()); if (A.stage) { drawStageLight(h, bottom); drawStage(h); } if (concealed() && (A.panel == SCRIPT || A.panel == OPENFILE)) { A.panel = NONE; shownPanel = NONE; }      // no file names either
         if (A.panel && A.panel != shownPanel) { openedAt = GetTickCount64(); motion::set(CONTENT, 0); } if (A.panel) shownPanel = A.panel;
         float calm = motion::to(CALM, A.playing && A.hover == NONE && !A.panel && !A.writing && A.count <= 0 ? 1.f : 0.f, .7f), quiet = 1 - .70f * calm;      // while the script runs and the pointer is elsewhere, the buttons step back
 
@@ -1215,20 +1237,23 @@ static void draw(bool dotOnly = false) {
             float my = (textTop + bottom) / 2; label(n, fNotice.Get(), D2D1::RectF(PAD + 10, my - 38, w - PAD - 10, my + 38), fg(1));
         } else if (A.writing) drawEditor(w, home, bottom);
         else if (script && bottom - textTop > 40) {
-            const float t = textTop; float lh = A.size * 1.42f, ry = t + 12 + (bottom - t) * .10f; dc->PushAxisAlignedClip(D2D1::RectF(0, t + 1, w, bottom), D2D1_ANTIALIAS_MODE_ALIASED); const Rgb tc = inkOf(A.inkId); float dim = A.inkId || T.light > .5f ? .96f : .78f;
+            const float t = textTop; float lh = A.size * 1.42f, ry = t + 12 + (bottom - t) * (A.stage && !A.panel ? .24f : .10f); dc->PushAxisAlignedClip(D2D1::RectF(0, t + 1, w, bottom), D2D1_ANTIALIAS_MODE_ALIASED); const Rgb tc = inkOf(A.inkId); float dim = A.inkId || T.light > .5f ? .96f : .78f;
             A.area = D2D1::RectF(0, t, w, bottom); A.textX = PAD + w * A.margin / 100; A.textY = ry; dc->SetTransform(D2D1::Matrix3x2F(A.mirror ? -1.f : 1.f, 0, 0, A.flip ? -1.f : 1.f, A.mirror ? w : 0, A.flip ? t + bottom : 0) * world);
-            if (!scriptGrad || !amberGrad || gradInkId != A.inkId * 100000 + themeVersion || gradSize != A.size || gradTop != t || gradBot != bottom) {
+            if (!scriptGrad || !amberGrad || gradInkId != A.inkId * 100000 + themeVersion + accVersion || gradSize != A.size || gradTop != t || gradBot != bottom) {
                 float fade = 1 - std::min(.3f, A.size * .9f / (bottom - t));
-                D2D1_GRADIENT_STOP st[7] = {{0, {1, 1, 1, .0f}}, {std::max(.005f, (ry - t) * .45f / (bottom - t)), {1, 1, 1, dim * .22f}}, {std::max(.01f, (ry - t - 2) / (bottom - t)), {1, 1, 1, dim * .85f}}, {std::min(.98f, (ry - t + 2) / (bottom - t)), {1, 1, 1, 1}}, {std::min(fade - .01f, (ry - t + 2 * lh) / (bottom - t)), {1, 1, 1, 1}}, {fade, {1, 1, 1, dim}}, {1, {1, 1, 1, .0f}}};
+                const float read = A.stage ? .60f : .22f;      // a large window keeps the lines that were just read in view, to pick up again from
+                D2D1_GRADIENT_STOP st[7] = {{0, {1, 1, 1, .0f}}, {std::max(.005f, (ry - t) * .45f / (bottom - t)), {1, 1, 1, dim * read}}, {std::max(.01f, (ry - t - 2) / (bottom - t)), {1, 1, 1, dim * .85f}}, {std::min(.98f, (ry - t + 2) / (bottom - t)), {1, 1, 1, 1}}, {std::min(fade - .01f, (ry - t + 2 * lh) / (bottom - t)), {1, 1, 1, 1}}, {fade, {1, 1, 1, dim}}, {1, {1, 1, 1, .0f}}};
                 for (auto& q : st) { q.color.r = tc.r; q.color.g = tc.g; q.color.b = tc.b; }
                 ComPtr<ID2D1GradientStopCollection> sc; dc->CreateGradientStopCollection(st, 7, &sc);
                 scriptGrad.Reset(); dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, t), D2D1::Point2F(0, bottom)), sc.Get(), &scriptGrad);
                 for (auto& q : st) { q.color = {T.acc.r, T.acc.g, T.acc.b, q.color.a > .5f ? 1.f : q.color.a}; }
                 ComPtr<ID2D1GradientStopCollection> ac; dc->CreateGradientStopCollection(st, 7, &ac);
                 amberGrad.Reset(); dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, t), D2D1::Point2F(0, bottom)), ac.Get(), &amberGrad);
-                gradInkId = A.inkId * 100000 + themeVersion; gradSize = A.size; gradTop = t; gradBot = bottom; gradScriptDirty = true;
+                gradInkId = A.inkId * 100000 + themeVersion + accVersion; gradSize = A.size; gradTop = t; gradBot = bottom; gradScriptDirty = true;
             }
             if (gradScriptDirty && amberGrad) { for (auto& r : A.ranges) script->SetDrawingEffect(amberGrad.Get(), DWRITE_TEXT_RANGE{r.pos, r.len}); gradScriptDirty = false; }
+            { static float ly = 0, lt = 0; bool over = A.hover == BODY && !A.playing && A.press == NONE; if (over) { BOOL in, tr; DWRITE_HIT_TEST_METRICS q; float my = A.flip ? t + bottom - A.mouse.y : A.mouse.y; if (SUCCEEDED(script->HitTestPoint(0, my - ry + A.scroll, &tr, &in, &q)) && q.height > 0) { ly = q.top; lt = q.height; } }
+              float k = motion::to(LINE_, over ? 1.f : 0.f, .22f); if (k > .01f && lt > 0) dc->FillRoundedRectangle(round(D2D1::RectF(20, ry - A.scroll + ly, w - 18, ry - A.scroll + ly + lt), 12), fg(.055f * k)); }      // the line that a click would go on from
             if (scriptGrad && amberGrad) { const float show = A.count > 0 ? .35f : 1.f; scriptGrad->SetOpacity(ga * show); amberGrad->SetOpacity(ga * show); auto m = D2D1::RectF(13, ry + 5, 16.5f, ry + lh - 5); dc->FillRoundedRectangle(round(m, 1.75f), fill(m)); dc->DrawTextLayout(D2D1::Point2F(A.textX, ry - A.scroll), script.Get(), scriptGrad.Get()); } dc->SetTransform(world); dc->PopAxisAlignedClip();
             if (A.count > 0) {      // the last second of each number runs around it
                 auto c = D2D1::Point2F(w / 2, (t + bottom) / 2); float n = std::ceil(A.count), part = 1 - (n - A.count), pop = std::max(0.f, part - .72f) / .28f; dc->FillEllipse(D2D1::Ellipse(c, 84, 84), glow(glowBr.Get(), c, 84, 84, .40f)); auto disc = D2D1::RectF(c.x - 36, c.y - 36, c.x + 36, c.y + 36); dc->FillEllipse(D2D1::Ellipse(c, 36, 36), ink(T.low, .92f)); dc->DrawEllipse(D2D1::Ellipse(c, 34, 34), fg(.16f), 4); arc(c, 34, part, fill(disc), 4);
@@ -1236,7 +1261,7 @@ static void draw(bool dotOnly = false) {
             }
         }
         if (chrome && edge > home + 1) {      // the panel grows out of the bar, and what is in it follows
-            auto r = D2D1::RectF(10, PT - 4, w - 10, std::max(PT - 2, edge - 4)); float k = motion::to(CONTENT, open ? 1.f : 0.f, open ? .30f : .16f), body = std::clamp((edge - home) / 40, 0.f, 1.f); { Fade f(body); dc->FillRoundedRectangle(round(r, 15), ground(.055f)); dc->DrawRoundedRectangle(round(r, 15), fg(.10f), 1); }
+            auto r = D2D1::RectF(10, PT - 4, w - 10, std::max(PT - 2, edge - 4)); float k = motion::to(CONTENT, open ? 1.f : 0.f, open ? .30f : .16f), body = std::clamp((edge - home) / 40, 0.f, 1.f); { Fade f(body); dc->FillRoundedRectangle(round(r, 22), ground(.055f)); }
             size_t before = A.hits.size(); Id real = A.panel; A.panel = shownPanel;
             if (shownPanel && k > .01f && !(concealed() && !open)) { Fade f(k); dc->PushAxisAlignedClip(r, D2D1_ANTIALIAS_MODE_ALIASED); if (shownPanel == MIC) { if (micOn()) drawMicPanel(w, bottom); } else if (shownPanel == OPENFILE) drawDocs(w, bottom); else drawPanel(shownPanel, w, bottom); dc->PopAxisAlignedClip(); }
             A.panel = real; if (!open) { A.hits.resize(before); if (k <= .01f) shownPanel = NONE; }
@@ -1245,26 +1270,29 @@ static void draw(bool dotOnly = false) {
         if (chrome) { Fade f(quiet); drawBar(w); }
 
         // the player: what the window is doing on the left, the controls in the middle, the time on the right
-        const bool player = chrome && !A.writing; const float cy = player ? h - 27 : h - foot / 2; A.dot = D2D1::Point2F(28, std::round(cy)); Says heard{QUIET, L"", L"", false}; if (micOn()) heard = micSays(); bool alarm = micOn() && (wrong(heard.v) || heard.other);
+        const bool player = chrome && !A.writing; const float cy = !player ? h - foot / 2 : A.stage ? h - 42 : h - 27; A.dot = D2D1::Point2F(28, std::round(cy)); Says heard{QUIET, L"", L"", false}; if (micOn()) heard = micSays(); bool alarm = micOn() && (wrong(heard.v) || heard.other);
         std::wstring left; if (A.hover == BODY && !hintFor(BODY).empty()) left = hintFor(BODY); else if (alarm) left = heard.other && !wrong(heard.v) ? heard.more : heard.head; else if (A.locked) left = L"Locked. Clicks pass through. Ctrl+Alt+L unlocks";
         else if (A.playing && A.holding) left = L"Waiting for the next slide"; else if (A.playing && A.voice && !speaking) left = L"Waiting for your voice"; else if (A.playing && A.voice && !byWords()) left = L"Moving while you speak"; else if (A.playing && A.voice) left = !V.f.hits ? L"Listening for the first words" : V.since > 3 ? L"Off script. Waiting for you" : L"Following your words";
         else if (A.writing) left = writeStatus();
         else if (A.playing && A.byPoint && A.length < 1 && A.globalHotkeys) left = L"Ctrl+Alt+Down: next point"; else if (A.slides && !A.slide) left = L"Open your deck in PowerPoint"; else if (A.playing && A.slides) left = L"Following your slides";
         else left = showInCaptures && !listing ? L"Test build: can be captured" : listing || A.shield == HIDDEN ? L"Hidden from screen sharing" : A.shield == VISIBLE ? L"Screen sharing can see this" : L"Checking screen sharing";
         if (A.log.isEnabled() && left == L"Hidden from screen sharing") left += w > 860 ? L"    Log on" : L"";      // the answer in words, not by colour alone
-        const float cx = w / 2; label(left, fUi.Get(), D2D1::RectF(41, cy - 14, player ? cx - 108 : w - 330, cy + 14), alarm && (left == heard.head || left == heard.more) ? ink(warn()) : A.shield == VISIBLE && !showInCaptures ? ink(bad()) : fg(.86f));
+        const float cx = w / 2; label(left, fUi.Get(), D2D1::RectF(41, cy - 14, player ? cx - 122 : w - 330, cy + 14), alarm && (left == heard.head || left == heard.more) ? ink(warn()) : A.shield == VISIBLE && !showInCaptures ? ink(bad()) : fg(.86f));
         const float done = std::clamp(A.scroll / A.layoutH, 0.f, 1.f); double leftS = talkSeconds() * (1 - done), behind = A.elapsed - done * A.length * 60; wchar_t lb[48];
         if (A.writing) swprintf(lb, 48, L"%ls", writeCount().c_str()); else if (A.byPoint && A.length < 1) { if (int k = pointNow()) swprintf(lb, 48, L"Point %d of %d", k, A.points); else swprintf(lb, 48, L"%d point%ls", A.points, A.points == 1 ? L"" : L"s"); } else if (A.length >= 1 && A.started && std::fabs(behind) >= 5) swprintf(lb, 48, L"%ls %ls", clock(std::fabs(behind)).c_str(), behind > 0 ? L"behind" : L"ahead"); else swprintf(lb, 48, L"%ls left", clock(leftS).c_str());
         if (!player) { trailing(lb, D2D1::RectF(w - 200, cy - 14, w - 26, cy + 14), fg(.86f)); drawMic(w - 316, cy, heard, chrome, true); dc->DrawLine(D2D1::Point2F(24, bottom), D2D1::Point2F(w - 24, bottom), fg(.09f), 1); }
         else {
-            drawSeek(w, bottom + 4, mix(1, .75f, calm)); float tw = wideOf(lb, fUi.Get()); trailing(lb, D2D1::RectF(cx + 170, cy - 14, w - 26, cy + 14), fg(.86f)); label(clock(A.elapsed), fTimer.Get(), D2D1::RectF(w - 26 - tw - 78, cy - 14, w - 26 - tw - 10, cy + 14), A.length >= 1 && A.elapsed > A.length * 60 ? ink(bad()) : fg(A.started ? 1.f : .80f));
-            Fade f(quiet); iconButton(RESET, L"\uE72C", cx - 103, cy, 34, false, .90f, 360 * motion::to(SPIN, 1, .7f, .12f));
+            drawSeek(w, bottom + 4, mix(1, .75f, calm)); const size_t cut = std::wstring(lb).rfind(L" left"); const bool big = A.stage && cut != std::wstring::npos;
+            if (big) { label(std::wstring(lb).substr(0, cut), fClock.Get(), D2D1::RectF(cx + 130, cy - 24, w - 26, cy + 6), fg(1)); trailing(A.started ? L"left, " + clock(A.elapsed) + L" so far" : L"left", D2D1::RectF(cx + 130, cy + 4, w - 26, cy + 24), fg(.80f)); }
+            else { float tw = wideOf(lb, fUi.Get()); trailing(lb, D2D1::RectF(cx + 170, cy - 14, w - 26, cy + 14), fg(.86f)); label(clock(A.elapsed), fTimer.Get(), D2D1::RectF(w - 26 - tw - 78, cy - 14, w - 26 - tw - 10, cy + 14), A.length >= 1 && A.elapsed > A.length * 60 ? ink(bad()) : fg(A.started ? 1.f : .80f)); }
+            Fade f(quiet); { const float up = A.stage ? 27.f : 22.f; auto r = D2D1::RectF(cx - 114, cy - up, cx + 114, cy + up); for (int i = 4; i > 0; i--) dc->FillRoundedRectangle(round(D2D1::RectF(r.left - i * 1.6f, r.top + 2, r.right + i * 1.6f, r.bottom + 1.5f + i * 2.f), up + i), ink(0, 0, 0, .028f)); dc->FillRoundedRectangle(round(r, up * .86f), ink(tone({.175f, .175f, .205f, 1}, {1, 1, 1, 1}))); }      // the controls float above the paper
+            iconButton(RESET, L"\uE72C", cx - 103, cy, 34, false, .90f, 360 * motion::to(SPIN, 1, .7f, .12f));
             for (int d : {-1, 1}) { Id id = d < 0 ? PREV : NEXT; auto r = D2D1::RectF(cx + d * 45 - 17, cy - 17, cx + d * 45 + 17, cy + 17); A.hits.push_back({id, r}); Place p(scaled(1 - .10f * pressed(id), mid(r))); hot(r, 17, id); skipSign(D2D1::Point2F(mid(r).x + 3 * d * std::max(0.f, pressed(id)), cy), d, fg(.92f)); }
-            auto r = D2D1::RectF(cx - 20, cy - 20, cx + 20, cy + 20); A.hits.push_back({PLAY, r}); { Place p(scaled(1 + .05f * heat(PLAY) - .12f * pressed(PLAY), mid(r))); prominent(PLAY, r); playSign(D2D1::Point2F(cx + .5f, cy), 8.6f, motion::to(MORPH, A.playing ? 1.f : 0.f, .30f, .12f), ink(T.onFill)); }
+            const float big2 = A.stage ? 22.f : 18.f; auto r = D2D1::RectF(cx - big2, cy - big2, cx + big2, cy + big2); A.hits.push_back({PLAY, r}); { Place p(scaled(1 + .05f * heat(PLAY) - .12f * pressed(PLAY), mid(r))); dc->FillRoundedRectangle(round(r, big2 * .74f), keyFill()); playSign(D2D1::Point2F(cx + .5f, cy), 8.2f, motion::to(MORPH, A.playing ? 1.f : 0.f, .30f, .12f), keySign()); }
             drawMic(cx + 69, cy, heard, true, false);
         }
         drawTip(w, h); drawToast(w, bottom);
-        ga = there; dc->FillEllipse(D2D1::Ellipse(A.dot, 9, 9), glow(lightBr.Get(), A.dot, 9, 9, .22f)); dc->SetTransform(D2D1::Matrix3x2F::Identity()); br->SetColor(DOTS[listing ? HIDDEN : A.shield][A.phase]); dc->FillEllipse(D2D1::Ellipse(A.dot, 4.5f, 4.5f), br.Get());      // last, on top and always solid, because the capture check looks for its colour
+        ga = there; dc->FillEllipse(D2D1::Ellipse(A.dot, 9, 9), glow(lightBr.Get(), A.dot, 9, 9, .22f)); dc->SetTransform(D2D1::Matrix3x2F::Translation(x0, 0)); br->SetColor(DOTS[listing ? HIDDEN : A.shield][A.phase]); dc->FillEllipse(D2D1::Ellipse(A.dot, 4.5f, 4.5f), br.Get());      // last, on top and always solid, because the capture check looks for its colour
     }
     ga = 1; if (motion::moving && !A.hidden) A.dirty = true;
     if (part) dc->PopAxisAlignedClip();
@@ -1328,7 +1356,7 @@ static void showCaret() { float y = spot(E.caret).y, v = writeView(); if (y < E.
 static size_t lineStart(size_t p);
 static size_t lineEnd(size_t p);
 static void layoutText() {
-    if (!A.writing || !dw) return; E.count = parse(E.text); ComPtr<IDWriteTextFormat> f; dw->CreateTextFormat(uiFont.c_str(), nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, WRITE_SIZE, L"", &f); f->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, WRITE_LINE, WRITE_LINE * .74f);
+    if (!A.writing || !dw) return; E.count = parse(E.text); ComPtr<IDWriteTextFormat> f; dw->CreateTextFormat(uiFont.c_str(), brand.Get(), DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, WRITE_SIZE, L"", &f); f->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, WRITE_LINE, WRITE_LINE * .74f);
     E.lay.Reset(); dw->CreateTextLayout(E.text.c_str(), (UINT32)E.text.size(), f.Get(), std::max(120.f, W() - 2 * PAD), 1e6f, &E.lay);
     paintText(); showCaret();
 }
@@ -1499,7 +1527,7 @@ static void drawEditor(float w, float top, float bottom) {
     if (!E.lay) return; bool blank = E.text.empty(); float oy = writeTop() - E.scroll;
     if (blank && !E.deck) {
         label(L"Type your speaking points here, or start with an outline.", fUi.Get(), D2D1::RectF(PAD + 8, top + 10, w - PAD, top + 36), fg(.84f)); const float each = std::min(230.f, (w - 2 * PAD - 16) / 3); float x = PAD, y = top + 46;
-        card(TALK, VIOLET, L"\uE7F4", L"Presentation", L"Opening, three points, close", x, y, each, false, 0); x += each + 8; card(REPORT, BLUE, L"\uE9D9", L"Report", L"Question, finding, next step", x, y, each, false, 1); x += each + 8; card(DECK, ORANGE, L"\uE8A5", L"My PowerPoint", L"A place for each slide", x, y, each, A.slides, 2);
+        card(TALK, MIC_ART, L"Presentation", L"Opening, three points, close", x, y, each, false, 0); x += each + 8; card(REPORT, STACK_ART, L"Report", L"Question, finding, next step", x, y, each, false, 1); x += each + 8; card(DECK, DECK_ART, L"My PowerPoint", L"A place for each slide", x, y, each, A.slides, 2);
         if (bottom > y + CARD + 34) label(L"Each line that starts with - is a point. Each line that starts with # is a section title.", fSmall.Get(), D2D1::RectF(PAD + 8, y + CARD + 8, w - PAD, y + CARD + 32), fg(.80f));
     }
     dc->PushAxisAlignedClip(D2D1::RectF(0, top + 1, w, bottom), D2D1_ANTIALIAS_MODE_ALIASED);
@@ -1511,6 +1539,7 @@ static std::wstring writeStatus() {
     if (!A.focus) return L"Click here to keep writing"; if (E.deck) { auto v = headLines(); int k = 0; for (auto& h : v) if (h.first <= E.caret) k++; return L"Slide " + std::to_wstring(k) + L" of " + std::to_wstring(v.size()) + (E.unsaved || stillWriting() ? L"" : E.edited ? L". Saved here, your deck is unchanged" : L". Your deck stays unchanged"); } return E.unsaved || stillWriting() ? L"Writing" : E.edited ? L"Saved" : L"Esc or Done goes back to reading";
 }
 static std::wstring writeCount() { wchar_t b[64]; if (E.count.points) swprintf(b, 64, L"%d point%ls, %d words", E.count.points, E.count.points == 1 ? L"" : L"s", E.count.words); else swprintf(b, 64, L"%d words, %ls to read", E.count.words, clock(E.count.words / A.wpm * 60).c_str()); return std::wstring(b).substr(0, 39); }
+static bool E_deck() { return E.deck; }
 static int editorState(int what) { return what == 8 ? (int)A.writing | A.focus << 1 | E.deck << 2 | (int)(E.unsaved || stillWriting()) << 3 : what == 9 ? (int)E.text.size() : what == 10 ? (int)E.caret : what == 11 ? A.points | A.byPoint << 16 : what == 12 ? pointNow() : what == 13 ? (int)(hi() - lo()) : what == 14 ? V.f.at : what == 15 ? V.f.hits : what == 16 ? (int)speaking | (int)listening << 1 | byWords() << 2 | A.playing << 3 : what == 17 ? wordAtTop() : what == 18 ? (int)(-10 * micLevel) : what == 19 ? (micOn() ? (int)micSays().v | micSays().other << 4 | A.meter << 5 | A.voice << 6 : -1) : what == 20 ? (int)(-10 * meter.voiceLevel()) : what == 21 ? [] { std::lock_guard<std::mutex> l(micLock); return (int)mics.all.size() | (mics.use + 1) << 8 | (mics.call + 1) << 16; }() : what == 22 ? (int)(1000 * meter.bar(0)) : what == 23 ? meter.peak() : what == 24 ? (int)glass::error : what == 25 ? (int)motion::moving : what == 26 ? (int)frost : 0; }
 static int editorChar(UINT i) { const std::wstring& t = A.writing ? E.text : A.raw; return i < t.size() ? t[i] : 0; }
 
@@ -1531,7 +1560,7 @@ static bool localReadKey(WPARAM k) {
     return false;
 }
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
-    float s = 96.f / A.dpi, x = GET_X_LPARAM(lp) * s, y = GET_Y_LPARAM(lp) * s;
+    float s = 96.f / A.dpi, x = GET_X_LPARAM(lp) * s - X0(), y = GET_Y_LPARAM(lp) * s;
     switch (m) {
     case WM_MOUSEACTIVATE: return (A.writing || A.mode == compat::MODE_STANDARD_WIN) ? MA_ACTIVATE : MA_NOACTIVATE;
     case WM_ACTIVATE:
@@ -1574,7 +1603,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_MOUSELEAVE: A.hover = NONE; A.dirty = true; return 0;
     case WM_LBUTTONDOWN: A.press = hitTest(x, y); SetCapture(h); A.grab = POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ClientToScreen(h, &A.grab); GetWindowRect(h, &A.grabRect); if (A.press == EDIT) clickText(x, y); if (A.press == SLIDER || A.press == SLIDER2) slideTo(A.press == SLIDER2, x); if (A.press == SEEK) seekTo(x); A.mouse = D2D1::Point2F(x, y); A.dirty = true; return 0;
     case WM_LBUTTONUP: { Id p = A.press; A.press = NONE; A.used = true; ReleaseCapture(); if (p == hitTest(x, y)) { if (p == BODY) goTo(x, y); else act(p); } if (p == DRAG) rescue(); if (p == DRAG || p == SLIDER || p == SLIDER2 || (p >= SIZE_R && p <= SIZE_RB)) save(); A.dirty = true; return 0; }
-    case WM_MOUSEWHEEL: if (A.writing) { scrollText(-GET_WHEEL_DELTA_WPARAM(wp) / 120.f * 80); return 0; } { POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ScreenToClient(h, &p); Id over = hitTest(p.x * s, p.y * s); if (A.panel == OPENFILE && over >= FILE0) { A.fileTop -= GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1; A.dirty = true; return 0; } if (A.panel == MIC && over >= MIC0 && over <= MIC9) { A.micTop -= GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1; A.dirty = true; return 0; } } scrollBy(-GET_WHEEL_DELTA_WPARAM(wp) / 120.f * A.size * 1.42f * 1.5f); return 0;
+    case WM_MOUSEWHEEL: if (A.writing) { scrollText(-GET_WHEEL_DELTA_WPARAM(wp) / 120.f * 80); return 0; } { POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ScreenToClient(h, &p); Id over = hitTest(p.x * s - X0(), p.y * s); if (A.panel == OPENFILE && over >= FILE0) { A.fileTop -= GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1; A.dirty = true; return 0; } if (A.panel == MIC && over >= MIC0 && over <= MIC9) { A.micTop -= GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1; A.dirty = true; return 0; } } scrollBy(-GET_WHEEL_DELTA_WPARAM(wp) / 120.f * A.size * 1.42f * 1.5f); return 0;
     case WM_HOTKEY: if (wp == 14) { if (A.writing && !A.focus) { takeFocus(); return 0; } if (A.hidden) setHidden(false); if (A.locked) setLock(false); beginWrite(); return 0; } finishWrite(); switch (wp) { case 1: play(); break; case 2: if (A.byPoint) step(-1); else scrollBy(-A.size * 1.42f); break; case 3: if (A.byPoint) step(1); else scrollBy(A.size * 1.42f); break; case 4: setLock(!A.locked); break; case 5: setHidden(!A.hidden); break; case 6: reset(); break; case 7: nudgeSize(2); break; case 8: nudgeSize(-2); break; case 9: jump(1); break; case 10: jump(-1); break; case 11: snap(); break; case 12: setVoice(!A.voice); break; case 13: setSlides(!A.slides); break; case 15: if (A.voice && A.meter) act(MICOFF); else { setMeter(!A.meter); toast(A.meter ? L"Listening to your microphone" : L"Microphone off"); } break; } return 0;
     case WM_DROPFILES: { wchar_t p[MAX_PATH]; if (DragQueryFileW((HDROP)wp, 0, p, MAX_PATH)) { finishWrite(); if (!isDocument(p)) remember(A.slides ? A.ownRaw : A.raw); openPath(p); } DragFinish((HDROP)wp); return 0; }
     case WM_TIMER:
@@ -1626,7 +1655,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_APP + 21: return wp ? (LRESULT)testFrame : A.gfxFailCount;      // how the last frame ended, or how many recoveries have failed in a row
     case WM_APP + 3: SetWindowDisplayAffinity(h, WDA_NONE); return 0;      // simulates Windows dropping the protection
 #endif
-    case WM_APP + 2: if (!A.test) break; for (auto& t : A.hits) if (t.id == (Id)wp) { POINT p{(LONG)((t.r.left + t.r.right) / 2 / s), (LONG)((t.r.top + t.r.bottom) / 2 / s)}; ClientToScreen(h, &p); return MAKELRESULT(p.x, p.y); } return 0;
+    case WM_APP + 2: if (!A.test) break; for (auto& t : A.hits) if (t.id == (Id)wp) { POINT p{(LONG)(((t.r.left + t.r.right) / 2 + X0()) / s), (LONG)((t.r.top + t.r.bottom) / 2 / s)}; ClientToScreen(h, &p); return MAKELRESULT(p.x, p.y); } return 0;
     case WM_CLOSE: DestroyWindow(h); return 0;
     case WM_QUERYENDSESSION: save(); allWritten(); return TRUE;
     case WM_ENDSESSION: if (wp) { save(); allWritten(); WritePrivateProfileStringW(L"hud", L"cleanExit", L"1", (dataDir() + L"\\settings.ini").c_str()); } return 0;
@@ -1694,7 +1723,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
     WritePrivateProfileStringW(L"hud", L"cleanExit", L"0", ini.c_str());
     if (prevClean == 0) A.log.record("recovery", "lifecycle", "Previous session did not exit cleanly; recovered persisted script/settings");
     A.size = std::clamp(num(L"size", 30), TEXT_MIN, TEXT_MAX); A.alpha = std::clamp(num(L"opacity", 86) / 100, ALPHA_MIN, 1.f); A.wpm = std::clamp(num(L"wpm", 130), WPM_MIN, WPM_MAX);
-    A.margin = std::clamp(num(L"margin", 0), 0.f, MARGIN_MAX); A.length = std::clamp(num(L"length", 0), 0.f, LENGTH_MAX); A.align = std::clamp((int)num(L"align", 0), 0, 2); A.inkId = std::clamp((int)num(L"ink", 0), 0, 4); A.paperId = std::clamp((int)num(L"paper", 0), 0, 4); A.mirror = num(L"mirror", 0) != 0; A.flip = num(L"flip", 0) != 0; A.countdown = num(L"countdown", 1) != 0; A.meter = num(L"meter", 0) != 0;
+    A.margin = std::clamp(num(L"margin", 0), 0.f, MARGIN_MAX); A.length = std::clamp(num(L"length", 0), 0.f, LENGTH_MAX); A.align = std::clamp((int)num(L"align", 0), 0, 2); A.inkId = std::clamp((int)num(L"ink", 0), 0, 4); A.paperId = std::clamp((int)num(L"paper", num(L"design", 0) < 2 ? 4 : 0), 0, 4); const bool older = num(L"design", 0) < 2; if (older && !A.paperId) A.paperId = 4; A.mirror = num(L"mirror", 0) != 0; A.flip = num(L"flip", 0) != 0; A.countdown = num(L"countdown", 1) != 0; A.meter = num(L"meter", 0) != 0;
     A.mode = (compat::PresentationMode)std::clamp((int)num(L"mode", 0), 0, 2);
     A.alwaysOnTop = num(L"topmost", A.mode == compat::MODE_STANDARD_WIN ? 0 : 1) != 0;
     A.globalHotkeys = num(L"hotkeys", 1) != 0; A.hideTold = num(L"hidetold", 0) != 0; A.tall = num(L"tall", 0); A.modeBefore = (int)num(L"modebefore", 0);
@@ -1702,8 +1731,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
     A.identifyCallApps = num(L"callapps", 1) != 0;
     if (A.allowSpeech) A.allowSpeech = num(L"voiceallowed", 1) != 0;
     { wchar_t b[256]; GetPrivateProfileStringW(L"hud", L"mic", L"", b, 256, ini.c_str()); A.micId = b; }
-    MONITORINFO mi{sizeof mi}; HMONITOR mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY); GetMonitorInfoW(mon, &mi); UINT sys = GetDpiForSystem(); int w = MulDiv(800, sys, 96), h = MulDiv(360, sys, 96), x = (mi.rcWork.left + mi.rcWork.right - w) / 2, y = mi.rcWork.top + MulDiv(4, sys, 96);
-    wchar_t rb[128]; GetPrivateProfileStringW(L"hud", L"rect", L"", rb, 128, ini.c_str()); int a, b, c, d; if (swscanf(rb, L"%d %d %d %d", &a, &b, &c, &d) == 4 && c >= 300 && d >= 100) { RECT r{a, b, a + c, b + d}; if (MonitorFromRect(&r, MONITOR_DEFAULTTONULL)) { x = a; y = b; w = std::max(c, MulDiv((int)MIN_W, sys, 96)); h = std::max(d, MulDiv((int)MIN_H, sys, 96)); } }
+    MONITORINFO mi{sizeof mi}; HMONITOR mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY); GetMonitorInfoW(mon, &mi); UINT sys = GetDpiForSystem(); const int wa = mi.rcWork.right - mi.rcWork.left, ha = mi.rcWork.bottom - mi.rcWork.top; int w = std::max(MulDiv((int)MIN_W, sys, 96), std::min(MulDiv(1040, sys, 96), wa * 9 / 10)), h = std::max(MulDiv(360, sys, 96), std::min(MulDiv(640, sys, 96), ha * 3 / 4)), x = (mi.rcWork.left + mi.rcWork.right - w) / 2, y = mi.rcWork.top + MulDiv(4, sys, 96); const int wide0 = w, tall0 = h;
+    wchar_t rb[128]; GetPrivateProfileStringW(L"hud", L"rect", L"", rb, 128, ini.c_str()); int a, b, c, d; if (swscanf(rb, L"%d %d %d %d", &a, &b, &c, &d) == 4 && c >= 300 && d >= 100) { RECT r{a, b, a + c, b + d}; if (MonitorFromRect(&r, MONITOR_DEFAULTTONULL)) { x = a; y = b; w = std::max(c, MulDiv((int)MIN_W, sys, 96)); h = std::max(d, MulDiv((int)MIN_H, sys, 96)); if (older && A.mode != compat::MODE_COMPACT_BAR && h < MulDiv(430, sys, 96)) { w = std::max(w, wide0); h = tall0; x = std::max((int)mi.rcWork.left, std::min(x, (int)mi.rcWork.right - w)); } } }      // the first start of this design: the old window was too low to find a line again
     ImmDisableIME(GetCurrentThreadId());      // its suggestion list would be a second window that captures can see
     WNDCLASSW wc{}; wc.lpfnWndProc = proc; wc.hInstance = inst; wc.lpszClassName = L"TeleprompterHud"; RegisterClassW(&wc);
     DWORD initEx = (A.mode == compat::MODE_STANDARD_WIN ? WS_EX_APPWINDOW : (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) | (A.alwaysOnTop ? WS_EX_TOPMOST : 0) | WS_EX_NOREDIRECTIONBITMAP;

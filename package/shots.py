@@ -73,7 +73,7 @@ def main(exe):
     wait(500)
     data = Path(os.environ["LOCALAPPDATA"]) / "Teleprompter"
     data.mkdir(exist_ok=True)
-    (data / "settings.ini").write_text("[hud]\nsize=40\nwpm=130\nopacity=86\ncountdown=0\nrect=360 6 1200 470\n")
+    (data / "settings.ini").write_text("[hud]\nsize=40\nwpm=130\nopacity=86\ncountdown=0\ndesign=2\npaper=4\nrect=430 6 1060 580\n")
     (data / "script.txt").write_text(SCRIPT, encoding="utf-8")
     mics = data / "example-microphones.txt"
     mics.write_text("Headset Microphone (USB Headset)|Video call\nMicrophone Array (Laptop)||1\nMicrophone (Webcam)")
