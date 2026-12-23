@@ -24,9 +24,11 @@ int wmain(int c, wchar_t** v) {
         over = true; pipe->close();
     });
     std::thread([&] { std::this_thread::sleep_for(std::chrono::milliseconds(n / 16 + 25000)); printf("STUCK\n"); fflush(stdout); std::_Exit(3); }).detach();
-    voice::Listener l; if (c > 4) { l.jump = (float)_wtof(v[3]); l.pause = _wtoi(v[4]); } HRESULT hr = l.start(pipe.Get()); double started = now(); if (SUCCEEDED(hr)) hr = l.listenFor(words);
+    voice::Follower f; f.reset(words); int gotFrom = 0, gotTo = 0;
+    voice::Listener l; auto give = [&](int at) { gotFrom = std::max(0, at - 25); gotTo = std::min((int)words.size(), at + 110); return l.listenFor({words.begin() + gotFrom, words.begin() + gotTo}); };
+    if (c > 4) { l.jump = (float)_wtof(v[3]); l.pause = _wtoi(v[4]); } if (c > 5) { l.dictation = _wtof(v[5]) > 0; l.freely = (float)_wtof(v[5]); } int view = c > 6 ? _wtoi(v[6]) : 0; HRESULT hr = l.start(pipe.Get()); double started = now(); if (SUCCEEDED(hr)) { if (view) give(0); else hr = l.listenFor(words); }
     printf("## %ls: %.1f s, %zu words, start 0x%08lX after %.2f s, listening after %.2f s\n", v[1], n / 16000., words.size(), hr, started, now()); fflush(stdout); if (FAILED(hr)) { ready = true; std::_Exit(1); }
     ready = true;
-    while (l.poll(100, [&](const voice::Heard& h) { printf("%6.2f %s %.2f ", now(), h.final ? "FINAL" : "guess", h.confidence); for (auto& w : h.words) printf(" %ls", w.c_str()); printf("\n"); fflush(stdout); }) && !over) { int r = l.restarts; l.wake(speaking); if (l.restarts != r) { printf("%6.2f RESTART\n", now()); fflush(stdout); } }
+    while (l.poll(100, [&](const voice::Heard& h) { bool moved = f.hear(h, view ? f.at - 15 : 0, view ? f.at + view : (int)words.size()); printf("%6.2f %s%s %.2f [%d%s]", now(), h.final ? "FINAL" : "guess", h.free ? "*" : " ", h.confidence, f.at, moved ? "+" : ""); for (auto& w : h.words) printf(" %ls", w.c_str()); printf("\n"); fflush(stdout); if (view && gotTo < (int)words.size() && (f.at + view > gotTo || (h.final && f.at - gotFrom > 45))) { give(f.at); printf("%6.2f WORDS %d-%d\n", now(), gotFrom, gotTo); } }) && !over) { int r = l.restarts; l.wake(speaking); if (l.restarts != r) { printf("%6.2f RESTART\n", now()); fflush(stdout); } }
     printf("end\n"); fflush(stdout); feed.join(); std::_Exit(0);
 }
