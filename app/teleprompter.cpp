@@ -989,7 +989,8 @@ static void setOpen(bool on, unsigned why) {
     if (on) { A.openFrom = A.mode; A.openTop = A.alwaysOnTop; protect(); setMode(compat::MODE_STANDARD_WIN); taskbar(true); ++watchRun; if (!noSigns()) std::thread(watchThread, (int)watchRun, A.h).detach(); A.toastEnd = 0; A.whyEnd = GetTickCount64() + 8000; SetTimer(A.h, 6, 8050, nullptr); }
     else {
         ++watchRun; protect();      // first of all, out of the picture
-        if (IsIconic(A.h) || IsZoomed(A.h)) ShowWindow(A.h, SW_SHOWNOACTIVATE);      // a hidden window has no taskbar button to come back from
+        if (WINDOWPLACEMENT p{sizeof p}; (IsIconic(A.h) || IsZoomed(A.h)) && GetWindowPlacement(A.h, &p)) { p.flags = 0; p.showCmd = SW_SHOWNOACTIVATE; SetWindowPlacement(A.h, &p); }      // a hidden window has no taskbar button to come back from. Without the flags it takes its usual size, also when it filled the screen before it was minimized
+        if (IsIconic(A.h) || IsZoomed(A.h)) ShowWindow(A.h, SW_SHOWNOACTIVATE);
         taskbar(false); if (A.mode == compat::MODE_STANDARD_WIN) { setMode(A.openFrom); A.alwaysOnTop = A.openTop; applyModeStyles(); } save(); A.whyHid = watch::why(why); A.sign = why; A.whyEnd = why ? GetTickCount64() + 12000 : 0; if (why) SetTimer(A.h, 6, 12050, nullptr);
         A.toastEnd = 0;      // the button says it, and says why
     }
