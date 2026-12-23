@@ -13,6 +13,7 @@ The app does not send any information anywhere. It has no accounts, no advertisi
 - **PowerPoint, only while PowerPoint is on under Script.** The app reads the speaker notes, titles and slide number of the open deck. It does not change the deck.
 - **The clipboard.** The app reads it only when you press Paste, and writes to it only when you copy or cut in the editor.
 - **One dot of the screen.** The app looks at the colour of a single dot, where its own status light is, in a screen capture. That tells it whether captures can see it. Nothing is saved.
+- **Signs that others may be watching, only while the window is set to Normal and when you press that button.** The app looks whether another program is using the microphone or camera, in the list that Windows keeps for its own privacy page, whether one of a few known recording programs is running, and whether something is full screen. It uses this to hide itself, and keeps none of it.
 - **The blur behind the window, on Windows 11.** Windows itself blurs what is behind the window. The app only asks for it and never receives that picture.
 
 **Your controls**

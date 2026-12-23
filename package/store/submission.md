@@ -53,8 +53,8 @@ PRESENT
 • Park it under your webcam to keep your eyes near the lens.
 • Pick one of five glass themes, change text size and colours, or mirror it for a glass teleprompter.
 
-ALWAYS HIDDEN
-There is no switch that shows the window in captures. The app also keeps checking, and blanks the script if it ever finds itself in one.
+HIDDEN UNTIL YOU SAY OTHERWISE
+The big button at the top says who can see the window. It starts on Hidden every time. Press Normal to use it as an ordinary window that captures contain; it goes back to Hidden by itself when a call, a slide show or a recorder starts. While hidden, the app also keeps checking, and blanks the script if it ever finds itself in one.
 
 WHAT IT CANNOT HIDE FROM
 A camera pointed at your screen, an HDMI capture box, or a projector or TV that duplicates your display. While Windows reports a duplicated display, the script stays blank; press Windows+P and choose Extend. Your audience can still see your mouse pointer.
