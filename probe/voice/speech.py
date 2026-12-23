@@ -59,8 +59,9 @@ def talk(tts, speaker, order, speed=1.0, gap=.6, seed=1, SCRIPT=SCRIPT):
     """order: sentence numbers of the script, or a string to speak that is not in the script, or a pause in seconds as a float"""
     rng = np.random.default_rng(seed); first = np.cumsum([0] + [len(s.split()) for s in SCRIPT]); parts = [np.zeros(RATE)]; t = 1.0; marks = []
     for o in order:
+        said, o = o if isinstance(o, tuple) else (None, o)      # (what is really said, the sentence it stands for)
         if isinstance(o, float): parts.append(np.zeros(int(o * RATE))); t += o; continue
-        x = np.concatenate([c.audio_float_array for c in tts.synthesize(o if isinstance(o, str) else SCRIPT[o], SynthesisConfig(speaker_id=speaker, length_scale=1 / speed))]).astype(float); x = at16k(x, tts.config.sample_rate); loud = np.nonzero(np.abs(x) > .01)[0]; x = x[loud[0]:loud[-1] + 1]
+        x = np.concatenate([c.audio_float_array for c in tts.synthesize(said or (o if isinstance(o, str) else SCRIPT[o]), SynthesisConfig(speaker_id=speaker, length_scale=1 / speed))]).astype(float); x = at16k(x, tts.config.sample_rate); loud = np.nonzero(np.abs(x) > .01)[0]; x = x[loud[0]:loud[-1] + 1]
         marks.append([round(t, 2), round(t + len(x) / RATE, 2)] + ([-1, -1] if isinstance(o, str) else [int(first[o]), int(first[o + 1] - 1)]))
         g = gap * rng.uniform(.5, 1.5); parts += [x, np.zeros(int(g * RATE))]; t += len(x) / RATE + g
     x = np.concatenate(parts + [np.zeros(RATE)]); x = x / np.abs(x).max() * .35; return x + rng.normal(0, .0008, len(x)), marks
@@ -91,4 +92,12 @@ We therefore recommend tanks for both hostels before next summer.
 The laboratory needs a separate study, because its machines run all night.""".split("\n")
 save("unseen_hindi_woman", *(lambda r: (r[0], "\n".join(REPORT), r[1]))(talk(l2, ids["TNI"], [0, 1, 2, 3, "Sorry, I think somebody is not on mute.", 4, 5, 3.0, 6, 7, 8, 9, 10, 11, 12], gap=.45, seed=7, SCRIPT=REPORT)))
 save("unseen_british_man", *(lambda r: (r[0], "\n".join(REPORT), r[1]))(talk(voice("vits-piper-en_GB-alan-medium"), None, [0, 1, 2, 5, 6, 7, 8, 9, 10, "Any questions so far? No? Good, then let me continue.", 11, 12], speed=1.1, gap=.4, seed=8, SCRIPT=REPORT)))
+# Talking more freely: explaining a point with the script's own vocabulary, starting to read another paragraph that is in view, and reading loosely.
+EXPLAIN = ["Let me explain that a little, because the printer was really at the other end of the building, and somebody had to walk there every single time.", "So a parcel could be ready at ten and still sit there until the afternoon, you know, just waiting for a sticker."]
+save("free_explain", *(lambda r: (r[0], text, r[1]))(talk(l2, hindi[1], [0, 1, 2, 3, 4, 5, 6, 7, EXPLAIN[0], EXPLAIN[1], 8, 9, 10, "And honestly, when I first saw those numbers I did not believe them, so we checked the whole thing twice.", 11, 12, 13], seed=11)))
+save("free_visible_jumps", *(lambda r: (r[0], text, r[1]))(talk(l2, hindi[2], [0, 1, 4, 5, 6, 3, 4, 8, 9, 10, 13, 14, 15, 16], seed=12)))
+LOOSE = {1: "Today I want to um show you how the delivery times have changed over the last year.", 3: "She asked why did her parcel take nine days to travel just forty kilometres.", 5: "So we followed a hundred parcels, from the warehouse, to the front door.", 7: "The parcels waited in the sorting centre because labels were printed too late.", 9: "And within three weeks average delivery fell from six days to only four."}
+x, marks = talk(l2, hindi[0], [(LOOSE.get(i), i) for i in range(14)], seed=13); save("free_loose_reading", x, text, marks)
+rng = np.random.default_rng(5); n = int(.35 * RATE); tail = rng.normal(0, 1, n) * np.exp(-np.arange(n) / (.07 * RATE)); tail /= np.sqrt((tail ** 2).sum()); x, marks = talk(l2, hindi[1], [0, 1, 2, 3, ADLIB[0], 4, 5, 6, 7, 8, 11, 12, 13], seed=14)      # a laptop microphone across a room
+wet = np.fft.irfft(np.fft.rfft(x, len(x) + n) * np.fft.rfft(tail, len(x) + n))[:len(x)]; x = x + .7 * wet; hiss = np.convolve(rng.normal(0, 1, len(x)), np.ones(12) / 12, "same"); x = x + hiss / hiss.std() * np.sqrt(np.mean(x ** 2)) * .06; save("free_laptop_in_a_room", x / np.abs(x).max() * .3, text, marks)
 print(sorted(p.name for p in out.iterdir()))

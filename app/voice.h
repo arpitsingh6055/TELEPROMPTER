@@ -17,6 +17,7 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include "follower.h"
 
 #ifndef VOICE_STEP
 #define VOICE_STEP(name) ((void)0)      // the listening test prints how far the start got
@@ -107,36 +108,11 @@ public:
     HRESULT __stdcall Clone(IStream**) override { return E_NOTIMPL; }
 };
 
-struct Heard { std::vector<std::wstring> words; bool final = false; float confidence = 0; };
-
-// Turns what was heard into a place in the script. The recognizer answers with a stretch of the script even when somebody says
-// something else, so a place counts only when enough words in a row agree, and the further away it is the more it takes.
-class Follower {
-    int leap = -1;
-public:
-    std::vector<std::wstring> words; int at = 0, hits = 0;      // at: the next word to be said
-    void reset(std::vector<std::wstring> w) { words = std::move(w); at = hits = 0; leap = -1; }
-    bool hear(const Heard& h, int from, int to) {      // looks only at the words from..to, which is one slide when slides are followed
-        to = std::min(to, (int)words.size()); int best = -1, cost = 1 << 20; bool jump = false;
-        for (int drop = 0; drop < 2; drop++) {      // the last word of a guess is often still changing
-            int m = (int)h.words.size() - drop;
-            for (int e = from; m > 0 && e < to; e++) {
-                int n = 0; while (n < m && n <= e - from && words[e - n] == h.words[m - 1 - n]) n++;
-                int d = e + 1 - at; bool next = d >= 0 && d <= 8;
-                if (next ? n < 2 || (n == 2 && h.confidence < .9f) || (n < 4 && h.confidence < .5f) : n < (d > 0 && d <= 25 ? 4 : 5) || (n < 7 && h.confidence < .5f)) continue;
-                int c = std::abs(d) - 2 * n + drop + (next ? 0 : 1000); if (c < cost) { cost = c; best = e + 1; jump = !next; }
-            }
-        }
-        if (best < 0) return false;
-        if (jump) { bool again = leap >= 0 && best > leap && best <= leap + 6; leap = best; if (!again) return false; }      // heard twice, and moving on
-        leap = -1; at = best; hits++; return true;
-    }
-};
-
 class Listener {
-    ComPtr<ISpRecognizer> rec; ComPtr<ISpRecoContext> ctx; ComPtr<ISpRecoGrammar> grammar; ComPtr<ISpStream> stream; ComPtr<Pipe> source; ULONGLONG last = 0, voiced = 0;
+    ComPtr<ISpRecognizer> rec; ComPtr<ISpRecoContext> ctx; ComPtr<ISpRecoGrammar> grammar, talk; ComPtr<ISpStream> stream; ComPtr<Pipe> source; ULONGLONG last = 0, voiced = 0;
 public:
     int restarts = 0;
+    bool dictation = false; float freely = 1;      // also listen for ordinary talk, so that a remark is not taken for the script
     float jump = .005f; int pause = 200;      // how likely a jump is, and the silence in ms that ends a phrase; the best of six pairs tried
     ~Listener() { if (rec) rec->SetRecoState(SPRST_INACTIVE_WITH_PURGE); }      // close the pipe first, or this waits for it
     // Fails when this PC has no recognizer. The caller then goes by loudness alone.
@@ -161,6 +137,12 @@ public:
         if (FAILED(hr = ctx->SetInterest(events, events)) || FAILED(hr = ctx->SetNotifyWin32Event())) return hr;
         if (FAILED(hr = ctx->CreateGrammar(1, &grammar))) return hr;
         VOICE_STEP("context");
+        if (dictation) {
+            hr = ctx->CreateGrammar(2, &talk); if (SUCCEEDED(hr)) hr = talk->LoadDictation(nullptr, SPLO_STATIC);
+            ComPtr<ISpRecoGrammar2> g; if (SUCCEEDED(hr) && freely != 1 && SUCCEEDED(talk.As(&g))) g->SetDictationWeight(freely);
+            if (FAILED(hr)) talk.Reset();
+            VOICE_STEP(talk ? "ordinary talk" : "no ordinary talk");
+        }
         SPSTATEHANDLE s, m; if (FAILED(hr = grammar->GetRule(L"script", 1, SPRAF_TopLevel | SPRAF_Active | SPRAF_Dynamic, TRUE, &s)) || FAILED(hr = grammar->CreateNewState(s, &m))) return hr;
         if (FAILED(hr = grammar->AddRuleTransition(s, m, SPRULETRANS_TEXTBUFFER, 1, nullptr))) return hr;      // any stretch of the script
         if (FAILED(hr = grammar->AddWordTransition(m, nullptr, nullptr, nullptr, SPWT_LEXICAL, 1, nullptr))) return hr;
@@ -175,6 +157,7 @@ public:
         VOICE_STEP("words");
         if (SUCCEEDED(hr)) hr = grammar->SetRuleState(L"script", nullptr, SPRS_ACTIVE);
         VOICE_STEP("rule");
+        if (SUCCEEDED(hr) && talk) talk->SetDictationState(SPRS_ACTIVE);
         if (SUCCEEDED(hr)) hr = rec->SetRecoState(SPRST_ACTIVE);
         return hr;
     }
@@ -192,7 +175,7 @@ public:
             if (e.elParamType != SPET_LPARAM_IS_OBJECT) continue;
             ComPtr<ISpRecoResult> r; r.Attach((ISpRecoResult*)e.lParam); SPPHRASE* p = nullptr;
             if (FAILED(r->GetPhrase(&p)) || !p) continue;
-            Heard h; h.final = e.eEventId == SPEI_RECOGNITION; h.confidence = p->Rule.SREngineConfidence;
+            Heard h; h.final = e.eEventId == SPEI_RECOGNITION; h.free = p->ullGrammarID == 2; h.confidence = p->Rule.SREngineConfidence;
             for (ULONG k = 0; k < p->Rule.ulCountOfElements; k++) if (p->pElements[k].pszDisplayText) for (auto& w : split(p->pElements[k].pszDisplayText)) h.words.push_back(w);
             CoTaskMemFree(p); voiced = 0; got(h);
         }
