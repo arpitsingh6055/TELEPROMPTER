@@ -304,7 +304,7 @@ static void onPaste(bool open, std::wstring* p) {
     if (!open) {
         DWORD err = pasteErr.load();
         A.log.record("warning", "clipboard", "OpenClipboard failed during paste", err);
-        return toast(err == ERROR_ACCESS_DENIED ? L"Clipboard access restricted by Windows policy" : L"The clipboard is busy, try again");
+        return toast(err == ERROR_ACCESS_DENIED ? L"This PC does not let apps read what you copied" : L"The clipboard is busy, try again");
     }
     if (t.find_first_not_of(L" \r\n\t") == std::wstring::npos) return toast(L"Copy some text first, then press paste"); if (t.size() > 1 << 20) return toast(L"That is too much text"); ++docRun;
     if (A.writing) { if (E_deck() && offer(t, false)) return; return insertText(t); }
@@ -1075,7 +1075,7 @@ static void rescue() {      // a monitor that was unplugged must not take the wi
     compat::clampWindowToWorkArea(A.h, MulDiv((int)MIN_W, A.dpi, 96), MulDiv((int)MIN_H, A.dpi, 96), moved);
     if (moved) {
         A.log.record("recovery", "display", "Window clamped back onto active monitor work area");
-        toast(L"Moved back onto this display");
+        toast(L"Moved back onto this screen");
     }
 }
 static const wchar_t* hintText(Id id) {
@@ -1438,7 +1438,7 @@ static void drawBand(float w, float h, float calm) {
         if (big) { { Place q(D2D1::Matrix3x2F::Scale(zoom, zoom, D2D1::Point2F(tx, my - 8))); leading(head, D2D1::RectF(tx, my - 20, tx + tw / zoom + 2, my + 4), paint()); } label(more, fSmall.Get(), D2D1::RectF(tx, my + 1, tx + tw + 4, my + 19), paint()); } else leading(head, D2D1::RectF(tx, my - 12, tx + tw + 4, my + 12), paint());
     }
 }
-static void drawCorners(float w, float h) {      // shows that the window can be made larger or smaller from any corner
+static void drawCorners(float w, float h) { if (IsZoomed(A.h)) return;      // shows that the window can be made larger or smaller from any corner
     const float l = -X0(), near_ = motion::to(GRIPS, A.hover != NONE ? 1.f : 0.f, .4f); if (near_ < .01f) return; const Id ids[4] = {SIZE_LT, SIZE_RT, SIZE_LB, SIZE_RB}; auto all = round(D2D1::RectF(l + 4, 4, w - 4, h - 4), corner() - 4);
     for (int i = 0; i < 4; i++) { const bool right = i & 1, low = i > 1; const float k = heat(ids[i]), z = 26 + 8 * k, cx = right ? w - 4 : l + 4, cy = low ? h - 4 : 4; dc->PushAxisAlignedClip(D2D1::RectF(right ? cx - z : cx - 3, low ? cy - z : cy - 3, right ? cx + 3 : cx + z, low ? cy + 3 : cy + z), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE); dc->DrawRoundedRectangle(all, fg((.34f + .60f * k) * near_), 2.2f + 1.4f * k, roundLine.Get()); dc->PopAxisAlignedClip(); }
 }
@@ -1519,12 +1519,12 @@ static void draw(bool dotOnly = false) {
         float edge = chrome ? motion::to(TOP_, top, .40f, .10f) : (motion::set(TOP_, home), home); if (A.writing) { motion::set(TOP_, home); edge = home; }
         float textTop = open || edge > home + .5f ? std::max(home, edge) : home;
         if (concealed()) {
-            std::wstring n = A.mirrored ? L"This display is duplicated, so the script is not shown. Press Windows+P and choose Extend to read it here."
-                : A.remote ? L"This is a remote session, so the script is not shown: the other end could see it. Sit at the PC itself to read it here."
-                : !A.osSupported ? L"Windows 10 version 2004 (build 19041) or later is required to exclude this window from capture, so the script is not shown."
-                : !A.dwmComposing ? L"Desktop Window Manager composition is off, so capture exclusion cannot be established and the script is not shown."
-                : !A.flagOk ? L"Capture protection could not be verified on this display configuration, so the script is not shown."
-                : L"This window is showing up in a screen capture, so the script is not shown.";
+            std::wstring n = A.mirrored ? L"Your screen is being duplicated, so others would see your script. Press Windows+P and choose Extend to read it here."
+                : A.remote ? L"Somebody is connected to this PC from elsewhere and could see your script. Sit at the PC itself to read it here."
+                : !A.osSupported ? L"This Windows is too old to hide the window from screen sharing. Update Windows, or press Normal to read it where others can see it."
+                : !A.dwmComposing ? L"Windows cannot hide this window right now, so your script is not shown. Restart the PC, or press Normal to read it where others can see it."
+                : !A.flagOk ? L"Windows did not confirm that this window is hidden, so your script is not shown. Restart the app, or press Normal to read it where others can see it."
+                : L"Screen sharing can see this window, so your script is not shown.";
             float my = (textTop + bottom) / 2; label(n, fNotice.Get(), D2D1::RectF(PAD + 10, my - 38, w - PAD - 10, my + 38), fg(1));
         } else if (A.writing) drawEditor(w, home, bottom);
         else if (script && bottom - textTop > 40) {
@@ -1570,7 +1570,7 @@ static void draw(bool dotOnly = false) {
         else if (A.playing && A.holding) left = L"Waiting for the next slide"; else if (A.playing && A.voice && waking) left = L"Getting ready to listen"; else if (A.playing && A.voice && !speaking && !byWords()) left = L"Waiting for your voice"; else if (A.playing && A.voice && !byWords()) left = L"Moving while you speak"; else if (A.playing && A.voice && V.f.hits && V.quiet > 1) left = L"Paused with you"; else if (A.playing && A.voice) left = !V.f.hits ? (V.since > 6 ? L"No match yet. Read a line you can see" : L"Read any line you can see") : offScript() ? L"Off script. I'll wait here" : L"Following you";
         else if (A.writing) left = writeStatus();
         else if (A.playing && A.byPoint && A.length < 1 && A.globalHotkeys) left = L"Ctrl+Alt+Down: next point"; else if (A.slides && !A.slide) left = L"Open your deck in PowerPoint"; else if (A.playing && A.slides) left = L"Following your slides";
-        else left = A.open ? L"In screen shares and screenshots" : showInCaptures && !listing ? L"Test build: can be captured" : listing || A.shield == HIDDEN ? L"Checked: not in captures" : A.shield == VISIBLE ? L"Screen sharing can see this" : L"Checking screen sharing";
+        else left = A.open ? L"Others can see this" : showInCaptures && !listing ? L"Test build: can be captured" : listing || A.shield == HIDDEN ? L"Checked: not in captures" : A.shield == VISIBLE ? L"Screen sharing can see this" : L"Checking screen sharing";
         if (A.log.isEnabled() && left == L"Checked: not in captures") left += w > 860 ? L"    Log on" : L"";      // the answer in words, not by colour alone
         if (clear_ > .01f) { const float lw = std::min(wideOf(left, fUi.Get()) + 40, player ? w / 2 - 122 - 12 : w - 330 - 12); dc->FillRoundedRectangle(round(D2D1::RectF(12, cy - 16, 12 + lw, cy + 16), 16), ink(.03f, .03f, .042f, .66f * clear_)); if (player) dc->FillRoundedRectangle(round(D2D1::RectF(w - 152, cy - 26, w - 14, cy + 26), 20), ink(.03f, .03f, .042f, .66f * clear_)); }      // what stays is readable over anything
         const float cx = w / 2; label(left, fUi.Get(), D2D1::RectF(41, cy - 14, player ? cx - 122 : w - 330, cy + 14), alarm && (left == heard.head || left == heard.more) ? ink(warn()) : A.shield == VISIBLE && !shown() ? ink(bad()) : fg(.86f));
@@ -1588,7 +1588,7 @@ static void draw(bool dotOnly = false) {
             drawMic(cx + 69, cy, heard, true, false);
         }
         drawTip(w, h); drawToast(w, bottom);
-        ga = there; dc->FillEllipse(D2D1::Ellipse(A.dot, 9, 9), glow(lightBr.Get(), A.dot, 9, 9, .22f)); dc->SetTransform(D2D1::Matrix3x2F::Translation(x0, 0)); br->SetColor(DOTS[listing ? HIDDEN : A.shield][A.phase]); dc->FillEllipse(D2D1::Ellipse(A.dot, 4.5f, 4.5f), br.Get());      // last, on top and always solid, because the capture check looks for its colour
+        ga = there; dc->FillEllipse(D2D1::Ellipse(A.dot, 9, 9), glow(lightBr.Get(), A.dot, 9, 9, .22f)); dc->SetTransform(D2D1::Matrix3x2F::Translation(x0, 0)); br->SetColor(A.open ? warn() : DOTS[listing ? HIDDEN : A.shield][A.phase]); dc->FillEllipse(D2D1::Ellipse(A.dot, 4.5f, 4.5f), br.Get());      // last, on top and always solid, because the capture check looks for its colour
     }
     ga = 1; if (motion::moving && !A.hidden) A.dirty = true;
     if (part) dc->PopAxisAlignedClip();
@@ -1756,7 +1756,7 @@ static void copyText() {
             DWORD err = GetLastError();
             GlobalFree(g);
             A.log.record("warning", "clipboard", "SetClipboardData failed during copy", err);
-            toast(L"Clipboard write blocked by Windows policy");
+            toast(L"This PC does not let apps copy");
         }
     }
     CloseClipboard();
