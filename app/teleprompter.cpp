@@ -1678,7 +1678,6 @@ static bool localReadKey(WPARAM k) {
     }
     return false;
 }
-static bool held() { return GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000; }      // the mouse button itself, whichever window its messages go to
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     float s = 96.f / A.dpi, x = GET_X_LPARAM(lp) * s - X0(), y = GET_Y_LPARAM(lp) * s;
     switch (m) {
@@ -1708,7 +1707,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_PAINT: ValidateRect(h, nullptr); A.dirty = true; return 0;
     case WM_SETCURSOR: return TRUE;
     case WM_MOUSEMOVE: {      // giving the keyboard back can end the mouse capture in the middle of a click, so the button itself decides when a press is over
-        if (!(wp & MK_LBUTTON) && !held()) A.press = NONE;
+        if (!(wp & MK_LBUTTON)) A.press = NONE;
         A.mouse = D2D1::Point2F(x, y); if (!A.playing && !A.locked) A.dirty = true;      // the glass is lit where the pointer is
         if (A.press == SLIDER || A.press == SLIDER2) { slideTo(A.press == SLIDER2, x); return 0; } if (A.press == SEEK) { seekTo(x); return 0; }
         if (A.press == DRAG || sides(A.press)) {
@@ -1725,16 +1724,12 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         // Captures do contain the pointer, so it stays an arrow: a hand over nothing would give the buttons away.
         SetCursor(LoadCursor(nullptr, id == SIZE_RB || id == SIZE_LT ? IDC_SIZENWSE : id == SIZE_LB || id == SIZE_RT ? IDC_SIZENESW : id == SIZE_R || id == SIZE_L ? IDC_SIZEWE : id == SIZE_B || id == SIZE_U ? IDC_SIZENS : IDC_ARROW)); return 0; }
     case WM_MOUSELEAVE: A.hover = NONE; A.dirty = true; return 0;
-    case WM_LBUTTONDOWN: A.press = hitTest(x, y); SetCapture(h); if (held()) SetTimer(h, 6, 15, nullptr); A.grab = POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ClientToScreen(h, &A.grab); GetWindowRect(h, &A.grabRect); if (A.press == EDIT) clickText(x, y); if (A.press == SLIDER || A.press == SLIDER2) slideTo(A.press == SLIDER2, x); if (A.press == SEEK) seekTo(x); A.mouse = D2D1::Point2F(x, y); A.dirty = true; return 0;
-    case WM_LBUTTONUP: { if (A.press == DRAG || sides(A.press)) proc(h, WM_MOUSEMOVE, MK_LBUTTON, lp); KillTimer(h, 6); Id p = A.press; A.press = NONE; A.used = true; ReleaseCapture(); if (p == hitTest(x, y)) { if (p == BODY) goTo(x, y); else act(p); } if (p == DRAG) rescue(); if (p == DRAG || p == SLIDER || p == SLIDER2 || sides(p)) save(); A.dirty = true; return 0; }
+    case WM_LBUTTONDOWN: A.press = hitTest(x, y); SetCapture(h); A.grab = POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ClientToScreen(h, &A.grab); GetWindowRect(h, &A.grabRect); if (A.press == EDIT) clickText(x, y); if (A.press == SLIDER || A.press == SLIDER2) slideTo(A.press == SLIDER2, x); if (A.press == SEEK) seekTo(x); A.mouse = D2D1::Point2F(x, y); A.dirty = true; return 0;
+    case WM_LBUTTONUP: { if (A.press == DRAG || sides(A.press)) proc(h, WM_MOUSEMOVE, MK_LBUTTON, lp); Id p = A.press; A.press = NONE; A.used = true; ReleaseCapture(); if (p == hitTest(x, y)) { if (p == BODY) goTo(x, y); else act(p); } if (p == DRAG) rescue(); if (p == DRAG || p == SLIDER || p == SLIDER2 || sides(p)) save(); A.dirty = true; return 0; }
     case WM_MOUSEWHEEL: if (!A.writing && (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL)) { nudgeSize(GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 2.f : -2.f); save(); return 0; } if (A.writing) { scrollText(-GET_WHEEL_DELTA_WPARAM(wp) / 120.f * 80); return 0; } { POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ScreenToClient(h, &p); Id over = hitTest(p.x * s - X0(), p.y * s); if (A.panel == OPENFILE && over >= FILE0) { A.fileTop -= GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1; A.dirty = true; return 0; } if (A.panel == MIC && over >= MIC0 && over <= MIC9) { A.micTop -= GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1; A.dirty = true; return 0; } } scrollBy(-GET_WHEEL_DELTA_WPARAM(wp) / 120.f * A.size * 1.42f * 1.5f); return 0;
     case WM_HOTKEY: if (wp == 14) { if (A.writing && !A.focus) { takeFocus(); return 0; } if (A.hidden) setHidden(false); if (A.locked) setLock(false); beginWrite(); return 0; } finishWrite(); switch (wp) { case 1: play(); break; case 2: if (A.byPoint) step(-1); else scrollBy(-A.size * 1.42f); break; case 3: if (A.byPoint) step(1); else scrollBy(A.size * 1.42f); break; case 4: setLock(!A.locked); break; case 5: setHidden(!A.hidden); break; case 6: reset(); break; case 7: nudgeSize(2); break; case 8: nudgeSize(-2); break; case 9: jump(1); break; case 10: jump(-1); break; case 11: snap(); break; case 12: setVoice(!A.voice); break; case 13: setSlides(!A.slides); break; case 15: if (A.voice && A.meter) act(MICOFF); else { setMeter(!A.meter); toast(A.meter ? L"Listening to your microphone" : L"Microphone off"); } break; } return 0;
     case WM_DROPFILES: { wchar_t p[MAX_PATH]; if (DragQueryFileW((HDROP)wp, 0, p, MAX_PATH)) { finishWrite(); if (!isDocument(p)) remember(A.slides ? A.ownRaw : A.raw); openPath(p); } DragFinish((HDROP)wp); return 0; }
     case WM_TIMER:
-        if (wp == 6) {      // now and then Windows does not give this window the mouse for the whole press, because it is never the active one. A press is followed to its end all the same
-            POINT p; GetCursorPos(&p); ScreenToClient(h, &p); const LPARAM at = MAKELPARAM(p.x, p.y); if (A.press == NONE) { KillTimer(h, 6); return 0; }
-            if (!held()) return proc(h, WM_LBUTTONUP, 0, at); if (GetCapture() != h) SetCapture(h); static LPARAM last; if (at != last) { last = at; proc(h, WM_MOUSEMOVE, MK_LBUTTON, at); } return 0;
-        }
         if (wp == 1) checkCapture(); if (wp == 3) { KillTimer(h, 3); stayOnTop(); } if (wp == 4) { KillTimer(h, 4); A.dirty = true; } if (wp == 5) { KillTimer(h, 5); if (!A.hidden) setHidden(true); }
         if (wp == 2) {
             checkDisplays(); stayOnTop(); if (A.panel == SCRIPT) if (bool open = FindWindowW(L"PPTFrameClass", nullptr) || FindWindowW(L"screenClass", nullptr); open != A.deckOpen) { A.deckOpen = open; A.dirty = true; }

@@ -5,19 +5,9 @@ on:
     paths: [".github/workflows/corners.yml"]
 permissions:
   contents: read
+  actions: read
 jobs:
-  build:
-    runs-on: windows-2025
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build
-        shell: cmd
-        run: cmd /c package\compile.cmd x64
-      - uses: actions/upload-artifact@v4
-        with: { name: app, path: x64/teleprompter.exe }
   drag:
-    needs: build
     strategy:
       fail-fast: false
       matrix:
@@ -28,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: app, path: x64 }
+        with: { name: rc, path: rc, run-id: "51362403987", github-token: "${{ github.token }}" }
       - name: Quiet the desktop
         shell: pwsh
         run: package\quiet.ps1
@@ -43,28 +33,28 @@ jobs:
           src = Path("probe/rc/rctest.py").read_text(encoding="utf-8").rsplit("main(sys.argv[1]", 1)[0]
           __file__ = str(Path("probe/rc/rctest.py").resolve()); sys.path.insert(0, str(Path("probe/rc").resolve())); exec(src)
           back = white_page(); to_front(page())
-          hud = Hud("x64/teleprompter.exe", settings="rect=60 130 720 360\ndesign=2\n", script="# The talk\n" + "\n".join(f"Line number {i} of the talk, long enough to break." for i in range(80)), TELEPROMPTER_NOMIC="1")
+          hud = Hud("rc/x64/teleprompter.exe", settings="rect=60 130 720 360\ndesign=2\n", script="# The talk\n" + "\n".join(f"Line number {i} of the talk, long enough to break." for i in range(80)), TELEPROMPTER_NOMIC="1")
           u.WindowFromPoint.argtypes = [w.POINT]; u.WindowFromPoint.restype = w.HWND
           def who(h):
               c = ctypes.create_unicode_buffer(99); t = ctypes.create_unicode_buffer(99); u.GetClassNameW(w.HWND(h), c, 99); u.GetWindowTextW(w.HWND(h), t, 99); return f"{h} {c.value} '{t.value}'"
           def grip(side, l, t, r, b):
               return (l + 3 if "left" in side else r - 4 if "right" in side else (l + r) // 2), (t + 3 if "top" in side else b - 4 if "bottom" in side else (t + b) // 2)
-          bad = {}; n = 0; end = time.time() + 420
+          bad = {}; tried = [0, 0]; n = 0; end = time.time() + 480
           while time.time() < end:
               for side in ("left", "top", "right", "bottom", "top left", "top right", "bottom left", "bottom right"):
                   for way in (1, -1):
                       l, t, r, b = rect(hud.h); x, y = grip(side, l, t, r, b)
                       dx, dy = way * (-15 if "left" in side else 15 if "right" in side else 0), way * (-30 if "top" in side else 30 if "bottom" in side else 0)
                       u.SetCursorPos(x, y); time.sleep(.1); p = w.POINT(); u.GetCursorPos(ctypes.byref(p)); over = u.WindowFromPoint(p); front = u.GetForegroundWindow()
-                      u.mouse_event(2, 0, 0, 0, 0); seen = []
+                      wait = n % 4 < 2; u.mouse_event(2, 0, 0, 0, 0); time.sleep(.03 if wait else 0); seen = []; tried[wait] += 1
                       for i in range(1, 6):
                           u.SetCursorPos(x + dx * i // 5, y + dy * i // 5); time.sleep(.03); q = w.POINT(); u.GetCursorPos(ctypes.byref(q)); seen.append((q.x, q.y, u.GetAsyncKeyState(1) >> 15 & 1, rect(hud.h)))
                       u.mouse_event(4, 0, 0, 0, 0); time.sleep(.3); n += 1; now = rect(hud.h)
                       want = tuple(v + (dx if k == (0 if "left" in side else 2) else 0) * (k in (0, 2)) + (dy if k == (1 if "top" in side else 3) else 0) * (k in (1, 3)) for k, v in enumerate((l, t, r, b)))
                       if now != want:
-                          bad[side] = bad.get(side, 0) + 1
-                          print("MISS", n, side, way, (l, t, r, b), "to", now, "want", want, "pointer", (x, y), (p.x, p.y), "over", who(over), "app", hud.h, "front", who(front), "steps", seen, "monitor", u.GetSystemMetrics(0), u.GetSystemMetrics(1), flush=True)
+                          key = 'held still 30 ms first' if wait else 'moved in the same instant'; bad[key] = bad.get(key, 0) + 1
+                          print("MISS", n, key, side, way, (l, t, r, b), "to", now, "want", want, "pointer", (x, y), (p.x, p.y), "over", who(over), "app", hud.h, "front", who(front), "steps", seen, "monitor", u.GetSystemMetrics(0), u.GetSystemMetrics(1), flush=True)
                           u.SetWindowPos(hud.h, None, 60, 130, 720, 360, 0x14); time.sleep(.3)
-          print("DRAGS", n, "MISSES", bad); hud.close(); back.kill()
+          print("DRAGS", n, "moved in the same instant, held still first:", tried, "MISSES", bad); hud.close(); back.kill()
           P
           python drag.py
