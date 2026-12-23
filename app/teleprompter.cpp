@@ -715,7 +715,7 @@ static ComPtr<IDispatch> powerPoint() {
     return app;
 }
 struct Card { int id; std::wstring title, notes, first, body; };      // first: the largest words on a slide that has no title. body: the words on it, as points
-struct Deck { int run = 0, slide = 0; DWORD from = 0; bool found = false, fresh = false, live = false; std::wstring name; std::vector<Card> cards; };      // live: a slide show is running. from: the PowerPoint it is open in
+struct Deck { int run = 0, slide = 0; DWORD from = 0; bool found = false, fresh = false, live = false, open = false; std::wstring name; std::vector<Card> cards; };      // live: a slide show is running. from: the PowerPoint it is open in. open: the deck before this one is still open too
 struct Look { int run = 0, id = 0; bool words = false; std::wstring first, body; std::vector<BYTE> px; UINT w = 0, h = 0; };      // what is on one slide: its words, or its picture. id 0: all of them have been read
 struct Picture { std::vector<BYTE> px; UINT w = 0, h = 0; ComPtr<ID2D1Bitmap1> b; };
 // Points written here belong to the app, not to the deck: PowerPoint is never written to. They are kept by slide ID, so moving a slide moves its points along.
@@ -731,7 +731,7 @@ static bool onDisk(const std::wstring& name) { return name.find_first_of(L"\\/")
 static std::wstring leaf(const std::wstring& p) { return p.substr(p.find_last_of(L"\\/") + 1); }
 static std::wstring deckFile(std::wstring name) { std::wstring d = dataDir() + L"\\decks"; CreateDirectoryW(d.c_str(), nullptr); UINT64 k = 14695981039346656037ull; for (auto c : name) { k ^= towlower(c); k *= 1099511628211ull; } wchar_t b[32]; swprintf(b, 32, L"\\%08x%08x.txt", (UINT)(k >> 32), (UINT)k); return d + b; }
 static void saveMine() {
-    if (!onDisk(D.name)) return; std::wstring f = deckFile(D.name), t = D.name + L"\n"; if (D.mine.empty()) { allWritten(); DeleteFileW(f.c_str()); return; }
+    if (!onDisk(D.name)) return; std::wstring f = deckFile(D.name), t = D.name + L"\n"; if (D.mine.empty()) { allWritten(); MoveFileExW(f.c_str(), (f + L".old").c_str(), MOVEFILE_REPLACE_EXISTING); return; }
     for (auto& m : D.mine) { int i = slideOf(m.first); t += L"@@ " + std::to_wstring(m.first) + (i && !D.cards[i - 1].title.empty() ? L" " + D.cards[i - 1].title : L"") + L"\n"; size_t a = 0; while (a <= m.second.size()) { size_t e = std::min(m.second.find(L'\n', a), m.second.size()); if (!m.second.compare(a, 2, L"@@")) t += L' '; t += m.second.substr(a, e - a) + L"\n"; a = e + 1; } }
     writeFile(f, t);
 }
@@ -768,7 +768,7 @@ static bool exportSlide(IDispatch* slide, const std::wstring& file, int w, int h
     SysFreeString(a[3].bstrVal); SysFreeString(a[2].bstrVal); return SUCCEEDED(hr);
 }
 static void deckThread(int run, HWND h) {
-    CoInitializeEx(nullptr, COINIT_MULTITHREADED); { std::wstring key; int last = -1, round = 0; std::vector<int> order; std::vector<std::wstring> titles, noted; std::set<int> read, drawn; std::map<int, int> failed; bool told = false;
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED); { std::wstring key, before; int last = -1, round = 0; std::vector<int> order; std::vector<std::wstring> titles, noted; std::set<int> read, drawn; std::map<int, int> failed; bool told = false;
     auto send = [&](Look* l) { l->run = run; if (deckRun != run || !PostMessageW(h, WM_APP + 22, 0, (LPARAM)l)) delete l; };
     while (deckRun == run) {
         noAnswer = false; auto d = new Deck; d->run = run; ComPtr<IDispatch> view, pres, all; int n = 0; if (auto app = powerPoint()) {
@@ -780,7 +780,8 @@ static void deckThread(int run, HWND h) {
                 bool moved = d->slide > (int)order.size() || number(slide.Get(), L"SlideID") != order[d->slide - 1]; if (d->slide != last && last > 0 && last <= (int)order.size()) { read.erase(order[last - 1]); drawn.erase(order[last - 1]); told = false; }      // what was left may have been changed
                 if (!moved && k == key && ++round % 12 == 0) for (int i = 1; i <= n && !moved && deckRun == run; i++) { auto s = node(all.Get(), L"Item", i); moved = number(s.Get(), L"SlideID") != order[i - 1] || slideTitle(s.Get()) != titles[i - 1]; }      // slides that were moved or renamed keep the count
                 bool edited = !moved && k == key && now != noted[d->slide - 1]; if (!moved && !edited && k == key && last > 0 && d->slide != last && last <= n) edited = slideNotes(node(all.Get(), L"Item", last).Get()) != noted[last - 1];      // typed in PowerPoint just before the next slide was chosen
-                if (k != key || moved || edited) { order.clear(); titles.clear(); noted.clear(); for (int i = 1; i <= n && deckRun == run; i++) { auto s = node(all.Get(), L"Item", i); order.push_back(number(s.Get(), L"SlideID")); titles.push_back(slideTitle(s.Get())); noted.push_back(slideNotes(s.Get())); d->cards.push_back({order.back(), titles.back(), tidy(noted.back()), L"", L""}); } d->fresh = true; key = k; }
+                if (k != key || moved || edited) { order.clear(); titles.clear(); noted.clear(); for (int i = 1; i <= n && deckRun == run; i++) { auto s = node(all.Get(), L"Item", i); order.push_back(number(s.Get(), L"SlideID")); titles.push_back(slideTitle(s.Get())); noted.push_back(slideNotes(s.Get())); d->cards.push_back({order.back(), titles.back(), tidy(noted.back()), L"", L""}); } d->fresh = true; key = k;
+                    if (!before.empty() && before != d->name) { auto decks = node(app.Get(), L"Presentations"); for (int i = 1, all_ = number(decks.Get(), L"Count"); i <= all_ && !d->open; i++) d->open = words(node(decks.Get(), L"Item", i).Get(), L"FullName") == before; } if (!noAnswer) before = d->name; }
                 if (noAnswer || d->name.empty()) { key.clear(); d->fresh = false; d->found = false; }      // half an answer would look like slides without notes: ask again
                 last = d->slide; }
         }
@@ -811,7 +812,9 @@ static void onDeck(Deck* d) {
     if (d->run != deckRun || !A.slides) { delete d; return; } D.live = d->live; bool start = false; if (d->found) D.asked = true;
     if (d->fresh) {
         if (A.writing) commit();      // against the slides it was written for
-        if (d->name != D.name) { bool saved = !D.cards.empty() && !onDisk(D.name) && onDisk(d->name) && !d->cards.empty() && d->cards[0].id == D.cards[0].id && d->cards[0].title == D.cards[0].title; D.name = d->name; if (saved) saveMine(); else { loadMine(d->cards); D.pics.clear(); } }
+        if (d->name != D.name) {      // a new deck that has just been saved keeps its points. Another deck can look the same, since all new decks number their slides alike, so what is kept for a deck is never written over
+            bool saved = !D.mine.empty() && !onDisk(D.name) && onDisk(d->name) && !d->open && d->from == D.from && d->cards.size() == D.cards.size() && GetFileAttributesW(deckFile(d->name).c_str()) == INVALID_FILE_ATTRIBUTES; for (size_t i = 0; saved && i < d->cards.size(); i++) saved = d->cards[i].id == D.cards[i].id && d->cards[i].title == D.cards[i].title;
+            D.name = d->name; if (saved) saveMine(); else { loadMine(d->cards); D.pics.clear(); } }
         else if (!onDisk(D.name) && D.from && d->from && D.from != d->from) { D.mine.clear(); D.pics.clear(); }      // PowerPoint was started again and calls another new deck Presentation1
         D.from = d->from;      // a new deck that has just been saved keeps its points
         for (auto& c : d->cards) if (int i = slideOf(c.id)) { c.first = D.cards[i - 1].first; c.body = D.cards[i - 1].body; } D.cards = std::move(d->cards); refreshDeck(); A.slide = 0;
