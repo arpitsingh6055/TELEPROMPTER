@@ -1,26 +1,28 @@
 name: test-release
-# Puts the x64 program of one finished release-candidate run on a public pre-release, exactly as it was tested. To publish another one, change RUN and TAG.
+# Builds the x64 program of this commit, starts it once, and puts it on a public pre-release to look at. To publish another one, change TAG.
 on:
   push:
     paths: [".github/workflows/test-release.yml"]
 permissions:
   contents: write
-  actions: read
 env:
-  RUN: "51198032812"
-  COMMIT: 0b871c35a8510f6810d661249a369744dd33729b
-  TAG: rc1-test1
+  TAG: rc1-preview2
   GH_TOKEN: ${{ github.token }}
 jobs:
   publish:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    runs-on: windows-2025
+    timeout-minutes: 10
     steps:
-      - name: Get the tested program
-        run: gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n rc -D rc
-      - name: Publish it
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: cmd
+        run: package\compile.cmd x64
+      - name: It starts and stays open
+        shell: pwsh
         run: |
-          cd "$(dirname "$(find rc -path '*x64/teleprompter.exe' | head -1)")"
-          sha256sum teleprompter.exe | tee /tmp/sum; stat -c %s teleprompter.exe
-          gh release create "$TAG" teleprompter.exe -R "$GITHUB_REPOSITORY" --target "$COMMIT" --prerelease --title "Test build $TAG" \
-            --notes "Test build for 64-bit Windows, not signed. SHA-256: $(cut -d' ' -f1 /tmp/sum)"
+          $p = Start-Process x64\teleprompter.exe -PassThru; Start-Sleep 6; if ($p.HasExited) { throw "it closed with $($p.ExitCode)" }; Stop-Process $p
+      - name: Publish it
+        shell: bash
+        run: |
+          sum=$(sha256sum x64/teleprompter.exe | cut -d' ' -f1); echo "$sum $(stat -c %s x64/teleprompter.exe)"
+          gh release create "$TAG" x64/teleprompter.exe -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Preview $TAG" --notes "Preview for 64-bit Windows, not signed and not fully tested yet. SHA-256: $sum"
