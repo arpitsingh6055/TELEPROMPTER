@@ -1,12 +1,39 @@
-# Teleprompter
+# VeilPrompter: a teleprompter for Windows that stays hidden from screen sharing
 
-A floating script window for Windows. You can read it; screen shares, recordings and screenshots do not contain it. While you present, clicking or scrolling it never takes the keyboard away from your slides or demo.
+VeilPrompter is a floating teleprompter for Windows 10 and 11. You read your script on your own screen, and screen shares, recordings and screenshots do not contain it. It scrolls as you speak, shows the speaker notes of the PowerPoint slide you are on, and never takes the keyboard away from your slides.
 
-![The teleprompter over a test pattern](docs/images/app.png)
+![VeilPrompter in its Hidden state, with a script and the Hidden and Normal button at the top](docs/images/app.png)
 
-Native Win32, Direct2D and DirectComposition. The window is a sheet of tinted glass: on Windows 11 it blurs what is behind it, and on Windows 10, or when transparency effects are off, it is plain tinted glass. No runtime, no network access. [Privacy policy](PRIVACY.md).
+## What it does
+
+- **Hidden or Normal, with one big button.** Hidden keeps the window out of screen shares, screenshots, the taskbar and Alt+Tab. Normal is an ordinary window. It goes back to Hidden by itself when it notices a call, a recorder or a full-screen show.
+- **Follows your voice.** Read any line you can see and the script keeps up. Talk freely and it waits for you. The recognizer runs on your PC, in English.
+- **Works with PowerPoint.** The notes of each slide appear by themselves. You can write notes for each slide without changing the PowerPoint file.
+- **Opens what you have.** Text, Markdown, PDF and Word files, or text you copied.
+- **Made for the camera.** One press parks it under your webcam, so that you look at the people you talk to.
+- **Private.** No account, no network access, nothing leaves your PC. [Privacy policy](PRIVACY.md).
+
+| Normal, an ordinary window | Writing your script |
+| --- | --- |
+| ![VeilPrompter in its Normal state, with an amber edge](docs/images/normal.png) | ![Writing a script in VeilPrompter](docs/images/write.png) |
+
+## Download
+
+Get `VeilPrompter.exe` from [Releases](https://github.com/arpitsingh6055/VeilPrompter/releases). There is nothing to install. It needs 64-bit Windows 10 version 2004 or later, or Windows 11.
+
+The program is not signed yet, so Windows may warn about it, and Smart App Control blocks it on PCs where that is switched on. Windows has no exception for a single app. The text of each release has the SHA-256 of the file, to check your download.
+
+## Questions
+
+**Can people in Zoom, Microsoft Teams or Google Meet see it?** Not in the Hidden state: Windows leaves the window out of screen captures, and the app checks that with a real capture while it runs. It cannot hide from a projector or a camera that shows your actual screen: see [what it cannot hide from](#what-it-cannot-hide-from). Try it once with your own call app before an important talk.
+
+**Does it work without a microphone?** Yes. It then scrolls at a speed you set, or evenly over the length of your talk.
+
+**Does it send my script or my voice anywhere?** No. The app has no network code.
 
 ## The window
+
+Native Win32, Direct2D and DirectComposition. The window is a sheet of tinted glass: on Windows 11 it blurs what is behind it, and on Windows 10, or when transparency effects are off, it is plain tinted glass.
 
 - **The big button at the top** says who can see the window, and changes it.
   - **Hidden** (green) is how it always starts: you see the window, and screen shares, recordings and screenshots do not. Green means that the app has just looked for itself in a real capture and was not there.
@@ -24,7 +51,7 @@ Native Win32, Direct2D and DirectComposition. The window is a sheet of tinted gl
 
 ## Use it
 
-Start `teleprompter.exe`. On a first start it asks what you want to read, and **Script** brings that choice back at any time:
+Start `VeilPrompter.exe`. On a first start it asks what you want to read, and **Script** brings that choice back at any time:
 
 | You are | Choose | Then |
 | --- | --- | --- |
@@ -34,8 +61,6 @@ Start `teleprompter.exe`. On a first start it asks what you want to read, and **
 | Speaking from your own points | **Write** | Type them, press **Done**. What you type is saved as you go. |
 
 The list of documents is drawn inside this window, because the file window of Windows would show up in a shared screen. Rest the mouse on any button to see what it does and its shortcut.
-
-![Writing the notes of a slide](docs/images/write.png)
 
 ### Notes for your slides
 
@@ -120,7 +145,7 @@ Input methods that need a suggestion list (Chinese, Japanese, Korean, phonetic H
 
 ## Package for the Microsoft Store
 
-Windows 11 can block programs that are not signed (Smart App Control), and `teleprompter.exe` from this repository is not signed. The version for other people is therefore a Store package: Microsoft signs it, and Microsoft's own rule file for Smart App Control accepts that signature.
+Windows 11 can block programs that are not signed (Smart App Control), and `VeilPrompter.exe` from this repository is not signed. The version for other people is therefore a Store package: Microsoft signs it, and Microsoft's own rule file for Smart App Control accepts that signature.
 
 `.github/workflows/store.yml` builds one bundle for x64 and ARM64 from `package/`, and then:
 
@@ -131,7 +156,7 @@ Windows 11 can block programs that are not signed (Smart App Control), and `tele
 
 `package/store/submission.md` has the listing and the steps. What was measured is in `docs/smart-app-control.md`.
 
-Your script, your points for each deck, and settings are stored in `%LOCALAPPDATA%\Teleprompter`. The script that was replaced last is kept there as `script-previous.txt`. The Store version keeps new files in its own storage, which Windows deletes when you uninstall it; it uses the files of the plain program if they are there.
+Your script, your points for each deck, and settings are stored in `%LOCALAPPDATA%\Teleprompter`, the name the app had before. The script that was replaced last is kept there as `script-previous.txt`. The Store version keeps new files in its own storage, which Windows deletes when you uninstall it; it uses the files of the plain program if they are there.
 
 ## Made with
 

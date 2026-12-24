@@ -1,6 +1,6 @@
-# Privacy policy of the Teleprompter app for Windows
+# Privacy policy of VeilPrompter, a teleprompter for Windows
 
-Last changed: 22 December 2026
+Last changed: 24 December 2026
 
 The app does not send any information anywhere. It has no accounts, no advertising, no usage statistics and no network code. Its developer receives nothing from it.
 

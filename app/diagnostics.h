@@ -214,7 +214,7 @@ public:
         j += "  \"diagnostics_enabled\": " + std::string(enabled_ ? "true" : "false") + ",\n";
         j += "  \"test_id\": \"" + jsonEscape(snap_.testId) + "\",\n";
         j += "  \"application\": {\n";
-        j += "    \"name\": \"Teleprompter\",\n";
+        j += "    \"name\": \"VeilPrompter\",\n";
         j += "    \"version\": \"" + jsonEscape(snap_.appVersion) + "\",\n";
         j += "    \"architecture\": \"" + jsonEscape(snap_.architecture) + "\",\n";
         j += "    \"build_type\": \"" + jsonEscape(snap_.buildType) + "\",\n";
