@@ -28,4 +28,4 @@ Nothing is shared with anyone. Microsoft runs the Store and Windows and has its 
 
 **Questions**
 
-Open an issue at https://github.com/arpitsingh6055/teleprompter/issues. If this policy changes, the new version appears on this page with its date.
+Open an issue at https://github.com/arpitsingh6055/VeilPrompter/issues. If this policy changes, the new version appears on this page with its date.
