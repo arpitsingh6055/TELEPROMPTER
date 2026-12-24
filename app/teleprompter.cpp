@@ -1,4 +1,4 @@
-// Teleprompter: a floating script window that the presenter can see and screen capture cannot.
+// VeilPrompter: a floating script window that the presenter can see and screen capture cannot.
 //
 // Rules this file keeps, each one taken from measurements in docs/measurements.md:
 //   1. The app owns exactly one top-level window. Menus, tooltips, dialogs and combo lists start unprotected, so none are used.
@@ -1105,7 +1105,7 @@ static const wchar_t* hintText(Id id) {
     case MODE0: return L"For slides and calls: floats above them and leaves them the keyboard"; case MODE0 + 1: return L"Like other apps: on the taskbar, and others can see it"; case MODE2: return L"A low strip that covers less of your slides"; case TOPMOST: return L"Other windows cannot cover this one"; case HOTKEYS: return L"The Ctrl+Alt keys listed below, from any app"; case FOCUSPAUSE: return L"Stops when another window gets the keyboard"; case DIAGLOG: return L"Notes what the app does, without your words. Stays on this PC"; case DIAGEXP: return L"Saves the log as files that you can send to support"; case DIAGCLEAR: return L"Deletes the log and the saved reports";
     case PLAY: return L"Play or pause   Ctrl+Alt+Space"; case BODY: return A.playing ? nullptr : L"Click a line to continue from there"; case PASTE: return A.writing ? L"Paste here   Ctrl+V" : L"Use the copied text as the script"; case SNAP: return L"Park under the camera   Ctrl+Alt+C"; case LOCK: return L"Let clicks pass through   Ctrl+Alt+L";
     case HUSH: return L"Stays out of screen shares, recordings and screenshots"; case OPENLY: return L"An ordinary window: on the taskbar, and in every share and screenshot";
-    case HIDE: if (A.open) return L"Minimize to the taskbar"; return L"Out of your own sight too, and back   Ctrl+Alt+H"; case CLOSE: return L"Close the teleprompter"; case PREV: return A.byPoint ? L"Previous point   Ctrl+Alt+Up" : A.sections.size() > 1 ? L"Previous section   Ctrl+Alt+Page Up" : L"Back a few lines"; case NEXT: return A.byPoint ? L"Next point   Ctrl+Alt+Down" : A.sections.size() > 1 ? L"Next section   Ctrl+Alt+Page Down" : L"On a few lines"; case ZOOM: if (A.open) return L"As large as the screen, and back"; return A.mode == compat::MODE_COMPACT_BAR ? L"Back to the full size" : L"Small: a low strip over your slides"; case PAPER4: return THEMES[4].name;
+    case HIDE: if (A.open) return L"Minimize to the taskbar"; return L"Out of your own sight too, and back   Ctrl+Alt+H"; case CLOSE: return L"Close VeilPrompter"; case PREV: return A.byPoint ? L"Previous point   Ctrl+Alt+Up" : A.sections.size() > 1 ? L"Previous section   Ctrl+Alt+Page Up" : L"Back a few lines"; case NEXT: return A.byPoint ? L"Next point   Ctrl+Alt+Down" : A.sections.size() > 1 ? L"Next section   Ctrl+Alt+Page Down" : L"On a few lines"; case ZOOM: if (A.open) return L"As large as the screen, and back"; return A.mode == compat::MODE_COMPACT_BAR ? L"Back to the full size" : L"Small: a low strip over your slides"; case PAPER4: return THEMES[4].name;
     default: return id == INK0 && THEMES[A.paperId].light > 0 ? L"Black" : id >= INK0 && id <= INK4 ? INKS[id - INK0].name : id >= PAPER0 && id <= PAPER3 ? THEMES[id - PAPER0].name : nullptr;
     }
 }
@@ -2030,7 +2030,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_APP + 24: if (!A.test) break; if (wp) { watch::Seen s; for (unsigned b = 1; b < 64; b *= 2) if (lp & b) s.add((watch::Sign)b, std::to_wstring(wp)); onSigns(s); } return (int)A.open | (GetTickCount64() < A.armed) << 1 | (int)A.gone << 2 | A.shield << 4;      // for the tests
     case WM_APP + 22: onLook((Look*)lp); return 0;
     case WM_APP + 14: { auto h = (voice::Heard*)lp; if (LOWORD(wp) == (WORD)micRun && HIWORD(wp) == (WORD)scriptRun) onHeard(*h); delete h; return 0; }
-    case WM_APP + 16: if (A.open) { if (IsIconic(h)) ShowWindow(h, SW_RESTORE); SetForegroundWindow(h); } if (A.hidden) setHidden(false); if (A.locked) setLock(false); checkDisplays(); toast(L"Teleprompter is already open"); return 0;
+    case WM_APP + 16: if (A.open) { if (IsIconic(h)) ShowWindow(h, SW_RESTORE); SetForegroundWindow(h); } if (A.hidden) setHidden(false); if (A.locked) setLock(false); checkDisplays(); toast(L"VeilPrompter is already open"); return 0;
     case WM_APP + 18: { auto d = (std::vector<Doc>*)lp; if ((wp != 0) == A.decks) { docs = std::move(*d); docsReady = true; } delete d; A.dirty = true; return 0; }
     case WM_APP + 13: if ((int)wp != docRun) { delete (std::wstring*)lp; return 0; } onDocument((std::wstring*)lp); return 0;
     case WM_APP + 17: if (!wp) { if (A.writing) E.unsaved = true; toast(L"Your script could not be saved. Is the disk full?"); } A.dirty = true; return 0;      // the worker has written the script, or could not
@@ -2152,7 +2152,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
     if (A.mode == compat::MODE_STANDARD_WIN) A.mode = compat::MODE_OVERLAY_HUD, A.alwaysOnTop = true;      // older versions kept it. A normal window can be seen by others, so it is asked for each time
     WNDCLASSW wc{}; wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1)); wc.lpfnWndProc = proc; wc.hInstance = inst; wc.lpszClassName = name; RegisterClassW(&wc);
     DWORD initEx = (A.mode == compat::MODE_STANDARD_WIN ? WS_EX_APPWINDOW : (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) | (A.alwaysOnTop ? WS_EX_TOPMOST : 0) | WS_EX_NOREDIRECTIONBITMAP;
-    A.h = CreateWindowExW(initEx, name, L"Teleprompter", WS_POPUP, x, y, w, h, nullptr, nullptr, inst, nullptr); if (!A.h) return 1;
+    A.h = CreateWindowExW(initEx, name, L"VeilPrompter", WS_POPUP, x, y, w, h, nullptr, nullptr, inst, nullptr); if (!A.h) return 1;
     for (int big = 0; big < 2; big++) if (HANDLE i = LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetricsForDpi(big ? SM_CXICON : SM_CXSMICON, GetDpiForWindow(A.h)), GetSystemMetricsForDpi(big ? SM_CYICON : SM_CYSMICON, GetDpiForWindow(A.h)), LR_SHARED)) SendMessageW(A.h, WM_SETICON, big ? ICON_BIG : ICON_SMALL, (LPARAM)i);      // for the taskbar and Alt+Tab, while it is a normal window
     protect(); A.dpi = GetDpiForWindow(A.h); if (!initGraphics()) return 2; motion::readSettings(); glass::start(A.h, compat::queryOsBuild().build); if (FAILED(glass::error)) A.log.record("warning", "graphics", "Frosted glass is not available", 0, glass::error); checkDisplays(); rescue(); std::wstring t;
     if (file.empty()) { wchar_t p[MAX_PATH]; GetPrivateProfileStringW(L"hud", L"file", L"", p, MAX_PATH, ini.c_str()); file = p; }

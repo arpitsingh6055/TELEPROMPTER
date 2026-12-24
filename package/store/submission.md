@@ -4,7 +4,7 @@ Everything below is ready to paste into Partner Center, in the order of its page
 
 ## Before the first submission
 
-1. Reserve the name. "Teleprompter" alone is probably taken. The listing below works with any name; replace `<name>`.
+1. Reserve the name VeilPrompter, and put it in the listing below in place of `<name>`.
 2. Open Product management, Product identity. Copy the three values into `package/identity.json`: Package/Identity/Name, Package/Identity/Publisher, Package/Properties/PublisherDisplayName. Set `displayName` to the reserved name.
 3. Push. The `store-package` workflow builds `teleprompter.msixbundle` for both processor types. Leave it unsigned: the Store signs it.
 

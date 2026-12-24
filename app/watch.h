@@ -47,7 +47,7 @@ inline void anyone(Seen& r, Sign sign, HKEY root, const std::wstring& path, cons
     for (DWORD i = 0;; i++) {
         DWORD n = ARRAYSIZE(name); LSTATUS s = RegEnumKeyExW(k, i, name, &n, nullptr, nullptr, nullptr, nullptr); if (s == ERROR_MORE_DATA) continue; if (s) break;
         if (top && !_wcsicmp(name, L"NonPackaged")) { anyone(r, sign, root, path + L"\\NonPackaged", self, booted, tag, procs, false); continue; }
-        if (!_wcsicmp(name, self.c_str()) || (top && StrStrIW(name, L"teleprompter"))) continue;      // this app listens too, when the voice is followed
+        if (!_wcsicmp(name, self.c_str()) || (top && (StrStrIW(name, L"teleprompter") || StrStrIW(name, L"veilprompter")))) continue;      // this app listens too, when the voice is followed
         HKEY one; if (RegOpenKeyExW(k, name, 0, KEY_READ, &one)) continue;
         ULONGLONG from = 0; if (inUse(one, from) && (top ? booted <= SLACK || from > booted - SLACK : !procs || running(*procs, name, from))) r.add(sign, std::wstring(tag) + L":" + name); RegCloseKey(one);
     }

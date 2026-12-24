@@ -30,7 +30,7 @@ $i = New-Object Diagnostics.ProcessStartInfo $alias      # not through the shell
 $i.UseShellExecute = $false
 $p = [Diagnostics.Process]::Start($i)
 Start-Sleep 3
-$h = [W.U]::FindWindow('TeleprompterHud', 'Teleprompter')
+$h = [W.U]::FindWindow('TeleprompterHud', 'VeilPrompter')
 $words = [int][W.U]::SendMessage($h, 0x8004, [IntPtr]0, [IntPtr]0)
 Say 'the window is there' ($h -ne [IntPtr]::Zero)
 Say "a script from the plain program is picked up, $words of 5 words" ($words -eq 5)

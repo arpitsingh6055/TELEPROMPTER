@@ -6,7 +6,7 @@ on:
 permissions:
   contents: write
 env:
-  TAG: rc1-preview12
+  TAG: none
   GH_TOKEN: ${{ github.token }}
 jobs:
   publish:
@@ -34,4 +34,5 @@ jobs:
         shell: bash
         run: |
           sum=$(sha256sum x64/teleprompter.exe | cut -d' ' -f1); echo "$sum $(stat -c %s x64/teleprompter.exe)"
-          gh release create "$TAG" x64/teleprompter.exe out/teleprompter-test.exe -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Preview $TAG" --notes "Preview for 64-bit Windows, not signed. SHA-256: $sum. teleprompter-test.exe is only for tests: it can be made visible to cameras."
+          cp x64/teleprompter.exe x64/VeilPrompter.exe; cp out/teleprompter-test.exe out/VeilPrompter-test.exe
+          gh release create "$TAG" x64/VeilPrompter.exe out/VeilPrompter-test.exe -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "VeilPrompter $TAG" --notes "Preview of VeilPrompter for 64-bit Windows 10 and 11, not signed. SHA-256: $sum. VeilPrompter-test.exe is only for tests: it can be made visible to cameras."
