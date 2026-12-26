@@ -55,6 +55,7 @@
 #include "mic.h"
 #include "compat.h"
 #include "watch.h"
+#include "files.h"
 #include "diagnostics.h"
 #include "assistant_iface.h"
 #include "motion.h"
@@ -71,7 +72,7 @@ using Microsoft::WRL::ComPtr;
 enum Id { NONE, RESET, FONT, OPACITY, SPEED, PLAY, PASTE, SNAP, LOCK, HIDE, CLOSE, SLIDER, DRAG, SIZE_R, SIZE_B, SIZE_RB, BODY,
     SLIDER2, LEFT_, CENTER_, RIGHT_, MIRROR, FLIP, VOICE, SLIDES, CDOWN, INK0, INK4 = INK0 + 4, PAPER0, PAPER3 = PAPER0 + 3,
     WRITE, DONE, HEADING, BULLET, CUE, FRESH, UNDO, REDO, EDIT, TALK, REPORT, DECK, MIC, MICOFF, MIC0, MIC9 = MIC0 + 32,
-    WINMODE, TOPMOST, HOTKEYS, FOCUSPAUSE, DIAGLOG, DIAGEXP, DIAGCLEAR, SCRIPT, SETTINGS, OPENFILE, MODE0, MODE2 = MODE0 + 2, FILE0, FILE31 = FILE0 + 31, SEEK, PREV, NEXT, ZOOM, PAPER4, THUMB0, THUMB4 = THUMB0 + 4, SIZE_L, SIZE_U, SIZE_LT, SIZE_RT, SIZE_LB, SMALLER, BIGGER, SLOWER, FASTER, CLEARER, DENSER, SLIDE_PREV, SLIDE_NEXT, SLIDE_WORDS, SLIDE_SCRIPT, SLIDE_BACK, SPREAD, SPREAD_NOT, PICS0, PICS39 = PICS0 + 39, HUSH, OPENLY };      // MIC0 is Automatic, then one for each microphone; append new IDs after MIC9 to preserve test-harness enum values
+    WINMODE, TOPMOST, HOTKEYS, FOCUSPAUSE, DIAGLOG, DIAGEXP, DIAGCLEAR, SCRIPT, SETTINGS, OPENFILE, MODE0, MODE2 = MODE0 + 2, FILE0, FILE31 = FILE0 + 31, SEEK, PREV, NEXT, ZOOM, PAPER4, THUMB0, THUMB4 = THUMB0 + 4, SIZE_L, SIZE_U, SIZE_LT, SIZE_RT, SIZE_LB, SMALLER, BIGGER, SLOWER, FASTER, CLEARER, DENSER, SLIDE_PREV, SLIDE_NEXT, SLIDE_WORDS, SLIDE_SCRIPT, SLIDE_BACK, SPREAD, SPREAD_NOT, PICS0, PICS39 = PICS0 + 39, HUSH, OPENLY, WAITING, UNAIDED, READFILE };      // MIC0 is Automatic, then one for each microphone; append new IDs after MIC9 to preserve test-harness enum values
 enum Shield { UNKNOWN, HIDDEN, VISIBLE };
 struct Hit { Id id; D2D1_RECT_F r; };
 struct Section { UINT32 pos; std::wstring name; };
@@ -164,9 +165,9 @@ static float panelTop() { return barEnd() + 6; }      // where a panel starts
 // ---------- script ----------
 static const wchar_t* SAMPLE =
 L"# Welcome\nThis window is on your screen, and stays out of screen sharing and recordings.\n\n"
-L"# 1. Choose what to read\nPress Script. Take the notes of your PowerPoint, open a document, paste text, or write your own points.\n\n"
-L"# 2. Put it under your camera\nThe camera button at the top right does that, so your eyes stay up. The bright line is the one to read.\n\n"
-L"# 3. Press play\nYour slides keep the keyboard the whole time. Click any line to continue from there. [pause]\n";
+L"# 1. Choose your file\nPress the big button above. A presentation, a document, any file: it opens in its own app, and this window stays beside it.\n\n"
+L"# 2. Add what you want to say\nType or paste your points for each slide or page. They are kept here, and your file stays unchanged.\n\n"
+L"# 3. Press play\nYour points move at your speed while you talk. Click any line to continue from there. [pause]\n";
 
 static void rowsChanged(); static void collectWords(); static int scriptVersion = 0;      // another text, or the same one laid out anew
 static void buildLayout() {
@@ -246,7 +247,7 @@ static void diskWork(std::unique_lock<std::mutex>&) { disk.waiting = true; if (!
 static void writeFile(const std::wstring& p, const std::wstring& t) { std::unique_lock<std::mutex> l(disk.m); disk.files[p] = t; diskWork(l); }
 static bool stillWriting() { std::lock_guard<std::mutex> l(disk.m); return disk.waiting || disk.busy; }
 static void allWritten() { std::unique_lock<std::mutex> l(disk.m); disk.idle.wait(l, [] { return !disk.waiting && !disk.busy; }); }      // before the app ends, or reads one of these files again
-static void leaveSlides(bool restore); static void setSlides(bool on); static float posY(UINT32 pos); static void insertText(const std::wstring& t); static void remember(const std::wstring& old); static bool offer(const std::wstring& t, bool own); static bool E_deck(); static void finishWrite(); static bool commit();
+static void leaveSlides(bool restore); static void setSlides(bool on); static float posY(UINT32 pos); static void insertText(const std::wstring& t); static void remember(const std::wstring& old); static bool offer(const std::wstring& t, bool own); static bool E_deck(); static bool canAdd(); static void finishWrite(); static bool commit();
 // Word, PDF and similar files are read with the text reader Windows itself uses to index them, on a worker thread. The file is only read.
 static bool isDocument(const std::wstring& p) { size_t k = p.find_last_of(L'.'); if (k == std::wstring::npos) return false; for (const wchar_t* e : {L".docx", L".doc", L".pdf", L".rtf", L".odt"}) if (!_wcsicmp(p.c_str() + k, e)) return true; return false; }
 static ComPtr<IFilter> streamFilter(const std::wstring& p) {      // the PDF reader in Windows takes a stream, which LoadIFilter does not offer it
@@ -313,24 +314,47 @@ static void onPaste(bool open, std::wstring* p) {
 
 // ---------- recent documents ----------
 // The file window of Windows would show up in a shared screen, so the newest documents are listed in this window instead.
-struct Doc { std::wstring path, name, where; ULONGLONG when; };
+struct Doc { std::wstring path, name, where; ULONGLONG when; bool mine = false; };      // mine: points were written for it here
 static std::vector<Doc> docs; static bool docsReady = false;
 static void findDocs(bool decks) {      // decks: only PowerPoint files
     docsReady = false; docs.clear(); A.fileTop = 0; A.decks = decks;
-    std::thread([](HWND h, bool decks) {
-        auto all = new std::vector<Doc>; const struct { const KNOWNFOLDERID* id; const wchar_t* name; } from[] = {{&FOLDERID_Documents, L"Documents"}, {&FOLDERID_Desktop, L"Desktop"}, {&FOLDERID_Downloads, L"Downloads"}};
+    std::thread([](HWND h, bool decks, std::wstring kept) {
+        auto all = new std::vector<Doc>; { WIN32_FIND_DATAW w; HANDLE n = FindFirstFileW((kept + L"*.txt").c_str(), &w); if (n != INVALID_HANDLE_VALUE) { do if (FILE* f = _wfopen((kept + w.cFileName).c_str(), L"rb")) {      // the files that points were written for come first
+            char b[MAX_PATH * 4 + 1]; size_t k = fread(b, 1, sizeof b - 1, f); fclose(f); b[k] = 0; char* s = !strncmp(b, "\xEF\xBB\xBF", 3) ? b + 3 : b; s[strcspn(s, "\r\n")] = 0; wchar_t p[MAX_PATH * 4]; if (!MultiByteToWideChar(CP_UTF8, 0, s, -1, p, MAX_PATH * 4) || p[0] == 0 || p[1] != L':') continue;
+            const std::wstring path = p; if ((decks && !isDeck(path)) || GetDriveTypeW(path.substr(0, 3).c_str()) != DRIVE_FIXED || GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES) continue; all->push_back({path, path.substr(path.find_last_of(L'\\') + 1), L"Has your points", (ULONGLONG)w.ftLastWriteTime.dwHighDateTime << 32 | w.ftLastWriteTime.dwLowDateTime, true}); } while (FindNextFileW(n, &w)); FindClose(n); } }
+        const size_t mine = all->size(); const struct { const KNOWNFOLDERID* id; const wchar_t* name; } from[] = {{&FOLDERID_Documents, L"Documents"}, {&FOLDERID_Desktop, L"Desktop"}, {&FOLDERID_Downloads, L"Downloads"}}; auto known = [&](const std::wstring& p) { for (size_t i = 0; i < mine; i++) if (!_wcsicmp((*all)[i].path.c_str(), p.c_str())) return true; return false; };
         for (auto& f : from) {
             PWSTR p = nullptr; if (FAILED(SHGetKnownFolderPath(*f.id, 0, nullptr, &p))) { CoTaskMemFree(p); continue; } std::wstring dir = p; CoTaskMemFree(p);
             WIN32_FIND_DATAW w; HANDLE n = FindFirstFileW((dir + L"\\*").c_str(), &w); if (n == INVALID_HANDLE_VALUE) continue;
             do {
                 std::wstring name = w.cFileName; size_t dot = name.find_last_of(L'.'); if (w.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN) || dot == std::wstring::npos || name[0] == L'~') continue;
-                if (isDeck(name) || (!decks && (isDocument(name) || !_wcsicmp(name.c_str() + dot, L".txt") || !_wcsicmp(name.c_str() + dot, L".md")))) all->push_back({dir + L"\\" + name, name, f.name, (ULONGLONG)w.ftLastWriteTime.dwHighDateTime << 32 | w.ftLastWriteTime.dwLowDateTime});
+                if (isDeck(name) || (!decks && (isDocument(name) || !_wcsicmp(name.c_str() + dot, L".txt") || !_wcsicmp(name.c_str() + dot, L".md"))) && !known(dir + L"\\" + name)) all->push_back({dir + L"\\" + name, name, f.name, (ULONGLONG)w.ftLastWriteTime.dwHighDateTime << 32 | w.ftLastWriteTime.dwLowDateTime});
             } while (FindNextFileW(n, &w)); FindClose(n);
         }
-        std::sort(all->begin(), all->end(), [](const Doc& a, const Doc& b) { return a.when > b.when; }); if (all->size() > FILE31 - FILE0 + 1) all->resize(FILE31 - FILE0 + 1);
+        std::sort(all->begin(), all->end(), [](const Doc& a, const Doc& b) { return a.mine != b.mine ? a.mine : a.when > b.when; }); if (all->size() > FILE31 - FILE0 + 1) all->resize(FILE31 - FILE0 + 1);
         if (!PostMessageW(h, WM_APP + 18, decks, (LPARAM)all)) delete all;
-    }, A.h, decks).detach();
+    }, A.h, decks, dataDir() + L"\\decks\\").detach();
 }
+static bool endsIn(const std::wstring& p, std::initializer_list<const wchar_t*> all) { size_t k = p.find_last_of(L"./\\"); if (k == std::wstring::npos) return false; for (auto e : all) if (!_wcsicmp(p.c_str() + k, e)) return true; return false; }
+static void showPages(const std::wstring& p, bool open);
+// The one way in: whatever is chosen opens in the app it belongs to, and there is a place to write for each slide or page of it. Only plain text is taken as the script itself.
+static void showFile(const std::wstring& p) {
+    const DWORD a = GetFileAttributesW(p.c_str()); if (a == INVALID_FILE_ATTRIBUTES) return toast(L"That file is not there any more"); if (a & FILE_ATTRIBUTE_DIRECTORY) return toast(L"That is a folder. Choose a file in it");
+    finishWrite(); if (endsIn(p, {L".txt", L".md"})) { remember(A.slides ? A.ownRaw : A.raw); if (openPath(p)) toast(L"This text is your script now. Press play when you are ready"); return; }
+    if (files::harmless(p).empty()) return toast(L"This kind of file is not opened from here. Choose another one");
+    CLSID id; if (isDeck(p) && SUCCEEDED(CLSIDFromProgID(L"PowerPoint.Application", &id))) openDeck(p); else showPages(p, true);
+}
+static std::atomic<bool> choosing{false};
+static void chooseFile() {      // the file window of Windows, always kept out of captures, also while this window is a normal one. Where that cannot be done, the list in this window takes its place
+    if (choosing.exchange(true)) return; A.toastEnd = 0; std::thread([](HWND h, bool hide) {
+        auto r = new files::Picked;
+#ifdef CAPTURE_CONTROL
+        wchar_t t[MAX_PATH]; if (GetEnvironmentVariableW(L"TELEPROMPTER_PICK", t, MAX_PATH)) r->path = t; else      // the tests choose without a person
+#endif
+        *r = files::choose(h, hide); choosing = false; if (!PostMessageW(h, WM_APP + 25, 0, (LPARAM)r)) delete r;
+    }, A.h, !showInCaptures).detach();
+}
+static void onPicked(files::Picked* r) { std::wstring p = r->path; const bool list = r->failed; delete r; A.dirty = true; if (list) { A.panel = OPENFILE; findDocs(false); } else if (!p.empty()) showFile(p); }
 static void scriptChosen() { if (A.panel == SCRIPT || A.panel == OPENFILE) A.panel = NONE; }      // the words are there: make room for them
 
 // ---------- settings ----------
@@ -736,16 +760,23 @@ static ComPtr<IDispatch> powerPoint() {
     return app;
 }
 struct Card { int id; std::wstring title, notes, first, body; };      // first: the largest words on a slide that has no title. body: the words on it, as points
-struct Deck { int run = 0, slide = 0; DWORD from = 0; bool found = false, fresh = false, live = false, open = false; std::wstring name; std::vector<Card> cards; };      // live: a slide show is running. from: the PowerPoint it is open in. open: the deck before this one is still open too
+struct Deck { int run = 0, slide = 0; DWORD from = 0; bool found = false, fresh = false, live = false, open = false, exact = false; std::wstring name; std::vector<Card> cards; };      // live: a slide show is running. from: the PowerPoint it is open in. open: the deck before this one is still open too
 struct Look { int run = 0, id = 0; bool words = false; std::wstring first, body; std::vector<BYTE> px; UINT w = 0, h = 0; };      // what is on one slide: its words, or its picture. id 0: all of them have been read
 struct Picture { std::vector<BYTE> px; UINT w = 0, h = 0; ComPtr<ID2D1Bitmap1> b; };
 // Points written here belong to the app, not to the deck: PowerPoint is never written to. They are kept by slide ID, so moving a slide moves its points along.
 // A slide that was emptied here stays empty; one that was never touched here shows its PowerPoint notes.
-static struct { std::wstring name; DWORD from = 0; std::vector<Card> cards; std::map<int, std::wstring> mine; std::map<int, Picture> pics; bool live = false, asked = false, renamed = false, picked = false, seek = false, adopted = false; } D;      // seek: no points were found yet, and the names of the slides may help. adopted: they were found under another file name. picked: PowerPoint was chosen, and the first answer is still to come
+static struct { std::wstring name; DWORD from = 0; std::vector<Card> cards; std::map<int, std::wstring> mine; std::map<int, Picture> pics; bool live = false, asked = false, renamed = false, picked = false, seek = false, adopted = false; std::wstring doc, want; ULONGLONG wantAt = 0; bool chosen = false, exact = false; int base = 0; } D;      // doc: a file that is written for page by page, without PowerPoint. want: the deck that was chosen and is not in front yet. chosen: it came from the file window or a list. exact: the number of pages is known; otherwise base is where it started and pages can be added
+static bool isSlides() { return D.doc.empty() || isDeck(D.doc); }
+static const wchar_t* unit() { return isSlides() ? L"slide" : L"page"; } static const wchar_t* units() { return isSlides() ? L"slides" : L"pages"; } static std::wstring unitNo(int i) { return (isSlides() ? L"Slide " : L"Page ") + std::to_wstring(i); }
+// seek: no points were found yet, and the names of the slides may help. adopted: they were found under another file name. picked: PowerPoint was chosen, and the first answer is still to come
 static std::wstring tidy(std::wstring t) { for (auto& c : t) if (c == L'\r' || c == L'\v') c = L'\n'; size_t a = 0; while (a < t.size() && t[a] == L'\n') a++; size_t e = t.find_last_not_of(L" \n\t"); return e == std::wstring::npos || e < a ? L"" : t.substr(a, e + 1 - a); }
 static const std::wstring& pointsOf(const Card& c) { auto m = D.mine.find(c.id); return m == D.mine.end() ? c.notes : m->second; }
 static const std::wstring& nameOf(const Card& c) { return c.title.empty() ? c.first : c.title; }
-static std::wstring deckScript() { std::wstring t; int i = 0; for (auto& c : D.cards) t += asScript(++i, nameOf(c), pointsOf(c)); return t; }
+static std::vector<int> onScript;      // for each section of the script, its slide or page. In a document the pages without points are left out: nothing turns them for the reader
+static std::wstring deckScript() {
+    std::wstring t; onScript.clear(); const bool any = std::any_of(D.cards.begin(), D.cards.end(), [](const Card& c) { return !tidy(pointsOf(c)).empty(); });
+    for (int i = 1; i <= (int)D.cards.size(); i++) { auto& c = D.cards[i - 1]; if (!D.doc.empty() && (any ? tidy(pointsOf(c)).empty() : i > 1)) continue; std::wstring s = asScript(i, nameOf(c), pointsOf(c)); if (!D.doc.empty()) s = L"# " + unitNo(i) + s.substr(s.find(L'\n')); t += s; onScript.push_back(i); } return t;
+}
 static int slideOf(int id) { for (size_t i = 0; i < D.cards.size(); i++) if (D.cards[i].id == id) return (int)i + 1; return 0; }
 static int readySlides() { int n = 0; for (auto& c : D.cards) n += !tidy(pointsOf(c)).empty(); return n; }
 static bool onDisk(const std::wstring& name) { return name.find_first_of(L"\\/") != std::wstring::npos; }      // a deck that was never saved is only called Presentation1, and so is the next one
@@ -768,13 +799,17 @@ static bool sameTitles(const std::wstring& t, const std::vector<Card>& cards) { 
     int same = 0; size_t a = 0; while ((a = t.find(L"\n@@ ", a)) != std::wstring::npos) { a += 4; std::wstring l = t.substr(a, t.find(L'\n', a) - a); int id = _wtoi(l.c_str()); size_t k = l.find(L' '); auto c = std::find_if(cards.begin(), cards.end(), [&](const Card& q) { return q.id == id; }); if (c == cards.end() || k == std::wstring::npos || l.substr(k + 1) != nameOf(*c)) return false; same++; }
     std::wstring was = t.substr(0, t.find(L'\n')); return same > (was.substr(0, was.find_last_of(L"\\/")) == D.name.substr(0, D.name.find_last_of(L"\\/")) ? 0 : 1) && was.size() > 2 && was[1] == L':' && GetDriveTypeW(was.substr(0, 3).c_str()) == DRIVE_FIXED && GetFileAttributesW(was.c_str()) == INVALID_FILE_ATTRIBUTES;
 }
+static bool lostFile(const std::wstring& t) { std::wstring was = t.substr(0, t.find(L'\n')); return was.size() > 2 && was[1] == L':' && GetDriveTypeW(was.substr(0, 3).c_str()) == DRIVE_FIXED && GetFileAttributesW(was.c_str()) == INVALID_FILE_ATTRIBUTES; }      // a document that was moved: its pages have no names to tell it by
 static void loadMine(const std::vector<Card>& cards) {
     D.mine.clear(); if (!onDisk(D.name)) return; allWritten(); std::wstring t; auto named = [&](const std::wstring& f) { return readFile(f, t, nullptr) && !_wcsicmp(leaf(t.substr(0, t.find(L'\n'))).c_str(), leaf(D.name).c_str()); };
     if (!named(deckFile(D.name))) {      // the deck was moved or copied to another folder: use the points of the deck with the same file name
-        std::wstring dir = dataDir() + L"\\decks\\"; bool got = false; WIN32_FIND_DATAW w; HANDLE h = FindFirstFileW((dir + L"*.txt").c_str(), &w); if (h != INVALID_HANDLE_VALUE) { do got = named(dir + w.cFileName) ? sameDeck(t, cards) : sameTitles(t, cards); while (!got && FindNextFileW(h, &w)); FindClose(h); } if (!got) return; D.adopted = true;
+        std::wstring dir = dataDir() + L"\\decks\\"; bool got = false; WIN32_FIND_DATAW w; HANDLE h = FindFirstFileW((dir + L"*.txt").c_str(), &w); if (h != INVALID_HANDLE_VALUE) { do got = named(dir + w.cFileName) ? (D.doc.empty() ? sameDeck(t, cards) : lostFile(t)) : D.doc.empty() && sameTitles(t, cards); while (!got && FindNextFileW(h, &w)); FindClose(h); } if (!got) return; D.adopted = true;
     }
     size_t a = t.find(L'\n'); std::wstring* to = nullptr; while (a != std::wstring::npos && ++a < t.size()) { size_t e = t.find(L'\n', a); std::wstring l = t.substr(a, e == std::wstring::npos ? e : e - a); if (!l.compare(0, 3, L"@@ ")) to = &D.mine[_wtoi(l.c_str() + 3)]; else if (to) *to += l + L"\n"; a = e; }
     for (auto& m : D.mine) m.second = tidy(m.second);
+    if (D.doc.empty()) for (auto m = D.mine.begin(); m != D.mine.end() && m->first < 256;) {      // written without PowerPoint, where a slide has only its place. PowerPoint's own numbers start at 256
+        if (m->first < 1 || m->first > (int)cards.size()) { ++m; continue; } auto& to = D.mine[cards[m->first - 1].id]; if (to.empty()) to = m->second; else if (to != m->second) to += L"\n\n" + m->second; m = D.mine.erase(m); D.adopted = true;
+    }
 }
 static void seedDeck(int slide); static void beginWrite(int slide = 0); static bool slideWasReloaded(); static bool E_unsaved(); static void undoOf(const std::wstring& name, const std::wstring& now);
 static std::atomic<int> deckRun{0}, goSlide{0}, nearSlide{0}; static std::atomic<bool> wantPics{false}; static std::atomic<int> picMid{1}, picSpan{12}; static std::mutex dropLock; static std::vector<int> dropped;      // picMid, picSpan: only the slides around the ones in view have a picture, each takes a megabyte. dropped: slides whose picture was let go. goSlide: show this slide in PowerPoint. nearSlide: the one being written for, to be looked at first
@@ -844,33 +879,57 @@ static void onLook(Look* l) {
             std::lock_guard<std::mutex> g(dropLock); for (auto q = D.pics.begin(); q != D.pics.end();) { const int at = slideOf(q->first); if (at && (at == nearSlide || std::abs(at - picMid) <= picSpan + 6)) ++q; else { dropped.push_back(q->first); q = D.pics.erase(q); } } } A.dirty = true; }
     } delete l;
 }
+static void addPages(int n) { n = std::min(n, 250); while ((int)D.cards.size() < n) D.cards.push_back({(int)D.cards.size() + 1, L"", L"", L"", L""}); }
+static bool isWanted(const std::wstring& name) {      // a deck in the cloud has an address, where a space is %20
+    std::wstring a = leaf(name), t; for (size_t i = 0; i < a.size(); i++) if (a[i] == L'%' && i + 2 < a.size() && iswxdigit(a[i + 1]) && iswxdigit(a[i + 2])) { t += (wchar_t)wcstol(a.substr(i + 1, 2).c_str(), nullptr, 16); i += 2; } else t += a[i]; const std::wstring w = leaf(D.want); return !_wcsicmp(a.c_str(), w.c_str()) || !_wcsicmp(t.c_str(), w.c_str());
+}
 static void onDeck(Deck* d) {
-    if (d->run != deckRun || !A.slides) { delete d; return; } D.live = d->live; bool start = false; if (d->found) D.asked = true;
+    if (d->run != deckRun || !A.slides) { delete d; return; }
+    if (!D.want.empty()) { if (!d->found || !isWanted(d->name)) { delete d; return; } D.want.clear(); if (A.panel == WAITING) A.panel = NONE; A.toastEnd = 0; }      // another deck may be in front until PowerPoint has opened the chosen one
+    D.live = d->live; bool start = false; if (d->found) D.asked = true;
     if (d->fresh) {
         if (A.writing) commit();      // against the slides it was written for
         bool same = d->name == D.name; if (!same) {      // a new deck that has just been saved keeps its points. Another deck can look the same, since all new decks number their slides alike, so what is kept for a deck is never written over
             bool alike = D.from == d->from && !d->open && d->cards.size() == D.cards.size(); for (size_t i = 0; alike && i < d->cards.size(); i++) alike = d->cards[i].id == D.cards[i].id && d->cards[i].title == D.cards[i].title;
             const bool titled = std::count_if(d->cards.begin(), d->cards.end(), [](const Card& c) { return !c.title.empty(); }) > 1, saved = alike && onDisk(d->name) && justSaved(d->name, titled || !onDisk(D.name) || leaf(d->name) == leaf(D.name)) && GetFileAttributesW(deckFile(d->name).c_str()) == INVALID_FILE_ATTRIBUTES;      // also with Save As
             if (!onDisk(D.name)) { if (d->open && !D.mine.empty()) unsavedDecks[D.name] = {D.from, D.mine}; else unsavedDecks.erase(D.name); } same = saved; undoOf(D.name, saved ? d->name : L""); D.name = d->name;
-            if (saved) saveMine(); else { loadMine(d->cards); D.pics.clear(); if (auto u = unsavedDecks.find(D.name); u != unsavedDecks.end() && u->second.first == d->from) D.mine = u->second.second; D.seek = D.mine.empty(); } }
+            if (saved) saveMine(); else { loadMine(d->cards); D.pics.clear(); if (auto u = unsavedDecks.find(D.name); u != unsavedDecks.end() && u->second.first == d->from) D.mine = u->second.second; D.seek = D.mine.empty() && D.doc.empty(); } }
         else if (!onDisk(D.name) && D.from && d->from && D.from != d->from) { undoOf(D.name, L""); D.mine.clear(); D.pics.clear(); }      // PowerPoint was started again and calls another new deck Presentation1
         D.from = d->from;      // a new deck that has just been saved keeps its points
-        if (same) for (auto& c : d->cards) if (int i = slideOf(c.id)) { c.first = D.cards[i - 1].first; c.body = D.cards[i - 1].body; } const int open = A.slide && A.slide <= (int)D.cards.size() ? D.cards[A.slide - 1].id : 0; D.cards = std::move(d->cards); if (D.adopted || (same && !D.mine.empty())) { D.adopted = false; saveMine(); } refreshDeck(); A.slide = 0;
+        if (same) for (auto& c : d->cards) if (int i = slideOf(c.id)) { c.first = D.cards[i - 1].first; c.body = D.cards[i - 1].body; } const int open = A.slide && A.slide <= (int)D.cards.size() ? D.cards[A.slide - 1].id : 0; D.cards = std::move(d->cards); if (!D.doc.empty()) { D.base = (int)D.cards.size(); D.exact = d->exact; int most = 0; for (auto& m : D.mine) if (!tidy(m.second).empty() && (!isSlides() || m.first < 256)) most = std::max(most, m.first); addPages(most); } if (D.adopted || (same && !D.mine.empty())) { D.adopted = false; saveMine(); } refreshDeck(); A.slide = 0;
         if (D.picked) {
-            D.picked = false; if (A.panel == SCRIPT || (A.panel == OPENFILE && A.decks)) A.panel = NONE; int k = readySlides(), n = (int)D.cards.size(); start = !k && !D.live && !A.writing; if (!start) toast(k == n ? L"Reading the notes of " + leaf(D.name) + L". They follow your slides" : std::to_wstring(k) + L" of " + std::to_wstring(n) + L" slides have notes. Press Write to add the others"); }
+            D.picked = false; if (A.panel == SCRIPT || (A.panel == OPENFILE && A.decks)) A.panel = NONE; int k = readySlides(), n = (int)D.cards.size(); start = !D.live && !A.writing && (D.chosen ? D.mine.empty() && k < n : !k); if (!start) toast(!D.doc.empty() ? L"Your points for " + leaf(D.name) + L" are back. Press play when you are ready" : k == n ? L"Reading the notes of " + leaf(D.name) + L". They follow your slides" : std::to_wstring(k) + L" of " + std::to_wstring(n) + L" slides have notes. Press Write to add the others"); }
         if (A.writing) { if (!slideWasReloaded()) { seedDeck(d->slide); A.slide = d->slide; } else if (d->slide && open && slideOf(open) == d->slide) A.slide = d->slide; }      // the same slide is open there: the caret stays where it is
     }
     if (A.writing && d->slide && d->slide != A.slide && d->slide <= (int)D.cards.size() && !A.focus) { commit(); seedDeck(d->slide); }      // choosing a slide in PowerPoint moves the editor to it
     if (d->slide && d->slide <= (int)A.sections.size() && d->slide != A.slide) { A.slide = d->slide; A.target = posY(A.sections[d->slide - 1].pos); }
-    if (start) { beginWrite(); toast(L"No notes in this deck yet. Start with this slide"); }      // nothing to read, so the next thing is to write
+    if (start) { const int k = readySlides(); beginWrite(); if (D.doc.empty()) toast(k ? std::to_wstring(k) + L" of " + std::to_wstring(D.cards.size()) + L" slides have PowerPoint notes. Add the others here" : L"No notes in this deck yet. Start with this slide"); }      // nothing to read, so the next thing is to write
     if (!d->found && !D.asked && A.panel == SCRIPT) { D.asked = true; A.panel = OPENFILE; findDocs(true); A.toastEnd = 0; }      // no deck is open: offer the newest ones
     A.dirty = true; delete d;
 }
-static void openDeck(const std::wstring& p) {
-    if (!A.slides) setSlides(true); D.asked = D.picked = true; toast(L"Opening it in PowerPoint"); std::thread([](std::wstring p) { if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE))) { SHELLEXECUTEINFOW e{sizeof e}; e.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI; e.lpFile = p.c_str(); e.nShow = SW_SHOWNORMAL; ShellExecuteExW(&e); CoUninitialize(); } }, p).detach();
+static void openInApp(const std::wstring& p) { std::thread([](std::wstring p, HWND h) { bool ok = false; if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE))) { ok = files::open(p); CoUninitialize(); } if (!ok) PostMessageW(h, WM_APP + 26, 0, 0); }, p, A.h).detach(); }
+static void beginFile(const std::wstring& p) {      // the slides or pages of this file come next. The script of this app is kept aside
+    ++docRun; ++deckRun; if (!A.slides) { A.ownRaw = A.raw; A.ownPath = A.path; A.path.clear(); } A.slides = true; A.slide = 0; if (!D.name.empty() && !onDisk(D.name) && !D.mine.empty()) unsavedDecks[D.name] = {D.from, D.mine};
+    D = {}; D.asked = D.picked = D.chosen = true; D.name.clear(); goSlide = 0; nearSlide = 1; (void)p;
 }
-static void leaveSlides(bool restore) { if (!A.slides) return; ++deckRun; A.slides = false; A.slide = 0; D.pics.clear(); if (restore) { A.path = A.ownPath; setScript(A.ownRaw); } }
-static void setSlides(bool on) { ++docRun; D.asked = false; D.picked = on; if (!on) { leaveSlides(true); toast(L"Back to your own script"); return; } A.ownRaw = A.raw; A.ownPath = A.path; A.path.clear(); A.slides = true; A.slide = 0; D.cards.clear(); D.pics.clear(); D.renamed = false; goSlide = 0; std::thread(deckThread, ++deckRun, A.h).detach(); toast(L"Looking for PowerPoint"); }
+static void openDeck(const std::wstring& p) {
+    beginFile(p); D.want = p; D.wantAt = GetTickCount64(); A.panel = WAITING; std::thread(deckThread, deckRun.load(), A.h).detach(); openInApp(p);
+}
+static void pageThread(int run, HWND h, std::wstring p) {      // how many pages the file has, and for a PDF what is on them. The file is only read
+    struct Count { Count() { deckThreads++; } ~Count() { deckThreads--; } } count; CoInitializeEx(nullptr, COINIT_MULTITHREADED); {
+        const bool deck = isDeck(p); files::Pdf pdf; bool drawn_ = false; int n = 0; if (endsIn(p, {L".pdf"}) && pdf.open(p)) { drawn_ = true; n = pdf.pages(); } else n = files::count(p, deck);
+        auto d = new Deck; d->run = run; d->found = d->fresh = true; d->name = p; d->exact = n > 0 && (drawn_ || deck); n = std::clamp(n, 1, deck ? 250 : drawn_ ? 2000 : 250); for (int i = 1; i <= n; i++) d->cards.push_back({i, L"", L"", L"", L""}); if (deckRun != run || !PostMessageW(h, WM_APP + 10, 0, (LPARAM)d)) delete d;
+        std::set<int> drawn, failed; while (drawn_ && deckRun == run) {
+            { std::lock_guard<std::mutex> l(dropLock); for (int id : dropped) drawn.erase(id); dropped.clear(); } int best = 0; const int here = nearSlide; if (wantPics) for (int i = 1; i <= n; i++) if (!drawn.count(i) && !failed.count(i) && (i == here || std::abs(i - picMid) <= picSpan) && (!best || std::abs(i - here) < std::abs(best - here))) best = i;
+            if (!best) { for (int i = 0; i < 4 && deckRun == run; i++) Sleep(50); continue; } auto l = new Look; l->run = run; l->id = best; const bool ok = pdf.picture(best, 480, l->px, l->w, l->h) && l->w && l->h && l->px.size() == (size_t)l->w * l->h * 4; (ok ? drawn : failed).insert(best); if (!ok || deckRun != run || !PostMessageW(h, WM_APP + 22, 0, (LPARAM)l)) delete l;
+        }
+    } CoUninitialize();
+}
+static void showPages(const std::wstring& p, bool open) {      // any file that PowerPoint does not open: a place to write for each page
+    beginFile(p); D.doc = p; if (A.panel) A.panel = NONE; std::thread(pageThread, deckRun.load(), A.h, p).detach(); if (open) openInApp(p);
+}
+static void leaveSlides(bool restore) { if (!A.slides) return; ++deckRun; onScript.clear(); A.slides = false; A.slide = 0; D.pics.clear(); D.doc.clear(); D.want.clear(); if (A.panel == WAITING) A.panel = NONE; if (restore) { A.path = A.ownPath; setScript(A.ownRaw); } }
+static void setSlides(bool on) { ++docRun; D.asked = false; D.picked = on; if (!on) { leaveSlides(true); toast(L"Back to your own script"); return; } A.ownRaw = A.raw; A.ownPath = A.path; A.path.clear(); A.slides = true; A.slide = 0; D.cards.clear(); D.pics.clear(); D.doc.clear(); D.want.clear(); D.renamed = D.chosen = false; goSlide = 0; std::thread(deckThread, ++deckRun, A.h).detach(); toast(L"Looking for PowerPoint"); }
 static float slideEnd() { return A.slides && A.slide && A.slide < (int)A.sections.size() ? std::max(posY(A.sections[A.slide - 1].pos), posY(A.sections[A.slide].pos) - A.size * 2.2f) : A.layoutH; }
 
 // ---------- modes ----------
@@ -1024,7 +1083,8 @@ static const float CARD = 70;
 static float footNow() { return A.locked || A.writing ? FOOT : A.stage ? DOCK_BIG : DOCK; }
 static float rowY(int i) { return panelTop() + ROW * i + ROW / 2; }
 static int panelRows() { return A.panel == FONT || A.panel == SPEED ? 3 : A.panel == OPACITY ? 3 : A.panel == SETTINGS ? 4 : 0; }
-static float panelEnd() { return A.panel == SCRIPT ? panelTop() + CARD + 36 : panelTop() + 8 + ROW * panelRows(); }
+static int startRows() { return A.open || A.decks || !docsReady ? 0 : std::clamp((int)((H() - footNow() - panelTop() - CARD - 88) / 30), 0, std::min(3, (int)docs.size())); }      // the files to go on with, where there is room
+static float panelEnd() { return A.panel == WAITING ? panelTop() + 76 : A.panel == SCRIPT ? panelTop() + CARD + 46 + (startRows() ? 30.f * startRows() + 30 : 0) : panelTop() + 8 + ROW * panelRows(); }
 static D2D1_RECT_F track(int row) { float cy = rowY(row); return D2D1::RectF(PAD + 108, cy - 2.5f, W() - PAD - 84, cy + 2.5f); }
 static void fitLength() {
     if (A.length < 1 || !A.words) return; if (A.byPoint) { wchar_t b[64]; swprintf(b, 64, L"%d points spread over %d min", A.points, (int)A.length); return toast(b); } float need = A.words / A.length; A.wpm = std::clamp(std::round(need), WPM_MIN, WPM_MAX); wchar_t b[96];
@@ -1039,11 +1099,11 @@ static void act(Id id) {
     if (id == MIC) { if (A.writing) setMeter(!A.meter); else { A.panel = A.panel == MIC && micOn() ? NONE : MIC; setMeter(true); } A.dirty = true; return; }
     if (id == MICOFF) { bool v = A.voice; A.voice = false; A.meter = false; A.panel = NONE; startMic(); save(); toast(v ? L"Microphone off. Steady scrolling" : L"Microphone off"); return; }
     if (id >= MIC0 && id <= MIC9) { pickMic(id - MIC0); return; }
-    if (id >= FILE0 && id <= FILE31) { if (size_t(id - FILE0) < docs.size()) { std::wstring p = docs[id - FILE0].path; finishWrite(); if (!isDocument(p) && !isDeck(p)) remember(A.slides ? A.ownRaw : A.raw); openPath(p); } return; }
+    if (id >= FILE0 && id <= FILE31) { if (size_t(id - FILE0) < docs.size()) { std::wstring p = docs[id - FILE0].path; showFile(p); } return; }
     switch (id) {
     case RESET: motion::set(SPIN_KEY, 0); reset(); break; case THUMB0: case THUMB0 + 1: case THUMB0 + 2: case THUMB0 + 3: case THUMB4: if (size_t i = A.thumbTop + id - THUMB0; i < chapters.size()) { A.target = posY(A.sections[chapters[i].second].pos); A.dirty = true; } break; case PREV: skip(-1); break; case NEXT: skip(1); break; case PAPER4: A.paperId = 4; save(); break; case ZOOM: if (A.open) { ShowWindow(A.h, IsZoomed(A.h) ? SW_RESTORE : SW_MAXIMIZE); break; } setMode(A.mode == compat::MODE_COMPACT_BAR ? (compat::PresentationMode)std::clamp(A.modeBefore == compat::MODE_COMPACT_BAR ? 0 : A.modeBefore, 0, 2) : compat::MODE_COMPACT_BAR); break; case PLAY: play(); break; case PASTE: paste(); break; case SNAP: snap(); break; case LOCK: setLock(true); break; case HIDE: if (A.open) { ShowWindow(A.h, SW_MINIMIZE); break; } if (A.hideTold || !A.globalHotkeys) { setHidden(true); break; } A.hideTold = true; save(); toast(L"Hiding. Ctrl+Alt+H brings it back"); SetTimer(A.h, 5, 1800, nullptr); break;      // the first time, say how to get it back before it is gone
-    case OPENFILE: A.panel = OPENFILE; findDocs(false); break;
-    case CLOSE: DestroyWindow(A.h); break; case FONT: case OPACITY: case SPEED: case SCRIPT: case SETTINGS: A.panel = A.panel == id ? NONE : id; break;
+    case OPENFILE: chooseFile(); break; case UNAIDED: if (!D.want.empty()) { const std::wstring p = D.want; showPages(p, false); } break;
+    case CLOSE: DestroyWindow(A.h); break; case FONT: case OPACITY: case SPEED: case SCRIPT: case SETTINGS: A.panel = A.panel == id || (id == SCRIPT && A.panel == OPENFILE) ? NONE : id; if (A.panel == SCRIPT) findDocs(false); break;
     case LEFT_: case CENTER_: case RIGHT_: A.align = id - LEFT_; buildLayout(); A.log.record("info", "config", "Text alignment changed"); break;
     case SMALLER: case BIGGER: nudgeSize(id == BIGGER ? 2.f : -2.f); break;
     case SLOWER: case FASTER: A.wpm = std::clamp(A.wpm + (id == FASTER ? 5.f : -5.f), WPM_MIN, WPM_MAX); A.length = 0; break;
@@ -1082,7 +1142,7 @@ static void act(Id id) {
 }
 static void goTo(float x, float y) {      // continue from the clicked line
     if (concealed() || !script) return; if (A.mirror) x = W() - x; if (A.flip) y = A.area.top + A.area.bottom - y; BOOL in, tr; DWRITE_HIT_TEST_METRICS m; if (SUCCEEDED(script->HitTestPoint(x - A.textX, y - A.textY + A.scroll, &tr, &in, &m))) {
-        if (A.slides && !A.playing && !D.live) for (size_t i = 0; i < A.sections.size() && i < D.cards.size(); i++) if (size_t p = A.text.find(NO_NOTES, A.sections[i].pos); p != std::wstring::npos && m.textPosition >= p && m.textPosition <= p + wcslen(NO_NOTES) && (i + 1 == A.sections.size() || p < A.sections[i + 1].pos)) return beginWrite((int)i + 1);
+        if (A.slides && !A.playing && !D.live) for (size_t i = 0; i < A.sections.size() && i < onScript.size(); i++) if (size_t p = A.text.find(NO_NOTES, A.sections[i].pos); p != std::wstring::npos && m.textPosition >= p && m.textPosition <= p + wcslen(NO_NOTES) && (i + 1 == A.sections.size() || p < A.sections[i + 1].pos)) return beginWrite(onScript[i]);
         A.target = std::clamp(m.top, 0.f, A.layoutH); A.dirty = true; }
 }
 static void rescue() {      // a monitor that was unplugged must not take the window with it
@@ -1097,11 +1157,11 @@ static void rescue() {      // a monitor that was unplugged must not take the wi
 static const wchar_t* hintText(Id id) {
     switch (id) {
     case RESET: return L"Back to the start and clear the timer   Ctrl+Alt+R"; case WRITE: return L"Type your speaking points   Ctrl+Alt+W"; case DONE: return L"Back to reading   Esc"; case HEADING: return L"Make this line a section title"; case BULLET: return L"Make this line a speaking point"; case CUE: return L"Add a note to yourself. It is not counted as spoken"; case FRESH: return L"Start a new script. Undo brings this one back";
-    case SLIDE_NEXT: return L"Next slide   Ctrl+Enter"; case SLIDE_PREV: return L"Previous slide   Ctrl+Page Up"; case SLIDE_WORDS: return L"Starts you off with the largest lines on the slide"; case SLIDE_SCRIPT: return L"Puts the script of this app on the slides. You see where it goes first"; case SLIDE_BACK: return L"Shows the notes that are in the PowerPoint file";
+    case SLIDE_NEXT: return isSlides() ? L"Next slide   Ctrl+Enter" : L"Next page   Ctrl+Enter"; case SLIDE_PREV: return isSlides() ? L"Previous slide   Ctrl+Page Up" : L"Previous page   Ctrl+Page Up"; case SLIDE_WORDS: return L"Starts you off with the largest lines on the slide"; case SLIDE_SCRIPT: return L"Puts the script of this app on the slides. You see where it goes first"; case SLIDE_BACK: return L"Shows the notes that are in the PowerPoint file";
     case UNDO: return L"Undo   Ctrl+Z"; case REDO: return L"Redo   Ctrl+Y"; case TALK: return L"Opening, three points, close"; case REPORT: return L"Question, finding, evidence, recommendation, next step"; case DECK: return L"One place to write for each slide of the open deck"; case MIC: return micOn() ? L"Choose the microphone   Ctrl+Alt+M turns this on and off" : L"See if your microphone hears you   Ctrl+Alt+M"; case MICOFF: return L"Stop listening to the microphone";
-    case SCRIPT: return L"Choose what to read: PowerPoint, a document, copied text or your own points"; case SETTINGS: return L"Window, shortcuts and problem report"; case OPENFILE: return L"Pick one of your newest documents"; case FONT: return L"Size, margins and alignment"; case OPACITY: return L"Colours, background, mirror and flip"; case SPEED: return L"Speed, talk length, follow my voice and countdown";
+    case SCRIPT: return L"Choose your file, paste a text or write your own points"; case SETTINGS: return L"Window, shortcuts and problem report"; case OPENFILE: return L"It opens in its own app, and you add what you want to say here"; case UNAIDED: return L"Gives you a place for each slide without waiting"; case READFILE: return L"The words of the document are what moves here. Its pages are not kept apart"; case FONT: return L"Size, margins and alignment"; case OPACITY: return L"Colours, background, mirror and flip"; case SPEED: return L"Speed, talk length, follow my voice and countdown";
     case SMALLER: return L"Smaller text   Ctrl+Alt+Minus, or Ctrl and the mouse wheel"; case BIGGER: return L"Bigger text   Ctrl+Alt+Plus, or Ctrl and the mouse wheel"; case SLOWER: return L"Slower"; case FASTER: return L"Faster"; case CLEARER: return L"Clearer glass: see more of what is behind"; case DENSER: return L"Darker glass: see less of what is behind";
-    case MIRROR: return L"Left to right, for a glass teleprompter"; case FLIP: return L"Upside down, for a glass teleprompter"; case VOICE: return L"Read any line you can see and the script follows. Talk freely and it waits. Audio stays on this PC   Ctrl+Alt+V"; case SLIDES: return A.slides ? L"Go back to your own script   Ctrl+Alt+N" : L"Shows the notes of the slide you are on   Ctrl+Alt+N"; case CDOWN: return L"Count 3, 2, 1 before the script starts";
+    case MIRROR: return L"Left to right, for a glass teleprompter"; case FLIP: return L"Upside down, for a glass teleprompter"; case VOICE: return L"Read any line you can see and the script follows. Talk freely and it waits. Audio stays on this PC   Ctrl+Alt+V"; case SLIDES: return A.slides ? L"Go back to the script you had before   Ctrl+Alt+N" : L"Shows the notes of the slide you are on   Ctrl+Alt+N"; case CDOWN: return L"Count 3, 2, 1 before the script starts";
     case MODE0: return L"For slides and calls: floats above them and leaves them the keyboard"; case MODE0 + 1: return L"Like other apps: on the taskbar, and others can see it"; case MODE2: return L"A low strip that covers less of your slides"; case TOPMOST: return L"Other windows cannot cover this one"; case HOTKEYS: return L"The Ctrl+Alt keys listed below, from any app"; case FOCUSPAUSE: return L"Stops when another window gets the keyboard"; case DIAGLOG: return L"Notes what the app does, without your words. Stays on this PC"; case DIAGEXP: return L"Saves the log as files that you can send to support"; case DIAGCLEAR: return L"Deletes the log and the saved reports";
     case PLAY: return L"Play or pause   Ctrl+Alt+Space"; case BODY: return A.playing ? nullptr : L"Click a line to continue from there"; case PASTE: return A.writing ? L"Paste here   Ctrl+V" : L"Use the copied text as the script"; case SNAP: return L"Park under the camera   Ctrl+Alt+C"; case LOCK: return L"Let clicks pass through   Ctrl+Alt+L";
     case HUSH: return L"Stays out of screen shares, recordings and screenshots"; case OPENLY: return L"An ordinary window: on the taskbar, and in every share and screenshot";
@@ -1381,19 +1441,33 @@ static void drawPlace(float top) {      // a soft pill in the colour of the sect
         auto box = round(D2D1::RectF(A.textX + q.left - A.size * .24f, top + q.top + lh * .06f, A.textX + q.right + A.size * .24f, top + q.top + lh * .97f), A.size * .36f); Rgb c = T.acc; dc->FillRoundedRectangle(box, ink(c, (.05f + .21f * on) * k)); dc->DrawRoundedRectangle(box, ink(c, (.40f + .45f * on) * k), 1.6f);
     }
 }
-static void drawChoices(float w) {      // where the words come from: one button for each
-    float each = (w - 2 * (PAD - 4) - 3 * 8) / 4, x = PAD - 4, y = panelTop() + 6; bool waits = A.slides && !A.slide;
-    card(SLIDES, DECK_ART, L"PowerPoint", waits ? L"Open your deck first" : A.slides ? L"On. Press to stop" : A.deckOpen ? L"Your deck is open" : L"Notes follow your slides", x, y, each, A.slides, 0); x += each + 8;
-    card(OPENFILE, PAGE_ART, L"Document", L"Word, PDF or text", x, y, each, false, 1); x += each + 8; card(PASTE, CLIP_ART, L"Paste", L"The text you copied", x, y, each, false, 2); x += each + 8; card(WRITE, PENCIL_ART, A.slides && !D.cards.empty() ? L"Slide notes" : L"Write", A.slides && !D.cards.empty() ? std::to_wstring(readySlides()) + L" of " + std::to_wstring(D.cards.size()) + L" slides ready" : L"Type your own points", x, y, each, false, 3);
-    Rise a(4); label(L"Now: " + (sample ? std::wstring(L"the welcome text. Choose one of these to start") : A.slides ? L"the notes of " + (D.name.empty() ? std::wstring(L"your deck") : leaf(D.name)) : A.path.empty() ? L"your own script, " + std::to_wstring(A.words) + L" words" : leaf(A.path)), fUi.Get(), D2D1::RectF(PAD, y + CARD + 3, w - PAD, y + CARD + 25), fg(.84f));
+static void docRow(int i, float y, float w) {      // one file: a small sheet in the colour of its app, its name, and where it is
+    Id id = (Id)(FILE0 + i); listRow(id, D2D1::RectF(PAD - 8, y, w - PAD + 4, y + MIC_ROW)); const auto& n = docs[i].name;
+    const Rgb* c = endsIn(n, {L".pdf"}) ? RED : endsIn(n, {L".doc", L".docx"}) ? BLUE : isDeck(n) ? ORANGE : GREY; { auto r = D2D1::RectF(PAD, y + 6, PAD + 15, y + MIC_ROW - 6); dc->FillRoundedRectangle(round(r, 4), ink(mix(c[0], c[1], .55f))); for (int k = 0; k < 3; k++) dc->FillRectangle(D2D1::RectF(r.left + 3.5f, r.top + 5 + k * 3.5f, r.right - (k == 2 ? 6.5f : 3.5f), r.top + 6.3f + k * 3.5f), ink(1, 1, 1, .95f)); }
+    label(n, fUi.Get(), D2D1::RectF(PAD + 26, y, w - PAD - 130, y + MIC_ROW), fg(.95f)); trailing(docs[i].where, D2D1::RectF(w - PAD - 126, y, w - PAD - 4, y + MIC_ROW), docs[i].mine ? ink(good()) : fg(.80f));
+}
+static void drawChoices(float w) {      // one thing to press for whoever is here the first time, and two smaller ways without a file
+    const float all = w - 2 * (PAD - 4), wide = std::floor(all * .48f), each = (all - wide - 20) / 2, y = panelTop() + 6; float x = PAD - 4; const bool deck = A.slides && !D.cards.empty();
+    { Rise a(0); auto r = D2D1::RectF(x, y, x + wide, y + CARD); A.hits.push_back({OPENFILE, r}); const float t = heat(OPENFILE); Place p(scaled(1 - .025f * pressed(OPENFILE), mid(r))); auto c = mid(r); dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(c.x, c.y + 6), wide * .62f, CARD * .95f), glow(glowBr.Get(), D2D1::Point2F(c.x, c.y + 6), wide * .62f, CARD * .95f, .26f + .18f * t));
+        dc->FillRoundedRectangle(round(r, 18), fill(r)); if (t > .01f) dc->FillRoundedRectangle(round(r, 18), ink(1, 1, 1, .16f * std::min(t, 1.f))); dc->DrawRoundedRectangle(round(D2D1::RectF(r.left + .7f, r.top + .7f, r.right - .7f, r.bottom - .7f), 17.3f), ink(1, 1, 1, .34f), 1);
+        { Place q(D2D1::Matrix3x2F::Rotation(-7 * t, D2D1::Point2F(r.right - 38, y + 30)) * D2D1::Matrix3x2F::Translation(0, -3 * t)); drawArt(DECK_ART, false, D2D1::Point2F(r.right - 38, y + 28), 60 + 5 * t); } fNotice->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        label(L"Choose your file", fNotice.Get(), D2D1::RectF(x + 18, y + 10, r.right - 72, y + 38), ink(T.onFill)); label(L"PowerPoint, Word, PDF or any other", fUi.Get(), D2D1::RectF(x + 18, y + 36, r.right - 72, y + 60), ink(T.onFill, .92f)); fNotice->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER); }
+    x += wide + 12; card(PASTE, CLIP_ART, L"Paste", L"The text you copied", x, y, each, false, 1); x += each + 8; card(WRITE, PENCIL_ART, deck ? isSlides() ? L"Slide notes" : L"Page notes" : L"Write", deck ? std::to_wstring(readySlides()) + L" of " + std::to_wstring(D.cards.size()) + L" ready" : L"Type your own points", x, y, each, false, 2);
+    float ny = y + CARD + 4; { Rise a(3); const wchar_t* t = A.slides ? L"Back to my script" : A.deckOpen ? L"Use the open deck" : nullptr; float right = w - PAD + 4; if (t) { const float pw = wideOf(t, fUiBold.Get()) + 28; right -= pw; pill(SLIDES, t, right, ny + 14, pw); right -= 10; }
+        label(sample ? std::wstring(L"Start here. Your file opens in its own app, and your points go here") : L"Now: " + (A.slides ? !D.want.empty() ? L"waiting for " + leaf(D.want) : (isSlides() ? L"the notes of " : L"your points for ") + (D.name.empty() ? std::wstring(L"your deck") : leaf(D.name)) : A.path.empty() ? L"your own script, " + std::to_wstring(A.words) + L" words" : leaf(A.path)), fUi.Get(), D2D1::RectF(PAD, ny, right, ny + 28), fg(.86f)); }
+    if (const int n = startRows()) { ny += 32; { Rise a(4); dc->DrawLine(D2D1::Point2F(PAD, ny), D2D1::Point2F(w - PAD, ny), fg(.10f), 1); label(docs[0].mine ? L"Go on with one of these" : L"Or one of your newest files", fSmall.Get(), D2D1::RectF(PAD, ny + 3, w - PAD, ny + 25), fg(.80f)); } ny += 26; for (int i = 0; i < n; i++, ny += MIC_ROW) { Rise a(5 + i); docRow(i, ny, w); } }
+}
+static void drawWaiting(float w) {      // the deck was handed to PowerPoint, which can take a while and can stop to ask
+    const double s = (GetTickCount64() - D.wantAt) / 1000.; const float y = panelTop() + 8, cy = y + 26; Rise a(0); auto c = D2D1::Point2F(PAD + 14, cy); if (motion::on && s < 25) motion::moving = true;
+    for (int i = 0; i < 8; i++) { const float at = i * .7853982f; float lit = motion::on && s < 25 ? std::fmod(i / 8.f - (float)std::fmod(s, 1.) + 1, 1.f) : .5f; dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(c.x + 10 * std::cos(at), c.y + 10 * std::sin(at)), 2.1f, 2.1f), ink(T.acc, .18f + .82f * lit * lit)); }
+    const wchar_t* t = L"Write without PowerPoint"; const float pw = wideOf(t, fUiBold.Get()) + 28, x = w - PAD + 4 - pw; if (s > 4) { Rise b(1); pill(UNAIDED, t, x, cy, pw); }
+    leading(L"Opening " + leaf(D.want), D2D1::RectF(PAD + 40, cy - 24, x - 10, cy), fg(1)); label(s < 6 ? L"PowerPoint is starting" : L"Is there a yellow bar in PowerPoint? Press Enable Editing there", fUi.Get(), D2D1::RectF(PAD + 40, cy, x - 10, cy + 24), fg(.86f));
 }
 static float drawDocs(float w, float bottom) {      // the newest documents, in this window because Windows' own file window would be seen in a shared screen
     float y = panelTop() + 2; label(!docsReady ? (A.decks ? L"Looking for your decks" : L"Looking for documents") : A.decks ? (docs.empty() ? L"Open your deck in PowerPoint, or drop the file on this window" : L"No deck is open. Press one to open it, or open yours in PowerPoint") : docs.empty() ? L"No Word, PDF or text files in Documents, Desktop or Downloads. Drop a file on this window" : L"Your newest documents. A file from another folder: drop it on this window", fUi.Get(), D2D1::RectF(PAD, y, w - PAD, y + 28), fg(.84f)); y += 30;
     int n = (int)docs.size(); if (!n) return y + 8; int fit = std::clamp((int)((bottom - y - 10) / MIC_ROW), 1, n); A.fileTop = std::clamp(A.fileTop, 0, n - fit);
     for (int i = A.fileTop; i < A.fileTop + fit; i++, y += MIC_ROW) {
-        Rise a(1 + i - A.fileTop); Id id = (Id)(FILE0 + i); listRow(id, D2D1::RectF(PAD - 8, y, w - PAD + 4, y + MIC_ROW)); auto ends = [&](const wchar_t* e) { size_t k = wcslen(e); return docs[i].name.size() > k && !_wcsicmp(docs[i].name.c_str() + docs[i].name.size() - k, e); };
-        const Rgb* c = ends(L".pdf") ? RED : ends(L".doc") || ends(L".docx") ? BLUE : GREY; { auto r = D2D1::RectF(PAD, y + 6, PAD + 15, y + MIC_ROW - 6); dc->FillRoundedRectangle(round(r, 4), ink(mix(c[0], c[1], .55f))); for (int k = 0; k < 3; k++) dc->FillRectangle(D2D1::RectF(r.left + 3.5f, r.top + 5 + k * 3.5f, r.right - (k == 2 ? 6.5f : 3.5f), r.top + 6.3f + k * 3.5f), ink(1, 1, 1, .95f)); }
-        label(docs[i].name, fUi.Get(), D2D1::RectF(PAD + 26, y, w - PAD - 100, y + MIC_ROW), fg(.95f)); trailing(docs[i].where, D2D1::RectF(w - PAD - 96, y, w - PAD - 4, y + MIC_ROW), fg(.80f));
+        Rise a(1 + i - A.fileTop); docRow(i, y, w);
     }
     bar(w, y, A.fileTop, fit, n); return y + 10;
 }
@@ -1460,7 +1534,7 @@ static void drawCorners(float w, float h) { if (IsZoomed(A.h)) return;      // s
 }
 static void drawBar(float w) {
     drawLights(); const float cy = barMid(); if (A.writing) return drawWriteBar(w);
-    static const Tab all[] = {{SCRIPT, L"Script", 62}, {WRITE, L"Write", 58}, {FONT, L"Text", 54}, {OPACITY, L"Look", 54}, {SPEED, L"Speed", 60}}; int on = A.panel == SCRIPT || A.panel == OPENFILE ? 0 : A.panel == FONT ? 2 : A.panel == OPACITY ? 3 : A.panel == SPEED ? 4 : -1;
+    static const Tab all[] = {{SCRIPT, L"File", 54}, {WRITE, L"Write", 58}, {FONT, L"Text", 54}, {OPACITY, L"Look", 54}, {SPEED, L"Speed", 60}}; int on = A.panel == SCRIPT || A.panel == OPENFILE || A.panel == WAITING ? 0 : A.panel == FONT ? 2 : A.panel == OPACITY ? 3 : A.panel == SPEED ? 4 : -1;
     if (A.playing && !A.panel) drawQuick(cy); else tabs(TABS, all, 5, w / 2 - 147, cy, 34, on);
     float x = w - 16 - 108; auto g = D2D1::RectF(x, cy - 17, x + 108, cy + 17); if (clear_ > .01f) dc->FillRoundedRectangle(round(g, 17), ink(.085f, .085f, .115f, .72f * clear_)); dc->FillRoundedRectangle(round(g, 17), fg(.075f)); dc->DrawRoundedRectangle(round(g, 17), fg(.09f), 1);
     iconButton(SNAP, L"\uE722", x + 3, cy, 34); iconButton(LOCK, L"\uE72E", x + 37, cy, 34); iconButton(SETTINGS, L"\uE713", x + 71, cy, 34, A.panel == SETTINGS, .90f, 90 * motion::to(GEAR, A.panel == SETTINGS ? 1.f : 0.f, .55f, .25f));
@@ -1488,7 +1562,7 @@ static void drawPanel(Id p, float w, float bottom) {
         { Rise a(3); name(A.globalHotkeys ? L"Ctrl+Alt and" : L"Shortcuts", PAD, rowY(3), 100); float x = x0, cy = rowY(3); if (!A.globalHotkeys) label(L"Off. While locked or hidden, Ctrl+Alt+L or H still brings it back", fUi.Get(), D2D1::RectF(x, cy - 14, w - 12, cy + 14), fg(.95f));
           else for (auto& k : {std::pair{L"Space", L"play"}, {L"\x2193", L"next"}, {L"L", L"lock"}, {L"H", L"hide"}, {L"C", L"camera"}, {L"W", L"write"}, {L"M", L"mic"}}) { float kw = std::max(20.f, wideOf(k.first, fSmall.Get()) + 12), tw = wideOf(k.second, fSmall.Get()); auto r = D2D1::RectF(x, cy - 10, x + kw, cy + 10); dc->FillRoundedRectangle(round(D2D1::RectF(r.left, r.top + 1.5f, r.right, r.bottom + 1.5f), 5), fg(.10f)); dc->FillRoundedRectangle(round(r, 5), fg(.14f)); fSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER); label(k.first, fSmall.Get(), r, fg(1)); fSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING); label(k.second, fSmall.Get(), D2D1::RectF(r.right + 5, cy - 10, r.right + 9 + tw, cy + 10), fg(.86f)); x = r.right + tw + 17; } }
     }
-    if (p == SCRIPT) drawChoices(w);
+    if (p == SCRIPT) drawChoices(w); if (p == WAITING) drawWaiting(w);
 }
 static void playSign(D2D1_POINT_2F c, float s, float m, ID2D1Brush* b) {      // a triangle in two halves, which open into the two bars of pause
     auto at = [&](float px, float py, float qx, float qy) { return D2D1::Point2F(c.x + s * mix(px, qx, m), c.y + s * mix(py, qy, m)); };
@@ -1585,7 +1659,7 @@ static void draw(bool dotOnly = false) {
         std::wstring left; if (A.hover == BODY && !hintFor(BODY).empty()) left = hintFor(BODY); else if (alarm) left = heard.other && !wrong(heard.v) ? heard.more : heard.head; else if (A.locked) left = L"Locked. Clicks pass through. Ctrl+Alt+L unlocks";
         else if (A.playing && A.holding) left = L"Waiting for the next slide"; else if (A.playing && A.voice && waking) left = L"Getting ready to listen"; else if (A.playing && A.voice && !speaking && !byWords()) left = L"Waiting for your voice"; else if (A.playing && A.voice && !byWords()) left = L"Moving while you speak"; else if (A.playing && A.voice && V.f.hits && V.quiet > 1) left = L"Paused with you"; else if (A.playing && A.voice) left = !V.f.hits ? (V.since > 6 ? L"No match yet. Read a line you can see" : L"Read any line you can see") : offScript() ? L"Off script. I'll wait here" : L"Following you";
         else if (A.writing) left = writeStatus();
-        else if (A.playing && A.byPoint && A.length < 1 && A.globalHotkeys) left = L"Ctrl+Alt+Down: next point"; else if (A.slides && !A.slide) left = L"Open your deck in PowerPoint"; else if (A.playing && A.slides) left = L"Following your slides";
+        else if (A.playing && A.byPoint && A.length < 1 && A.globalHotkeys) left = L"Ctrl+Alt+Down: next point"; else if (A.slides && !A.slide && D.doc.empty()) left = D.want.empty() ? L"Open your deck in PowerPoint" : L"Waiting for PowerPoint"; else if (A.playing && A.slides && D.doc.empty()) left = L"Following your slides";
         else left = A.open ? L"Others can see this" : showInCaptures && !listing ? L"Test build: can be captured" : listing || A.shield == HIDDEN ? L"Checked: not in captures" : A.shield == VISIBLE ? L"Screen sharing can see this" : L"Checking screen sharing";
         if (A.log.isEnabled() && left == L"Checked: not in captures") left += w > 860 ? L"    Log on" : L"";      // the answer in words, not by colour alone
         if (clear_ > .01f) { const float lw = std::min(wideOf(left, fUi.Get()) + 40, player ? w / 2 - 122 - 12 : w - 330 - 12); dc->FillRoundedRectangle(round(D2D1::RectF(12, cy - 16, 12 + lw, cy + 16), 16), ink(.03f, .03f, .042f, .66f * clear_)); if (player) dc->FillRoundedRectangle(round(D2D1::RectF(w - 152, cy - 26, w - 14, cy + 26), 20), ink(.03f, .03f, .042f, .66f * clear_)); }      // what stays is readable over anything
@@ -1786,13 +1860,13 @@ static bool typeKey(WPARAM k) {
     case VK_UP: rows(-WRITE_LINE, shift); return true; case VK_DOWN: rows(WRITE_LINE, shift); return true; case VK_PRIOR: rows(-page, shift); return true; case VK_NEXT: rows(page, shift); return true;
     case VK_HOME: if (ctrl) move(0, shift); else rowEdge(false, shift); E.goal = -1; return true; case VK_END: if (ctrl) move((UINT32)E.text.size(), shift); else rowEdge(true, shift); E.goal = -1; return true;
     case VK_BACK: if (a == b) { if (!a) return true; bool pair = a > 1 && IS_LOW_SURROGATE(E.text[a - 1]) && IS_HIGH_SURROGATE(E.text[a - 2]); a = ctrl ? word(a, -1) : a - (pair ? 2 : 1); replace(a, b, L"", ctrl ? 0 : 2); } else replace(a, b, L""); return true;
-    case VK_DELETE: if (a == b) b = ctrl ? word(b, 1) : beside(b, 1); if (a != b) replace(a, b, L""); return true; case VK_TAB: nextBlank(true); return true; case VK_RETURN: if (ctrl) { if (E.deck && E.slide < (int)D.cards.size()) writeAct(SLIDE_NEXT); else finishWrite(); } return ctrl;
+    case VK_DELETE: if (a == b) b = ctrl ? word(b, 1) : beside(b, 1); if (a != b) replace(a, b, L""); return true; case VK_TAB: nextBlank(true); return true; case VK_RETURN: if (ctrl) { if (E.deck && (E.slide < (int)D.cards.size() || (canAdd() && E.count.words))) writeAct(SLIDE_NEXT); else finishWrite(); } return ctrl;
     }
     if (ctrl) switch (k) { case 'A': E.anchor = 0; move((UINT32)E.text.size(), true); return true; case 'C': case VK_INSERT: copyText(); return true; case 'X': if (a != b) { copyText(); replace(a, b, L""); } return true; case 'V': paste(); return true; case 'Z': if (shift) travel(E.redo, E.undo); else travel(E.undo, E.redo); return true; case 'Y': travel(E.redo, E.undo); return true; }
     return false;
 }
 static void stayOnTop() {
-    if (!A.alwaysOnTop) return;
+    if (!A.alwaysOnTop || choosing) return;
     SetWindowPos(A.h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }      // a slide show that gets the keyboard back also comes to the front
 static void takeFocus() {
@@ -1808,6 +1882,7 @@ static void openSlide(int slide, bool show) {      // show: PowerPoint goes to t
     if (D.cards.empty()) return; E.slide = std::clamp(slide, 1, (int)D.cards.size()); auto& c = D.cards[E.slide - 1]; E.id = c.id; E.deck = true; E.unsaved = false; E.kind = 0; E.goal = -1; E.text = pointsOf(c); E.caret = E.anchor = (UINT32)E.text.size(); E.scroll = 0; E.offer = {};
     const int fit = slotsFit(); if (E.slide - 1 < E.strip + 1) E.strip = E.slide - 2; if (E.slide > E.strip + fit - 1) E.strip = E.slide + 1 - fit; E.strip = std::clamp(E.strip, 0, std::max(0, (int)D.cards.size() - fit)); nearSlide = E.slide; if (show) goSlide = E.slide; layoutText();
 }
+static bool canAdd() { return E.deck && !D.doc.empty() && !D.exact && D.cards.size() < 250; }      // nobody knows how many pages it has: another one can follow
 static std::vector<split::Slide> forSplit() { std::vector<split::Slide> v; for (auto& c : D.cards) v.push_back({nameOf(c), c.body}); return v; }
 static void seedDeck(int slide) {
     if (E.stackOf != D.name || !E.deck) { E.undo.clear(); E.redo.clear(); E.stackOf = D.name; E.edited = false; }
@@ -1818,15 +1893,16 @@ static bool slideWasReloaded() {      // the deck was read again while somebody 
     int i = E.deck ? slideOf(E.id) : 0; if (!i) return false; if (E.stackOf != D.name) return false; if (E.text != pointsOf(D.cards[i - 1]) && tidy(E.text) != tidy(pointsOf(D.cards[i - 1]))) { openSlide(i, false); return true; } E.slide = i; nearSlide = i; if (!E.offer.parts.empty() && !offer(std::wstring(E.offered), E.own)) E.offer = {}; layoutText(); return true;
 }
 static bool offer(const std::wstring& t, bool own) {      // a whole talk was pasted: say where it would go, and ask
-    auto v = forSplit(); E.offer = split::talk(t, v, E.slide - 1, own || split::words(t).size() > std::max<size_t>(150, 30 * v.size())); if (E.offer.parts.empty()) return false; A.toastEnd = 0; E.offered = t; E.own = own; openedAt = GetTickCount64(); A.dirty = true; return true;
+    auto v = forSplit(); if (canAdd()) { size_t most = 0, many = 0, cuts = 0; std::wstring rest; for (auto& l : split::lines(t)) { if (int k = split::marker(l, rest)) { many++; most = std::max(most, (size_t)k); } cuts += split::rule(l); } if (many < 2) most = cuts ? E.slide + cuts : 0; while (v.size() < std::min<size_t>(most, 250)) v.push_back({L"", L""}); }      // the talk says how many pages there are
+    E.offer = split::talk(t, v, E.slide - 1, own || split::words(t).size() > std::max<size_t>(150, 30 * v.size())); if (E.offer.parts.empty()) return false; A.toastEnd = 0; E.offered = t; E.own = own; openedAt = GetTickCount64(); A.dirty = true; return true;
 }
 static void spread() {
-    if (E.offer.parts.empty()) return; auto parts = std::move(E.offer.parts); E.offer = {}; commit(); E.undo.push_back({E.text, E.caret, E.anchor, E.id, std::make_shared<std::map<int, std::wstring>>(D.mine)}); trimUndo(); E.redo.clear();
-    for (auto& p : parts) if (p.slide < (int)D.cards.size()) { auto& c = D.cards[p.slide]; std::wstring t = tidy(p.text); if (t == c.notes) D.mine.erase(c.id); else D.mine[c.id] = t; } saveMine(); E.edited = true; openSlide(parts[0].slide + 1, true); toast(L"Your talk is on " + std::to_wstring(parts.size()) + L" slides. Ctrl+Z takes it back");
+    if (E.offer.parts.empty()) return; auto parts = std::move(E.offer.parts); E.offer = {}; commit(); if (!D.doc.empty()) addPages(parts.back().slide + 1); E.undo.push_back({E.text, E.caret, E.anchor, E.id, std::make_shared<std::map<int, std::wstring>>(D.mine)}); trimUndo(); E.redo.clear();
+    for (auto& p : parts) if (p.slide < (int)D.cards.size()) { auto& c = D.cards[p.slide]; std::wstring t = tidy(p.text); if (t == c.notes) D.mine.erase(c.id); else D.mine[c.id] = t; } saveMine(); E.edited = true; openSlide(parts[0].slide + 1, true); toast(L"Your talk is on " + std::to_wstring(parts.size()) + L" " + units() + L". Ctrl+Z takes it back");
 }
 static void beginWrite(int slide) {      // slide: to write for this one, and not for the one that is open in PowerPoint
     if (A.writing || concealed()) return; ++docRun; A.playing = false; A.count = 0; A.panel = A.hover = NONE; A.writing = true; A.toastEnd = 0; E.fromTop = A.scroll <= 1; protect();
-    E.offer = {}; if (A.slides && !D.cards.empty()) { seedDeck(slide ? slide : A.slide); E.edited = false; if (slide) goSlide = slide; }
+    E.offer = {}; if (A.slides && !D.cards.empty()) { int at = slide ? slide : A.slide; if (!at) if (const size_t k = (size_t)sectionNow(); k < chapters.size() && (size_t)chapters[k].second < onScript.size()) at = onScript[chapters[k].second]; seedDeck(at); E.edited = false; if (slide) goSlide = slide; }
     else {
         if (!E.stackOf.empty()) { E.undo.clear(); E.redo.clear(); E.stackOf.clear(); } E.deck = E.edited = E.unsaved = false; E.id = 0; E.kind = 0; std::wstring raw = A.slides ? A.ownRaw : A.raw; if (raw == SAMPLE) raw.clear(); E.text.clear(); for (auto c : raw) if (c != L'\r') E.text += c;
         size_t line = 0, at = 0; if (script && A.scroll > 1) { BOOL t, in; DWRITE_HIT_TEST_METRICS m{}; script->HitTestPoint(0, A.scroll + 2, &t, &in, &m); while (line + 1 < A.lines.size() && A.lines[line + 1] <= m.textPosition) line++; } while (line-- && at < E.text.size()) at = lineEnd(at) + 1;      // start on the line being read
@@ -1835,8 +1911,8 @@ static void beginWrite(int slide) {      // slide: to write for this one, and no
     takeFocus(); if (A.focus) registerKeys(true);      // a window that already had the keyboard is not told again that it got it
 }
 static void finishWrite() {
-    if (!A.writing) return; if (A.dirty = true; E.deck) { A.toastEnd = 0; } commit(); A.writing = false; wantPics = false; E.offer = {}; A.hover = NONE; size_t line = std::count(E.text.begin(), E.text.begin() + E.caret, L'\n'); bool blank = E.text.find_first_not_of(L" \n\t") == std::wstring::npos;
-    if (E.deck) { if (E.edited || D.renamed) { D.renamed = false; setScript(deckScript()); if (A.slide && A.slide <= (int)A.sections.size()) A.scroll = A.target = posY(A.sections[A.slide - 1].pos); } if (E.edited && !onDisk(D.name)) toast(L"Save your deck in PowerPoint to keep these points"); }
+    if (!A.writing) return; if (A.dirty = true; E.deck) { A.toastEnd = 0; } commit(); if (E.deck && !D.doc.empty()) while ((int)D.cards.size() > std::max(1, D.base) && tidy(pointsOf(D.cards.back())).empty()) D.cards.pop_back(); A.writing = false; wantPics = false; E.offer = {}; A.hover = NONE; size_t line = std::count(E.text.begin(), E.text.begin() + E.caret, L'\n'); bool blank = E.text.find_first_not_of(L" \n\t") == std::wstring::npos;
+    if (E.deck) { if (E.edited || D.renamed) { D.renamed = false; setScript(deckScript()); if (!D.doc.empty()) { auto k = std::lower_bound(onScript.begin(), onScript.end(), E.slide) - onScript.begin(); if (k && k < (int)A.sections.size()) A.scroll = A.target = posY(A.sections[k].pos); } else if (A.slide && A.slide <= (int)A.sections.size()) A.scroll = A.target = posY(A.sections[A.slide - 1].pos); } if (E.edited) toast(onDisk(D.name) ? L"Saved. Press play when you are ready" : L"Save your deck in PowerPoint to keep these points"); }
     else if (A.slides) leaveSlides(true); else if (E.edited) { setScript(blank ? SAMPLE : E.text); if (!blank && !E.fromTop && line < A.lines.size()) A.scroll = A.target = std::min(posY(A.lines[line]), A.layoutH); }
     E.lay.Reset(); registerKeys(false);
     if (A.mode != compat::MODE_STANDARD_WIN) {
@@ -1856,7 +1932,8 @@ static void writeAct(Id id) {
     case FRESH: openedAt = GetTickCount64(); backup(E.text); replace(0, (UINT32)E.text.size(), L""); break; case UNDO: travel(E.undo, E.redo); break; case REDO: travel(E.redo, E.undo); break;
     case TALK: case REPORT: if (replace(0, (UINT32)E.text.size(), id == TALK ? OUTLINE_TALK : OUTLINE_REPORT)) { E.caret = E.anchor = 0; E.scroll = 0; nextBlank(false); toast(L"Type over the coloured text. Tab goes to the next one"); } break;
     case DECK: commit(); if (!A.slides) { setSlides(true); if (!FindWindowW(L"PPTFrameClass", nullptr) && !FindWindowW(L"screenClass", nullptr)) { finishWrite(); setSlides(true); A.panel = SCRIPT; } } break;
-    case SLIDE_PREV: case SLIDE_NEXT: if (int to = E.slide + (id == SLIDE_NEXT ? 1 : -1); E.deck && to > 0 && to <= (int)D.cards.size()) { commit(); openSlide(to, true); } break;
+    case READFILE: { const std::wstring p = D.doc; finishWrite(); openDocument(p); break; }
+    case SLIDE_PREV: case SLIDE_NEXT: if (id == SLIDE_NEXT && E.slide == (int)D.cards.size() && canAdd() && E.count.words) { commit(); addPages(E.slide + 1); } if (int to = E.slide + (id == SLIDE_NEXT ? 1 : -1); E.deck && to > 0 && to <= (int)D.cards.size()) { commit(); openSlide(to, true); } break;
     case SLIDE_WORDS: if (int i = slideOf(E.id)) replace(0, (UINT32)E.text.size(), D.cards[i - 1].body); break;
     case SLIDE_BACK: if (int i = slideOf(E.id)) replace(0, (UINT32)E.text.size(), D.cards[i - 1].notes); break;
     case SLIDE_SCRIPT: { std::wstring own; for (auto c : A.ownRaw) if (c != L'\r') own += c; if (!offer(own, true)) toast(L"Your script is too short to share out"); break; }
@@ -1883,29 +1960,29 @@ static void drawSlides(float w) {      // the strip with all slides, and the nam
         if (low) { dc->FillRoundedRectangle(round(r, 9), now ? keyFill() : fg(.10f + .10f * over)); const bool done = ready(i); label(std::to_wstring(i + 1), fUiBold.Get(), D2D1::RectF(r.left, r.top, r.right, r.bottom - 5), now ? keySign() : fg(.92f)); auto dot = D2D1::Point2F(mid(r).x, r.bottom - 5); if (done) dc->FillEllipse(D2D1::Ellipse(dot, 2.4f, 2.4f), ink(.18f, .74f, .44f)); else dc->DrawEllipse(D2D1::Ellipse(dot, 2, 2), now ? keySign() : fg(.6f), 1); continue; }
         if (now) dc->DrawRoundedRectangle(round(D2D1::RectF(r.left - 3, r.top - 3, r.right + 3, r.bottom + 3), 11), acc(), 2.2f);
         if (auto b = slidePicture(i + 1)) { dc->FillRoundedRectangle(round(r, 8), ink(0, 0, 0, .22f)); auto z = b->GetSize(); (void)z; drawSlidePicture(b, r, 6); if (over > .01f && !now) dc->FillRoundedRectangle(round(r, 8), ink(1, 1, 1, .14f * over)); }
-        else { dc->FillRoundedRectangle(round(r, 8), fg(.10f + .08f * over)); std::wstring t = nameOf(D.cards[i]); label(t.empty() ? L"Slide" : t, fSmall.Get(), D2D1::RectF(r.left + 5, r.top + 5, r.right - 5, r.top + 24), fg(.88f)); }      // no picture yet: its name
+        else { dc->FillRoundedRectangle(round(r, 8), fg(.10f + .08f * over)); std::wstring t = nameOf(D.cards[i]); label(t.empty() ? isSlides() ? L"Slide" : L"Page" : t, fSmall.Get(), D2D1::RectF(r.left + 5, r.top + 5, r.right - 5, r.top + 24), fg(.88f)); }      // no picture yet: its name
         auto tag = D2D1::RectF(r.left + 3, r.bottom - 18, r.left + (i > 8 ? 26.f : 20.f), r.bottom - 3); dc->FillRoundedRectangle(round(tag, 5), ink(.06f, .06f, .09f, .82f)); label(std::to_wstring(i + 1), fSmall.Get(), D2D1::RectF(tag.left, tag.top - 2, tag.right, tag.bottom + 2), ink(1, 1, 1));
         auto c = D2D1::Point2F(r.right - 10, r.bottom - 10); dc->FillEllipse(D2D1::Ellipse(c, 8, 8), ink(.06f, .06f, .09f, .82f)); check(c, 6.4f, ready(i));
     }
     fSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING); dc->PopAxisAlignedClip();
     if (!E.offer.parts.empty()) return; const float hy = headTop() + 2, cy = hy + 16; const bool lastOne = E.slide == n; std::wstring name = nameOf(D.cards[E.slide - 1]); float x = w - PAD + 4;
-    x -= 104; { auto r = D2D1::RectF(x, cy - 14, x + 104, cy + 14); if (!lastOne) A.hits.push_back({SLIDE_NEXT, r}); Place p(scaled(1 - .06f * pressed(SLIDE_NEXT), mid(r))); hot(r, 14, SLIDE_NEXT, .13f); label(lastOne ? L"Last slide" : L"Next slide", fUiBold.Get(), r, fg(lastOne ? .62f : .97f)); }
+    x -= 104; { auto r = D2D1::RectF(x, cy - 14, x + 104, cy + 14); const bool more = !lastOne || canAdd(); if (more) A.hits.push_back({SLIDE_NEXT, r}); Place p(scaled(1 - .06f * pressed(SLIDE_NEXT), mid(r))); hot(r, 14, SLIDE_NEXT, .13f); label(!lastOne ? isSlides() ? L"Next slide" : L"Next page" : canAdd() ? L"Add a page" : isSlides() ? L"Last slide" : L"Last page", fUiBold.Get(), r, fg(!lastOne || (canAdd() && E.count.words) ? .97f : .62f)); }
     x -= 36; if (E.slide > 1) iconButton(SLIDE_PREV, L"\uE76B", x, cy, 32);
     std::wstring time = E.count.words ? clock(E.count.words / A.wpm * 60) : L""; if (!time.empty()) { x -= 52; trailing(time, D2D1::RectF(x, cy - 14, x + 44, cy + 14), fg(.84f)); }
-    leading(std::to_wstring(E.slide) + (name.empty() ? L"   Slide " + std::to_wstring(E.slide) : L"   " + name), D2D1::RectF(PAD, cy - 14, x - 8, cy + 14), acc());
+    leading(name.empty() ? unitNo(E.slide) : std::to_wstring(E.slide) + L"   " + name, D2D1::RectF(PAD, cy - 14, x - 8, cy + 14), acc());
 }
 static void drawBlank(float w, float bottom) {      // an empty slide says what to do, and offers what is already there
-    auto& c = D.cards[E.slide - 1]; const float y = writeTop(); label(L"What do you want to say on this slide?", fUi.Get(), D2D1::RectF(PAD + 8, y, w - PAD, y + 26), fg(.80f));
-    struct Way { Id id; int art; const wchar_t *a, *b; }; std::vector<Way> v; if (!c.notes.empty()) v.push_back({SLIDE_BACK, DECK_ART, L"PowerPoint's notes", L"Bring them back"}); if (!c.body.empty()) v.push_back({SLIDE_WORDS, PENCIL_ART, L"Words on the slide", L"As points to start from"}); v.push_back({PASTE, CLIP_ART, L"Paste", L"One slide or the whole talk"}); if (E.share) v.push_back({SLIDE_SCRIPT, PAGE_ART, L"My script", L"Share it out over the slides"}); if (v.size() > 3) v.resize(3);
+    auto& c = D.cards[E.slide - 1]; const float y = writeTop(); label(std::wstring(L"What do you want to say on this ") + unit() + L"?", fUi.Get(), D2D1::RectF(PAD + 8, y, w - PAD, y + 26), fg(.80f));
+    struct Way { Id id; int art; const wchar_t *a, *b; }; std::vector<Way> v; if (!c.notes.empty()) v.push_back({SLIDE_BACK, DECK_ART, L"PowerPoint's notes", L"Bring them back"}); if (!c.body.empty()) v.push_back({SLIDE_WORDS, PENCIL_ART, L"Words on the slide", L"As points to start from"}); v.push_back({PASTE, CLIP_ART, L"Paste", isSlides() ? L"One slide or the whole talk" : L"One page or the whole talk"}); if (E.share) v.push_back({SLIDE_SCRIPT, PAGE_ART, L"My script", isSlides() ? L"Share it out over the slides" : L"Share it out over the pages"}); if (isDocument(D.doc) && !E.ready) v.push_back({READFILE, PAGE_ART, L"Read the file itself", L"Its text becomes your script"}); if (v.size() > 3) v.resize(3);
     if (bottom < y + 30 + CARD) return; const float each = std::min(230.f, (w - 2 * PAD - 16) / 3); float x = PAD; int i = 0; for (auto& q : v) { card(q.id, q.art, q.a, q.b, x, y + 32, each, false, i++); x += each + 8; }
 }
 static void drawOffer(float w, float bottom) {      // where a whole talk would go. Nothing is changed until it is pressed
     auto& parts = E.offer.parts; const float y = headTop() + 2, cy = y + 16; int over = 0; for (auto& p : parts) over += p.slide < (int)D.cards.size() && !tidy(pointsOf(D.cards[p.slide])).empty();
-    float x = w - PAD + 4 - 148; { auto r = D2D1::RectF(x, cy - 15, x + 148, cy + 15); A.hits.push_back({SPREAD, r}); Place p(scaled(1 - .06f * pressed(SPREAD), mid(r))); prominent(SPREAD, r); label(L"Put on the slides", fUiBold.Get(), r, ink(T.onFill)); }
-    x -= 124; pill(SPREAD_NOT, L"Only this slide", x, cy, 116); leading(L"This fits " + std::to_wstring(parts.size()) + L" slides", D2D1::RectF(PAD, cy - 14, x - 8, cy + 14), fg(1));
-    label((E.offer.sure ? std::wstring(L"Look it over, then press Enter.") : std::wstring(L"My best guess, so look it over. Then press Enter.")) + (over ? L" It replaces the notes of " + std::to_wstring(over) + (over == 1 ? L" slide." : L" slides.") : L"") + L" Esc cancels", fUi.Get(), D2D1::RectF(PAD, y + 34, w - PAD, y + 60), fg(.86f));
+    float x = w - PAD + 4 - 148; { auto r = D2D1::RectF(x, cy - 15, x + 148, cy + 15); A.hits.push_back({SPREAD, r}); Place p(scaled(1 - .06f * pressed(SPREAD), mid(r))); prominent(SPREAD, r); label(isSlides() ? L"Put on the slides" : L"Put on the pages", fUiBold.Get(), r, ink(T.onFill)); }
+    x -= 124; pill(SPREAD_NOT, isSlides() ? L"Only this slide" : L"Only this page", x, cy, 116); leading(L"This fits " + std::to_wstring(parts.size()) + L" " + units(), D2D1::RectF(PAD, cy - 14, x - 8, cy + 14), fg(1));
+    label((E.offer.sure ? std::wstring(L"Look it over, then press Enter.") : std::wstring(L"My best guess, so look it over. Then press Enter.")) + (over ? L" It replaces the notes of " + std::to_wstring(over) + L" " + (over == 1 ? unit() : units()) + L"." : L"") + L" Esc cancels", fUi.Get(), D2D1::RectF(PAD, y + 34, w - PAD, y + 60), fg(.86f));
     const float row = 27, from = y + 64; const int fit = std::max(1, (int)((bottom - from - 4) / row)), n = (int)parts.size(), shown = n > fit ? fit - 1 : n; dc->PushAxisAlignedClip(D2D1::RectF(0, from - 2, w, bottom), D2D1_ANTIALIAS_MODE_ALIASED);
-    for (int i = 0; i < shown; i++) { auto& p = parts[i]; Rise a(std::min(i, 8)); const float ry = from + i * row; auto r = D2D1::RectF(PAD - 6, ry, w - PAD + 6, ry + row - 3); dc->FillRoundedRectangle(round(r, 8), ground(.06f)); std::wstring t = p.text.substr(0, 260); for (auto& q : t) if (q == L'\n') q = L' '; std::wstring name = p.slide < (int)D.cards.size() ? nameOf(D.cards[p.slide]) : L""; const float nameW = std::min(230.f, (w - 2 * PAD) * .34f); leading(std::to_wstring(p.slide + 1) + L"   " + name, D2D1::RectF(PAD + 4, ry, PAD + nameW, ry + row - 4), acc()); label(t, fUi.Get(), D2D1::RectF(PAD + nameW + 10, ry, w - PAD - 4, ry + row - 4), fg(.92f)); }
+    for (int i = 0; i < shown; i++) { auto& p = parts[i]; Rise a(std::min(i, 8)); const float ry = from + i * row; auto r = D2D1::RectF(PAD - 6, ry, w - PAD + 6, ry + row - 3); dc->FillRoundedRectangle(round(r, 8), ground(.06f)); std::wstring t = p.text.substr(0, 260); for (auto& q : t) if (q == L'\n') q = L' '; std::wstring name = p.slide < (int)D.cards.size() ? nameOf(D.cards[p.slide]) : L""; const float nameW = isSlides() ? std::min(230.f, (w - 2 * PAD) * .34f) : 74.f; leading(name.empty() ? unitNo(p.slide + 1) : std::to_wstring(p.slide + 1) + L"   " + name, D2D1::RectF(PAD + 4, ry, PAD + nameW, ry + row - 4), acc()); label(t, fUi.Get(), D2D1::RectF(PAD + nameW + 10, ry, w - PAD - 4, ry + row - 4), fg(.92f)); }
     if (shown < n) label(L"and " + std::to_wstring(n - shown) + L" more", fUi.Get(), D2D1::RectF(PAD + 4, from + shown * row, w - PAD, from + shown * row + 24), fg(.84f)); dc->PopAxisAlignedClip();
 }
 static void drawEditor(float w, float top, float bottom) {
@@ -1922,17 +1999,17 @@ static void drawEditor(float w, float top, float bottom) {
     dc->PopAxisAlignedClip(); A.hits.push_back({EDIT, D2D1::RectF(8, top, w - 8, bottom)});
 }
 static std::wstring writeStatus() {
-    if (A.slides && D.cards.empty()) return L"Looking for your deck in PowerPoint"; if (!A.focus) return L"Click here to keep writing";
-    if (E.deck) return !onDisk(D.name) ? L"Save the deck in PowerPoint to keep these notes" : E.unsaved || stillWriting() ? L"Writing" : L"Saved here. Your deck stays unchanged";
+    if (A.slides && D.cards.empty()) return D.want.empty() ? D.doc.empty() ? L"Looking for your deck in PowerPoint" : L"Reading your file" : L"Waiting for your deck in PowerPoint"; if (!A.focus) return L"Click here to keep writing";
+    if (E.deck) return !onDisk(D.name) ? L"Save the deck in PowerPoint to keep these notes" : E.unsaved || stillWriting() ? L"Writing" : D.doc.empty() ? L"Saved here. Your deck stays unchanged" : L"Saved here. Your file stays unchanged";
     return E.unsaved || stillWriting() ? L"Writing" : E.edited ? L"Saved" : L"Esc or Done goes back to reading";
 }
-static std::wstring writeCount() { wchar_t b[64]; if (E.deck) swprintf(b, 64, L"%d of %d slides ready, %ls", E.ready, (int)D.cards.size(), clock(E.allWords / A.wpm * 60).c_str()); else if (E.count.points) swprintf(b, 64, L"%d point%ls, %d words", E.count.points, E.count.points == 1 ? L"" : L"s", E.count.words); else swprintf(b, 64, L"%d words, %ls to read", E.count.words, clock(E.count.words / A.wpm * 60).c_str()); return std::wstring(b).substr(0, 39); }
+static std::wstring writeCount() { wchar_t b[64]; if (E.deck) swprintf(b, 64, L"%d of %d %ls ready, %ls", E.ready, (int)D.cards.size(), units(), clock(E.allWords / A.wpm * 60).c_str()); else if (E.count.points) swprintf(b, 64, L"%d point%ls, %d words", E.count.points, E.count.points == 1 ? L"" : L"s", E.count.words); else swprintf(b, 64, L"%d words, %ls to read", E.count.words, clock(E.count.words / A.wpm * 60).c_str()); return std::wstring(b).substr(0, 39); }
 static bool E_deck() { return E.deck; } static bool E_unsaved() { return E.unsaved; }
 static int emptyLine() {      // for the tests: where on the screen the open slide says that it has no notes
     if (A.writing || !script || !A.slide || A.slide > (int)A.sections.size()) return 0; size_t p = A.text.find(NO_NOTES, A.sections[A.slide - 1].pos); if (p == std::wstring::npos) return 0; FLOAT px, py; DWRITE_HIT_TEST_METRICS m; if (FAILED(script->HitTestTextPosition((UINT32)p, FALSE, &px, &py, &m))) return 0;
     const float s = 96.f / A.dpi; POINT q{(LONG)((A.textX + px + 40 + X0()) / s), (LONG)((A.textY - A.scroll + py + m.height / 2) / s)}; ClientToScreen(A.h, &q); return MAKELONG(q.x, q.y);
 }
-static int editorState(int what) { return what == 44 ? emptyLine() : what == 8 ? (int)A.writing | A.focus << 1 | E.deck << 2 | (int)(E.unsaved || stillWriting()) << 3 : what == 40 ? E.slide : what == 41 ? E.ready : what == 42 ? (int)E.offer.parts.size() | (int)E.offer.sure << 16 : what == 43 ? (int)D.pics.size() : what == 9 ? (int)E.text.size() : what == 10 ? (int)E.caret : what == 11 ? A.points | A.byPoint << 16 : what == 12 ? pointNow() : what == 13 ? (int)(hi() - lo()) : what == 14 ? V.f.at : what == 15 ? V.f.hits : what == 16 ? (int)speaking | (int)listening << 1 | byWords() << 2 | A.playing << 3 : what == 17 ? wordAtTop() : what == 18 ? (int)(-10 * micLevel) : what == 19 ? (micOn() ? (int)micSays().v | micSays().other << 4 | A.meter << 5 | A.voice << 6 : -1) : what == 20 ? (int)(-10 * meter.voiceLevel()) : what == 21 ? [] { std::lock_guard<std::mutex> l(micLock); return (int)mics.all.size() | (mics.use + 1) << 8 | (mics.call + 1) << 16; }() : what == 22 ? (int)(1000 * meter.bar(0)) : what == 23 ? meter.peak() : what == 24 ? (int)glass::error : what == 25 ? (int)motion::moving : what == 26 ? (int)frost : what == 27 ? (int)(100 * motion::all[TIP_].x) : what == 28 ? (int)A.size : what == 29 ? (int)std::lround(100 * A.glass) : what == 30 ? (int)(100 * clear_) : what == 31 ? [] { BOOL in, tr; DWRITE_HIT_TEST_METRICS q; return script && SUCCEEDED(script->HitTestPoint(0, A.target + 1, &tr, &in, &q)) ? (int)q.textPosition : -1; }() : 0; }
+static int editorState(int what) { return what == 44 ? emptyLine() : what == 8 ? (int)A.writing | A.focus << 1 | E.deck << 2 | (int)(E.unsaved || stillWriting()) << 3 : what == 40 ? E.slide : what == 41 ? E.ready : what == 42 ? (int)E.offer.parts.size() | (int)E.offer.sure << 16 : what == 43 ? (int)D.pics.size() : what == 45 ? (int)D.cards.size() | (int)!D.doc.empty() << 16 | (int)D.exact << 17 | (int)!D.want.empty() << 18 | (int)choosing << 19 : what == 9 ? (int)E.text.size() : what == 10 ? (int)E.caret : what == 11 ? A.points | A.byPoint << 16 : what == 12 ? pointNow() : what == 13 ? (int)(hi() - lo()) : what == 14 ? V.f.at : what == 15 ? V.f.hits : what == 16 ? (int)speaking | (int)listening << 1 | byWords() << 2 | A.playing << 3 : what == 17 ? wordAtTop() : what == 18 ? (int)(-10 * micLevel) : what == 19 ? (micOn() ? (int)micSays().v | micSays().other << 4 | A.meter << 5 | A.voice << 6 : -1) : what == 20 ? (int)(-10 * meter.voiceLevel()) : what == 21 ? [] { std::lock_guard<std::mutex> l(micLock); return (int)mics.all.size() | (mics.use + 1) << 8 | (mics.call + 1) << 16; }() : what == 22 ? (int)(1000 * meter.bar(0)) : what == 23 ? meter.peak() : what == 24 ? (int)glass::error : what == 25 ? (int)motion::moving : what == 26 ? (int)frost : what == 27 ? (int)(100 * motion::all[TIP_].x) : what == 28 ? (int)A.size : what == 29 ? (int)std::lround(100 * A.glass) : what == 30 ? (int)(100 * clear_) : what == 31 ? [] { BOOL in, tr; DWRITE_HIT_TEST_METRICS q; return script && SUCCEEDED(script->HitTestPoint(0, A.target + 1, &tr, &in, &q)) ? (int)q.textPosition : -1; }() : 0; }
 static int editorChar(UINT i) { const std::wstring& t = A.writing ? E.text : A.raw; return i < t.size() ? t[i] : 0; }
 
 static bool localReadKey(WPARAM k) {
@@ -2011,11 +2088,11 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONUP: { if (A.press == DRAG || sides(A.press)) proc(h, WM_MOUSEMOVE, MK_LBUTTON, lp); Id p = A.press; A.press = NONE; A.used = true; ReleaseCapture(); if (p == hitTest(x, y)) { if (p == BODY) goTo(x, y); else act(p); } if (p == DRAG) rescue(); if (p == DRAG || p == SLIDER || p == SLIDER2 || sides(p)) save(); A.dirty = true; return 0; }
     case WM_MOUSEWHEEL: if (!A.writing && (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL)) { nudgeSize(GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 2.f : -2.f); save(); return 0; } if (A.writing && E.deck) { POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ScreenToClient(h, &p); if (p.y * s < headTop()) { E.strip = std::clamp(E.strip + (GET_WHEEL_DELTA_WPARAM(wp) > 0 ? -1 : 1), 0, std::max(0, (int)D.cards.size() - slotsFit())); A.dirty = true; return 0; } } if (A.writing) { scrollText(-GET_WHEEL_DELTA_WPARAM(wp) / 120.f * 80); return 0; } { POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; ScreenToClient(h, &p); Id over = hitTest(p.x * s - X0(), p.y * s); if (A.panel == OPENFILE && over >= FILE0) { A.fileTop -= GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1; A.dirty = true; return 0; } if (A.panel == MIC && over >= MIC0 && over <= MIC9) { A.micTop -= GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1; A.dirty = true; return 0; } } scrollBy(-GET_WHEEL_DELTA_WPARAM(wp) / 120.f * A.size * 1.42f * 1.5f); return 0;
     case WM_HOTKEY: if (wp == 14) { if (A.writing && !A.focus) { takeFocus(); return 0; } if (A.hidden) setHidden(false); if (A.locked) setLock(false); beginWrite(); return 0; } finishWrite(); switch (wp) { case 1: play(); break; case 2: if (A.byPoint) step(-1); else scrollBy(-A.size * 1.42f); break; case 3: if (A.byPoint) step(1); else scrollBy(A.size * 1.42f); break; case 4: setLock(!A.locked); break; case 5: setHidden(!A.hidden); break; case 6: reset(); break; case 7: nudgeSize(2); break; case 8: nudgeSize(-2); break; case 9: jump(1); break; case 10: jump(-1); break; case 11: snap(); break; case 12: setVoice(!A.voice); break; case 13: setSlides(!A.slides); break; case 15: if (A.voice && A.meter) act(MICOFF); else { setMeter(!A.meter); toast(A.meter ? L"Listening to your microphone" : L"Microphone off"); } break; } return 0;
-    case WM_DROPFILES: { wchar_t p[MAX_PATH]; if (DragQueryFileW((HDROP)wp, 0, p, MAX_PATH)) { finishWrite(); if (!isDocument(p) && !isDeck(p)) remember(A.slides ? A.ownRaw : A.raw); openPath(p); } DragFinish((HDROP)wp); return 0; }
+    case WM_DROPFILES: { std::wstring p(DragQueryFileW((HDROP)wp, 0, nullptr, 0) + 1, 0); p.resize(DragQueryFileW((HDROP)wp, 0, &p[0], (UINT)p.size())); if (!p.empty()) showFile(p); DragFinish((HDROP)wp); return 0; }
     case WM_TIMER:
         if (wp == 7) { draw(); return 0; } if (wp == 1) checkCapture(); if (wp == 3) { KillTimer(h, 3); stayOnTop(); } if (wp == 4 || wp == 6) { KillTimer(h, wp); A.dirty = true; } if (wp == 5) { KillTimer(h, 5); if (!A.hidden) setHidden(true); }
         if (wp == 2) {
-            checkDisplays(); stayOnTop(); if (A.panel == SCRIPT || (A.writing && !A.slides)) if (bool open = FindWindowW(L"PPTFrameClass", nullptr) || FindWindowW(L"screenClass", nullptr); open != A.deckOpen) { A.deckOpen = open; A.dirty = true; }
+            checkDisplays(); stayOnTop(); if (A.panel == WAITING) A.dirty = true; if (A.panel == SCRIPT || (A.writing && !A.slides)) if (bool open = FindWindowW(L"PPTFrameClass", nullptr) || FindWindowW(L"screenClass", nullptr); open != A.deckOpen) { A.deckOpen = open; A.dirty = true; }
             if (A.gfxFailCount > 0 && A.gfxFailCount < 5 && GetTickCount64() - A.lastGfxRetry >= 1500) {
                 recoverGraphics();
             }
@@ -2028,6 +2105,8 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_APP + 10: onDeck((Deck*)lp); return 0;
     case WM_APP + 23: { auto s = (watch::Seen*)lp; if ((int)wp == watchRun) onSigns(*s); delete s; return 0; }
     case WM_APP + 24: if (!A.test) break; if (wp) { watch::Seen s; for (unsigned b = 1; b < 64; b *= 2) if (lp & b) s.add((watch::Sign)b, std::to_wstring(wp)); onSigns(s); } return (int)A.open | (GetTickCount64() < A.armed) << 1 | (int)A.gone << 2 | A.shield << 4;      // for the tests
+    case WM_APP + 25: onPicked((files::Picked*)lp); return 0;
+    case WM_APP + 26: if (!D.want.empty()) { const std::wstring p = D.want; showPages(p, false); } toast(L"No app could open that file. You can still write for it here"); return 0;
     case WM_APP + 22: onLook((Look*)lp); return 0;
     case WM_APP + 14: { auto h = (voice::Heard*)lp; if (LOWORD(wp) == (WORD)micRun && HIWORD(wp) == (WORD)scriptRun) onHeard(*h); delete h; return 0; }
     case WM_APP + 16: if (A.open) { if (IsIconic(h)) ShowWindow(h, SW_RESTORE); SetForegroundWindow(h); } if (A.hidden) setHidden(false); if (A.locked) setLock(false); checkDisplays(); toast(L"VeilPrompter is already open"); return 0;
@@ -2157,7 +2236,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
     protect(); A.dpi = GetDpiForWindow(A.h); if (!initGraphics()) return 2; motion::readSettings(); glass::start(A.h, compat::queryOsBuild().build); if (FAILED(glass::error)) A.log.record("warning", "graphics", "Frosted glass is not available", 0, glass::error); checkDisplays(); rescue(); std::wstring t;
     if (file.empty()) { wchar_t p[MAX_PATH]; GetPrivateProfileStringW(L"hud", L"file", L"", p, MAX_PATH, ini.c_str()); file = p; }
     if (file.empty() || !openPath(file)) { if (readFile(dataDir() + L"\\script.txt", t, nullptr) && !t.empty() && t.rfind(L"# Welcome\nThis window is on your screen", 0)) setScript(t); else setScript(SAMPLE); }      // the second: the welcome text of older versions
-    if (!isDocument(file)) { A.toast.clear(); A.toastEnd = 0; } DragAcceptFiles(A.h, TRUE); registerKeys(); if (sample) A.panel = SCRIPT; draw();
+    if (!isDocument(file)) { A.toast.clear(); A.toastEnd = 0; } DragAcceptFiles(A.h, TRUE); registerKeys(); if (sample) { A.panel = SCRIPT; findDocs(false); } draw();
     ShowWindow(A.h, A.mode == compat::MODE_STANDARD_WIN ? SW_SHOW : SW_SHOWNOACTIVATE);
     if (!exportDiagPath.empty()) {
         syncDiagSnapshot();

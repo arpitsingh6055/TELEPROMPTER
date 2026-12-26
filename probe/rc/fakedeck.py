@@ -5,6 +5,7 @@ import winreg
 
 sys.coinit_flags = 0      # any thread may be asked
 import pythoncom
+import win32gui
 from PIL import Image, ImageDraw, ImageFont
 from win32com.server.util import wrap
 
@@ -75,5 +76,10 @@ with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Classes\PowerPoint.Ap
     winreg.SetValueEx(k, None, 0, winreg.REG_SZ, CLSID)
 kept = pythoncom.RegisterActiveObject(app, CLSID, 0)
 print("ready", flush=True)
+k = win32gui.WNDCLASS()      # the app looks for its window before it offers to use the open deck
+k.lpszClassName = "PPTFrameClass"
+k.lpfnWndProc = {}
+win32gui.CreateWindow(win32gui.RegisterClass(k), "", 0, 0, 0, 0, 0, 0, 0, 0, None)
 while True:
-    time.sleep(1)
+    win32gui.PumpWaitingMessages()
+    time.sleep(.02)
