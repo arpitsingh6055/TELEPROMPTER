@@ -880,7 +880,8 @@ static void onLook(Look* l) {
     } delete l;
 }
 static void addPages(int n) { n = std::min(n, 250); while ((int)D.cards.size() < n) D.cards.push_back({(int)D.cards.size() + 1, L"", L"", L"", L""}); }
-static bool isWanted(const std::wstring& name) {      // a deck in the cloud has an address, where a space is %20
+static bool isWanted(const std::wstring& name) {      // a deck in the cloud has an address, where a space is %20. On this PC the folder counts too: two decks can have the same name
+    if (name.size() > 2 && D.want.size() > 2 && name[1] == L':' && D.want[1] == L':') { auto whole = [](const std::wstring& p) { wchar_t b[2048]; DWORD n = GetLongPathNameW(p.c_str(), b, 2048); return n && n < 2048 ? std::wstring(b, n) : p; }; return !_wcsicmp(whole(name).c_str(), whole(D.want).c_str()); }
     std::wstring a = leaf(name), t; for (size_t i = 0; i < a.size(); i++) if (a[i] == L'%' && i + 2 < a.size() && iswxdigit(a[i + 1]) && iswxdigit(a[i + 2])) { t += (wchar_t)wcstol(a.substr(i + 1, 2).c_str(), nullptr, 16); i += 2; } else t += a[i]; const std::wstring w = leaf(D.want); return !_wcsicmp(a.c_str(), w.c_str()) || !_wcsicmp(t.c_str(), w.c_str());
 }
 static void onDeck(Deck* d) {
@@ -896,9 +897,9 @@ static void onDeck(Deck* d) {
             if (saved) saveMine(); else { loadMine(d->cards); D.pics.clear(); if (auto u = unsavedDecks.find(D.name); u != unsavedDecks.end() && u->second.first == d->from) D.mine = u->second.second; D.seek = D.mine.empty() && D.doc.empty(); } }
         else if (!onDisk(D.name) && D.from && d->from && D.from != d->from) { undoOf(D.name, L""); D.mine.clear(); D.pics.clear(); }      // PowerPoint was started again and calls another new deck Presentation1
         D.from = d->from;      // a new deck that has just been saved keeps its points
-        if (same) for (auto& c : d->cards) if (int i = slideOf(c.id)) { c.first = D.cards[i - 1].first; c.body = D.cards[i - 1].body; } const int open = A.slide && A.slide <= (int)D.cards.size() ? D.cards[A.slide - 1].id : 0; D.cards = std::move(d->cards); if (!D.doc.empty()) { D.base = (int)D.cards.size(); D.exact = d->exact; int most = 0; for (auto& m : D.mine) if (!tidy(m.second).empty() && (!isSlides() || m.first < 256)) most = std::max(most, m.first); addPages(most); } if (D.adopted || (same && !D.mine.empty())) { D.adopted = false; saveMine(); } refreshDeck(); A.slide = 0;
+        if (same) for (auto& c : d->cards) if (int i = slideOf(c.id)) { c.first = D.cards[i - 1].first; c.body = D.cards[i - 1].body; } const int open = A.slide && A.slide <= (int)D.cards.size() ? D.cards[A.slide - 1].id : 0; D.cards = std::move(d->cards); if (!D.doc.empty()) { D.base = (int)D.cards.size(); D.exact = d->exact; int most = 0; for (auto& m : D.mine) if (!tidy(m.second).empty() && (!isSlides() || m.first < 256)) most = std::max(most, m.first); addPages(most); } const bool older = D.adopted; if (D.adopted || (same && !D.mine.empty())) { D.adopted = false; saveMine(); } refreshDeck(); A.slide = 0;
         if (D.picked) {
-            D.picked = false; if (A.panel == SCRIPT || (A.panel == OPENFILE && A.decks)) A.panel = NONE; int k = readySlides(), n = (int)D.cards.size(); start = !D.live && !A.writing && (D.chosen ? D.mine.empty() && k < n : !k); if (!start) toast(!D.doc.empty() ? L"Your points for " + leaf(D.name) + L" are back. Press play when you are ready" : k == n ? L"Reading the notes of " + leaf(D.name) + L". They follow your slides" : std::to_wstring(k) + L" of " + std::to_wstring(n) + L" slides have notes. Press Write to add the others"); }
+            D.picked = false; if (A.panel == SCRIPT || (A.panel == OPENFILE && A.decks)) A.panel = NONE; int k = readySlides(), n = (int)D.cards.size(); start = !D.live && !A.writing && (D.chosen ? D.mine.empty() && k < n : !k); if (!start) toast(!D.doc.empty() && older ? std::wstring(L"These points are from an earlier file with this name. Press Write to change them") : !D.doc.empty() ? L"Your points for " + leaf(D.name) + L" are back. Press play when you are ready" : k == n ? L"Reading the notes of " + leaf(D.name) + L". They follow your slides" : std::to_wstring(k) + L" of " + std::to_wstring(n) + L" slides have notes. Press Write to add the others"); }
         if (A.writing) { if (!slideWasReloaded()) { seedDeck(d->slide); A.slide = d->slide; } else if (d->slide && open && slideOf(open) == d->slide) A.slide = d->slide; }      // the same slide is open there: the caret stays where it is
     }
     if (A.writing && d->slide && d->slide != A.slide && d->slide <= (int)D.cards.size() && !A.focus) { commit(); seedDeck(d->slide); }      // choosing a slide in PowerPoint moves the editor to it
@@ -907,7 +908,7 @@ static void onDeck(Deck* d) {
     if (!d->found && !D.asked && A.panel == SCRIPT) { D.asked = true; A.panel = OPENFILE; findDocs(true); A.toastEnd = 0; }      // no deck is open: offer the newest ones
     A.dirty = true; delete d;
 }
-static void openInApp(const std::wstring& p) { std::thread([](std::wstring p, HWND h) { bool ok = false; if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE))) { ok = files::open(p); CoUninitialize(); } if (!ok) PostMessageW(h, WM_APP + 26, 0, 0); }, p, A.h).detach(); }
+static void openInApp(const std::wstring& p) { std::thread([](std::wstring p, HWND h, int run) { bool ok = false; if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE))) { ok = files::open(p); CoUninitialize(); } if (!ok) PostMessageW(h, WM_APP + 26, run, 0); }, p, A.h, deckRun.load()).detach(); }
 static void beginFile(const std::wstring& p) {      // the slides or pages of this file come next. The script of this app is kept aside
     ++docRun; ++deckRun; if (!A.slides) { A.ownRaw = A.raw; A.ownPath = A.path; A.path.clear(); } A.slides = true; A.slide = 0; if (!D.name.empty() && !onDisk(D.name) && !D.mine.empty()) unsavedDecks[D.name] = {D.from, D.mine};
     D = {}; D.asked = D.picked = D.chosen = true; D.name.clear(); goSlide = 0; nearSlide = 1; (void)p;
@@ -2106,7 +2107,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_APP + 23: { auto s = (watch::Seen*)lp; if ((int)wp == watchRun) onSigns(*s); delete s; return 0; }
     case WM_APP + 24: if (!A.test) break; if (wp) { watch::Seen s; for (unsigned b = 1; b < 64; b *= 2) if (lp & b) s.add((watch::Sign)b, std::to_wstring(wp)); onSigns(s); } return (int)A.open | (GetTickCount64() < A.armed) << 1 | (int)A.gone << 2 | A.shield << 4;      // for the tests
     case WM_APP + 25: onPicked((files::Picked*)lp); return 0;
-    case WM_APP + 26: if (!D.want.empty()) { const std::wstring p = D.want; showPages(p, false); } toast(L"No app could open that file. You can still write for it here"); return 0;
+    case WM_APP + 26: if ((int)wp != deckRun || !A.slides) return 0; if (!D.want.empty()) { const std::wstring p = D.want; showPages(p, false); } toast(L"No app could open that file. You can still write for it here"); return 0;
     case WM_APP + 22: onLook((Look*)lp); return 0;
     case WM_APP + 14: { auto h = (voice::Heard*)lp; if (LOWORD(wp) == (WORD)micRun && HIWORD(wp) == (WORD)scriptRun) onHeard(*h); delete h; return 0; }
     case WM_APP + 16: if (A.open) { if (IsIconic(h)) ShowWindow(h, SW_RESTORE); SetForegroundWindow(h); } if (A.hidden) setHidden(false); if (A.locked) setLock(false); checkDisplays(); toast(L"VeilPrompter is already open"); return 0;
