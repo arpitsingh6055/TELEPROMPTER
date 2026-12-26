@@ -44,7 +44,7 @@ constexpr DWORD OUT_OF_CAPTURE = 0x11;   // WDA_EXCLUDEFROMCAPTURE
 constexpr wchar_t MARK[] = L"files.covered";   // on the windows that were covered here, so that no others are uncovered
 
 inline bool ours(HWND h) {   // a top-level window of this process that is not one of the app's own
-    if (!h || (GetWindowLongPtrW(h, GWL_STYLE) & WS_CHILD)) return false;
+    if (!h || ((GetWindowLongPtrW(h, GWL_STYLE) & WS_CHILD) && GetAncestor(h, GA_PARENT) != GetDesktopWindow())) return false;   // the list of a drop-down is a child of the desktop
     DWORD pid = 0, tid = GetWindowThreadProcessId(h, &pid);
     return pid == GetCurrentProcessId() && tid != ownerThread;
 }

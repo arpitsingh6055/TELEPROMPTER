@@ -1093,6 +1093,7 @@ static void fitLength() {
 }
 static void slideTo(int row, float x) { Slide s = sliderAt(row); if (!s.v) return; auto t = track(row); float f = std::clamp((x - t.left) / (t.right - t.left), 0.f, 1.f); *s.v = s.lo + f * (s.hi - s.lo); if (s.v != &A.alpha && s.v != &A.glass) *s.v = std::round(*s.v); if (A.panel == FONT) buildLayout(); if (s.v == &A.length) fitLength(); A.dirty = true; }
 static void nudgeSize(float d) { A.size = std::clamp(A.size + d, TEXT_MIN, TEXT_MAX); buildLayout(); wchar_t b[32]; swprintf(b, 32, L"Text size %d", (int)A.size); toast(b); }
+static std::wstring keyNews;      // a shortcut that another app has. Said under Settings: whoever has just started the app has other things to read
 static const int SPIN_KEY = 12;      // the turn of the restart arrow
 static void writeAct(Id id);
 static void act(Id id) {
@@ -1104,7 +1105,7 @@ static void act(Id id) {
     switch (id) {
     case RESET: motion::set(SPIN_KEY, 0); reset(); break; case THUMB0: case THUMB0 + 1: case THUMB0 + 2: case THUMB0 + 3: case THUMB4: if (size_t i = A.thumbTop + id - THUMB0; i < chapters.size()) { A.target = posY(A.sections[chapters[i].second].pos); A.dirty = true; } break; case PREV: skip(-1); break; case NEXT: skip(1); break; case PAPER4: A.paperId = 4; save(); break; case ZOOM: if (A.open) { ShowWindow(A.h, IsZoomed(A.h) ? SW_RESTORE : SW_MAXIMIZE); break; } setMode(A.mode == compat::MODE_COMPACT_BAR ? (compat::PresentationMode)std::clamp(A.modeBefore == compat::MODE_COMPACT_BAR ? 0 : A.modeBefore, 0, 2) : compat::MODE_COMPACT_BAR); break; case PLAY: play(); break; case PASTE: paste(); break; case SNAP: snap(); break; case LOCK: setLock(true); break; case HIDE: if (A.open) { ShowWindow(A.h, SW_MINIMIZE); break; } if (A.hideTold || !A.globalHotkeys) { setHidden(true); break; } A.hideTold = true; save(); toast(L"Hiding. Ctrl+Alt+H brings it back"); SetTimer(A.h, 5, 1800, nullptr); break;      // the first time, say how to get it back before it is gone
     case OPENFILE: chooseFile(); break; case UNAIDED: if (!D.want.empty()) { const std::wstring p = D.want; showPages(p, false); } break;
-    case CLOSE: DestroyWindow(A.h); break; case FONT: case OPACITY: case SPEED: case SCRIPT: case SETTINGS: A.panel = A.panel == id || (id == SCRIPT && A.panel == OPENFILE) ? NONE : id; if (A.panel == SCRIPT) findDocs(false); break;
+    case CLOSE: DestroyWindow(A.h); break; case FONT: case OPACITY: case SPEED: case SCRIPT: case SETTINGS: A.panel = A.panel == id || (id == SCRIPT && A.panel == OPENFILE) ? NONE : id; if (A.panel == SCRIPT) findDocs(false); if (A.panel == SETTINGS && !keyNews.empty()) toast(keyNews); break;
     case LEFT_: case CENTER_: case RIGHT_: A.align = id - LEFT_; buildLayout(); A.log.record("info", "config", "Text alignment changed"); break;
     case SMALLER: case BIGGER: nudgeSize(id == BIGGER ? 2.f : -2.f); break;
     case SLOWER: case FASTER: A.wpm = std::clamp(A.wpm + (id == FASTER ? 5.f : -5.f), WPM_MIN, WPM_MAX); A.length = 0; break;
@@ -1721,7 +1722,7 @@ static void registerKeys(bool typing, int also) {      // while you type, only h
     if (bad) A.log.record("warning", "hotkeys", "One or more global Ctrl+Alt hotkeys could not be registered; local keys & UI buttons remain active", lastErr);
     if (bad && !told) {
         told = true;
-        toast(lastErr == ERROR_ACCESS_DENIED ? L"Windows blocks Ctrl+Alt shortcuts on this PC. Use the buttons"
+        keyNews = (lastErr == ERROR_ACCESS_DENIED ? L"Windows blocks Ctrl+Alt shortcuts on this PC. Use the buttons"
             : bad == 1 ? L"Another app already uses Ctrl+Alt+" + which : std::to_wstring(bad) + L" shortcuts are used by other apps. The buttons work");
     }
     syncDiagSnapshot();
@@ -1934,7 +1935,7 @@ static void writeAct(Id id) {
     case TALK: case REPORT: if (replace(0, (UINT32)E.text.size(), id == TALK ? OUTLINE_TALK : OUTLINE_REPORT)) { E.caret = E.anchor = 0; E.scroll = 0; nextBlank(false); toast(L"Type over the coloured text. Tab goes to the next one"); } break;
     case DECK: commit(); if (!A.slides) { setSlides(true); if (!FindWindowW(L"PPTFrameClass", nullptr) && !FindWindowW(L"screenClass", nullptr)) { finishWrite(); setSlides(true); A.panel = SCRIPT; } } break;
     case READFILE: { const std::wstring p = D.doc; finishWrite(); openDocument(p); break; }
-    case SLIDE_PREV: case SLIDE_NEXT: if (id == SLIDE_NEXT && E.slide == (int)D.cards.size() && canAdd() && E.count.words) { commit(); addPages(E.slide + 1); } if (int to = E.slide + (id == SLIDE_NEXT ? 1 : -1); E.deck && to > 0 && to <= (int)D.cards.size()) { commit(); openSlide(to, true); } break;
+    case SLIDE_PREV: case SLIDE_NEXT: if (id == SLIDE_NEXT && E.slide == (int)D.cards.size() && canAdd() && E.count.words) { commit(); addPages(E.slide + 1); } else if (id == SLIDE_NEXT && E.slide == (int)D.cards.size() && canAdd()) toast(L"Write something on this page first"); if (int to = E.slide + (id == SLIDE_NEXT ? 1 : -1); E.deck && to > 0 && to <= (int)D.cards.size()) { commit(); openSlide(to, true); } break;
     case SLIDE_WORDS: if (int i = slideOf(E.id)) replace(0, (UINT32)E.text.size(), D.cards[i - 1].body); break;
     case SLIDE_BACK: if (int i = slideOf(E.id)) replace(0, (UINT32)E.text.size(), D.cards[i - 1].notes); break;
     case SLIDE_SCRIPT: { std::wstring own; for (auto c : A.ownRaw) if (c != L'\r') own += c; if (!offer(own, true)) toast(L"Your script is too short to share out"); break; }
@@ -1973,7 +1974,7 @@ static void drawSlides(float w) {      // the strip with all slides, and the nam
     leading(name.empty() ? unitNo(E.slide) : std::to_wstring(E.slide) + L"   " + name, D2D1::RectF(PAD, cy - 14, x - 8, cy + 14), acc());
 }
 static void drawBlank(float w, float bottom) {      // an empty slide says what to do, and offers what is already there
-    auto& c = D.cards[E.slide - 1]; const float y = writeTop(); label(std::wstring(L"What do you want to say on this ") + unit() + L"?", fUi.Get(), D2D1::RectF(PAD + 8, y, w - PAD, y + 26), fg(.80f));
+    auto& c = D.cards[E.slide - 1]; const float y = writeTop(); label(std::wstring(L"Type here what you want to say on this ") + unit() + L", or paste it", fUi.Get(), D2D1::RectF(PAD + 8, y, w - PAD, y + 26), fg(.80f));
     struct Way { Id id; int art; const wchar_t *a, *b; }; std::vector<Way> v; if (!c.notes.empty()) v.push_back({SLIDE_BACK, DECK_ART, L"PowerPoint's notes", L"Bring them back"}); if (!c.body.empty()) v.push_back({SLIDE_WORDS, PENCIL_ART, L"Words on the slide", L"As points to start from"}); v.push_back({PASTE, CLIP_ART, L"Paste", isSlides() ? L"One slide or the whole talk" : L"One page or the whole talk"}); if (E.share) v.push_back({SLIDE_SCRIPT, PAGE_ART, L"My script", isSlides() ? L"Share it out over the slides" : L"Share it out over the pages"}); if (isDocument(D.doc) && !E.ready) v.push_back({READFILE, PAGE_ART, L"Read the file itself", L"Its text becomes your script"}); if (v.size() > 3) v.resize(3);
     if (bottom < y + 30 + CARD) return; const float each = std::min(230.f, (w - 2 * PAD - 16) / 3); float x = PAD; int i = 0; for (auto& q : v) { card(q.id, q.art, q.a, q.b, x, y + 32, each, false, i++); x += each + 8; }
 }
@@ -2001,7 +2002,7 @@ static void drawEditor(float w, float top, float bottom) {
 }
 static std::wstring writeStatus() {
     if (A.slides && D.cards.empty()) return D.want.empty() ? D.doc.empty() ? L"Looking for your deck in PowerPoint" : L"Reading your file" : L"Waiting for your deck in PowerPoint"; if (!A.focus) return L"Click here to keep writing";
-    if (E.deck) return !onDisk(D.name) ? L"Save the deck in PowerPoint to keep these notes" : E.unsaved || stillWriting() ? L"Writing" : D.doc.empty() ? L"Saved here. Your deck stays unchanged" : L"Saved here. Your file stays unchanged";
+    if (E.deck) { const bool any = E.edited || E.ready; return !onDisk(D.name) ? L"Save the deck in PowerPoint to keep these notes" : E.unsaved || stillWriting() ? L"Writing" : D.doc.empty() ? any ? L"Saved here. Your deck stays unchanged" : L"Your deck stays unchanged" : any ? L"Saved here. Your file stays unchanged" : L"Your file stays unchanged"; }
     return E.unsaved || stillWriting() ? L"Writing" : E.edited ? L"Saved" : L"Esc or Done goes back to reading";
 }
 static std::wstring writeCount() { wchar_t b[64]; if (E.deck) swprintf(b, 64, L"%d of %d %ls ready, %ls", E.ready, (int)D.cards.size(), units(), clock(E.allWords / A.wpm * 60).c_str()); else if (E.count.points) swprintf(b, 64, L"%d point%ls, %d words", E.count.points, E.count.points == 1 ? L"" : L"s", E.count.words); else swprintf(b, 64, L"%d words, %ls to read", E.count.words, clock(E.count.words / A.wpm * 60).c_str()); return std::wstring(b).substr(0, 39); }
