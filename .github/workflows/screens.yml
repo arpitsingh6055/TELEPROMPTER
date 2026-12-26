@@ -4,6 +4,9 @@ on:
   push:
     paths: ["app/**", "probe/rc/screens.py", "probe/rc/fakedeck.py", ".github/workflows/screens.yml"]
   workflow_dispatch:
+concurrency:      # a newer push to the same branch makes the older run pointless
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_name != github.event.repository.default_branch }}
 permissions:
   contents: read
 jobs:
