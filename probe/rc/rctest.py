@@ -716,6 +716,7 @@ def kept(exe):
     check(a, "pasting over everything in the editor keeps the old text too", until(lambda: len(files()) == 4 and any("ello there" in t.lower() for t in files()), 5), f"{len(files())} files")
     keys(17, ord("Z"))
     until(lambda: hud.ask(LENGTH) == 11, 3)
+    keys(35)      # undo selects what was selected, and a letter would take its place
     keys(ord("X"))
     hud.click(DONE)
     check(a, "undo goes back into the script it came from", until(lambda: len(files()) == 4 and "Something else altogether" in files() and words() == 2, 5), f"{len(files())} files, {words()} words")
@@ -739,6 +740,10 @@ def kept(exe):
         else:
             hud.click(SETTINGS); hud.click(KEYS)
         left, top, right, bottom = rect(hud.h)
+        if panel == LIBRARY and not hud.has(SCRIPT0):      # one row fits, and it is the script that is open: the wheel brings the next
+            x, y = [hud.send(2, NEW) >> k & 0xFFFF for k in (0, 16)]
+            u.PostMessageW(w.HWND(hud.h), 0x20A, (-120 & 0xFFFF) << 16, (y + u.GetDpiForWindow(hud.h) * 34 // 96) << 16 | x)
+            until(lambda: hud.has(SCRIPT0), 3)
         at = [hud.send(2, i) & 0xFFFFFFFF for i in ((NEW, SCRIPT0) if panel == LIBRARY else (KEYS,))]
         check(a, f"smallest window: {name} are on screen", hud.ask(49) == panel and all(p and left < (p & 0xFFFF) < right and top < (p >> 16) < bottom - 60 for p in at), at)
     hud.close()
