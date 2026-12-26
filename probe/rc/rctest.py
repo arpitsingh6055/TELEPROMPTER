@@ -648,6 +648,8 @@ def sizes(exe):
     l, t, r, b = rect(hud.h)
     drag(r - 4, (t + b) // 2, -260, 0); drag(l + 3, (t + b) // 2, 60, 0)
     check(a, "the line one is reading stays in place when the window gets narrower", 0 <= line - hud.ask(31) < 60, f"character {line}, then {hud.ask(31)}")
+    u.SetWindowPos(hud.h, None, 10, 130, u.GetDpiForWindow(hud.h) * 800 // 96, u.GetDpiForWindow(hud.h) * 360 // 96, 4)      # the control for the glass is there when there is room for it
+    time.sleep(.3)
     kept = rect(hud.h)
     size, glass = hud.ask(28), hud.ask(29)
     hud.click(PLAY)
@@ -679,7 +681,7 @@ def kept(exe):
     playing = lambda: hud.send(1) >> 4 & 1
     words = lambda: hud.send(4)
     def clip(t):
-        subprocess.run(["clip"], input=t.encode("utf-16"), check=True)
+        subprocess.run(["clip"], input=t.encode("utf-16-le"), check=True)
     def listing(n):
         if hud.ask(49) == LIBRARY:
             hud.click(SCRIPT)

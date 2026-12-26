@@ -305,7 +305,7 @@ static void paste() {      // another program can hold the clipboard for seconds
     }, A.h).detach();
 }
 static void onPaste(bool open, std::wstring* p) {
-    std::wstring t = std::move(*p); delete p;
+    std::wstring t = std::move(*p); delete p; if (!t.empty() && t[0] == 0xFEFF) t.erase(0, 1);      // a mark for programs, not a letter
     if (!open) {
         DWORD err = pasteErr.load();
         A.log.record("warning", "clipboard", "OpenClipboard failed during paste", err);
@@ -997,7 +997,7 @@ static void jump(int dir) {
     for (auto& s : A.sections) { float y = posY(s.pos); if (dir > 0 && y > A.target + A.size * .6f) { best = y; break; } if (dir < 0 && y < A.target - 2) best = y; } A.target = best; A.dirty = true;
 }
 static void step(int dir) {      // to the next or previous point or heading
-    float best = dir > 0 ? A.layoutH : 0; for (auto p : A.stops) { float y = posY(p); if (dir > 0 && y > A.target + 2) { best = y; break; } if (dir < 0 && y < A.target - 2) best = y; } A.target = best; A.dirty = true;
+    float best = dir > 0 ? A.layoutH : 0; for (auto p : A.stops) { float y = posY(p); if (dir > 0 && y > A.target + A.size * .6f) { best = y; break; } if (dir < 0 && y < A.target - 2) best = y; } A.target = best; A.dirty = true;      // a heading at the top lies a little lower than the start: a press that only went there would seem to do nothing
 }
 static void readChapters() { if (chaptersRead || !script) return; chaptersRead = true; chapters.clear(); for (size_t i = 0; i < A.sections.size(); i++) if (!i || A.sections[i].pos != A.sections[i - 1].pos) chapters.push_back({posY(A.sections[i].pos) / A.layoutH, (int)i}); }
 static std::wstring chapterAt(float f) { readChapters(); std::wstring n; for (auto& c : chapters) if (c.first <= f + .001f && (size_t)c.second < A.sections.size()) n = A.sections[c.second].name; return n; }
@@ -1116,7 +1116,7 @@ static float footNow() { return A.locked || A.writing ? FOOT : A.stage ? DOCK_BI
 static float rowY(int i) { return panelTop() + ROW * i + ROW / 2; }
 static int panelRows() { return A.panel == FONT || A.panel == SPEED ? 3 : A.panel == OPACITY ? 3 : A.panel == SETTINGS ? 4 : 0; }
 static int startRows() { return A.open || A.decks || !docsReady ? 0 : std::clamp((int)((H() - footNow() - panelTop() - CARD - 88) / 30), 0, std::min(3, (int)docs.size())); }      // the files to go on with, where there is room
-static float panelEnd() { return A.panel == KEYS ? panelTop() + 34 + 4 * 27 + 4 : A.panel == WAITING ? panelTop() + 76 : A.panel == SCRIPT ? panelTop() + CARD + 46 + (startRows() ? 30.f * startRows() + 30 : 0) : panelTop() + 8 + ROW * panelRows(); }
+static float panelEnd() { return A.panel == KEYS ? panelTop() + 34 + 4 * 27 + 10 : A.panel == WAITING ? panelTop() + 76 : A.panel == SCRIPT ? panelTop() + CARD + 46 + (startRows() ? 30.f * startRows() + 30 : 0) : panelTop() + 8 + ROW * panelRows(); }
 static D2D1_RECT_F track(int row) { float cy = rowY(row); return D2D1::RectF(PAD + 108, cy - 2.5f, W() - PAD - 84, cy + 2.5f); }
 static void fitLength() {
     if (A.length < 1 || !A.words) return; if (A.byPoint) { wchar_t b[64]; swprintf(b, 64, L"%d points spread over %d min", A.points, (int)A.length); return toast(b); } float need = A.words / A.length; A.wpm = std::clamp(std::round(need), WPM_MIN, WPM_MAX); wchar_t b[96];
@@ -2279,7 +2279,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
     protect(); A.dpi = GetDpiForWindow(A.h); if (!initGraphics()) return 2; motion::readSettings(); glass::start(A.h, compat::queryOsBuild().build); if (FAILED(glass::error)) A.log.record("warning", "graphics", "Frosted glass is not available", 0, glass::error); checkDisplays(); rescue(); std::wstring t;
     const bool landing = file.empty() && (!A.test || GetEnvironmentVariableW(L"TELEPROMPTER_LANDING", nullptr, 0));      // every start begins with the file to show, also when there is a script from the last time: Play still goes on with that one
     if (file.empty()) { wchar_t p[MAX_PATH]; GetPrivateProfileStringW(L"hud", L"file", L"", p, MAX_PATH, ini.c_str()); file = p; }
-    if (file.empty() || !openPath(file)) { if (readFile(dataDir() + L"\\script.txt", t, nullptr) && !t.empty() && t.rfind(L"# Welcome\nThis window is on your screen", 0)) { setScript(t); library::recognize(); } else setScript(SAMPLE); }      // the second: the welcome text of older versions
+    if (file.empty() || !openPath(file)) { if (readFile(dataDir() + L"\\script.txt", t, nullptr) && !t.empty() && t.rfind(L"# Welcome\nThis window is on your screen", 0)) { setScript(t); library::recognize(); if (library::now.empty()) library::keep(A.raw, false); } else setScript(SAMPLE); }      // the second: the welcome text of older versions
     if (!isDocument(file)) { A.toast.clear(); A.toastEnd = 0; } DragAcceptFiles(A.h, TRUE); registerKeys(); if (sample || landing) { A.panel = SCRIPT; findDocs(false); library::find(); } draw();
     ShowWindow(A.h, A.mode == compat::MODE_STANDARD_WIN ? SW_SHOW : SW_SHOWNOACTIVATE);
     if (!exportDiagPath.empty()) {
