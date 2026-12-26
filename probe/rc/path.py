@@ -79,7 +79,7 @@ def pdf(path):
 
 
 def go(size="1040 640", paper=4, script="", pick=None, **more):
-    env = dict(TELEPROMPTER_NOMIC="1", TELEPROMPTER_NOSIGNS="1", **more)
+    env = dict(TELEPROMPTER_LANDING="1", TELEPROMPTER_NOMIC="1", TELEPROMPTER_NOSIGNS="1", **more)
     if pick:
         env["TELEPROMPTER_PICK"] = str(pick)
     return Hud(exe, "--listing", settings=f"rect=60 40 {size}\npaper={paper}\n", script=script, **env)
@@ -124,7 +124,7 @@ c(SCRIPT); time.sleep(.8); shot(hud, "7-file-panel"); check("the file is listed 
 
 # 2. It is kept
 hud = go(pick=review, script="My own words, from before."); c = hud.click
-c(SCRIPT); c(OPENFILE); wait("the points are back, ready to read", lambda: hud.ask(3) == 5 and not hud.ask(8) & 1); shot(hud, "8-back-again"); c(SCRIPT); c(SLIDES); time.sleep(.4); check("one press goes back to the own script", hud.send(4) == 5); hud.close()
+check("a later start begins with the file as well", hud.has(OPENFILE) and hud.has(FILE0)); shot(hud, "0-later-start"); c(OPENFILE); wait("the points are back, ready to read", lambda: hud.ask(3) == 5 and not hud.ask(8) & 1); shot(hud, "8-back-again"); c(SCRIPT); c(SLIDES); time.sleep(.4); check("one press goes back to the own script", hud.send(4) == 5); hud.close()
 
 # 3. A document with an unknown number of pages, dark
 hud = go(pick=letter, paper=0); c = hud.click
@@ -143,7 +143,7 @@ hud = go(pick=deck); c = hud.click
 c(OPENFILE); wait("it waits for the chosen deck, not for the one in front", lambda: state(hud)["waits"]); shot(hud, "11-waiting", .6); time.sleep(6); check("still waiting", state(hud)["waits"] and not write(hud)); shot(hud, "12-waiting-longer", .3)
 c(UNAIDED); wait("and one can go on without it", lambda: write(hud) and state(hud)["doc"]); hud.close()
 hud = go("800 480", script="My own words, from before."); c = hud.click
-c(SCRIPT); shot(hud, "13-middle-size"); c(SLIDES); wait("the open deck can be used as before", lambda: hud.ask(3) == 6 or state(hud)["pages"] == 6); hud.close()
+shot(hud, "13-middle-size"); c(SLIDES); wait("the open deck can be used as before", lambda: hud.ask(3) == 6 or state(hud)["pages"] == 6); hud.close()
 hud = go("700 308"); shot(hud, "14-low"); hud.close()
 fake.kill(); page.kill()
 log = (WORK / "opened.log").read_text() if (WORK / "opened.log").exists() else ""
