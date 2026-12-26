@@ -501,6 +501,7 @@ def ease(exe):
     keys(17, 18, ord("N"))
     time.sleep(1)
     check(a, "PowerPoint without an open deck: the list of decks is offered", until(lambda: hud.ask(2) >> 1 & 1 and not hud.has(SLIDES), 5) and affinity(hud.h) == 0x11)
+    hud.click(SCRIPT)      # closes the list of decks
     hud.click(SCRIPT)
     hud.click(SLIDES)
     check(a, "and that brings the own script back", not hud.ask(2) >> 1 & 1 and hud.send(4) == 300)
@@ -669,12 +670,106 @@ def sizes(exe):
     hud.close()
 
 
+def kept(exe):
+    """the library of scripts, the report after a run, and the list of shortcuts"""
+    a = "11 scripts and runs"
+    LIBRARY, KEYS, RUN, NEW, PACE, AGAIN, SCRIPT0, DROP0 = 200, 201, 202, 203, 204, 205, 206, 238
+    folder = DATA / "scripts"
+    files = lambda: {p.read_text(encoding="utf-8") for p in folder.glob("*.txt")}
+    playing = lambda: hud.send(1) >> 4 & 1
+    words = lambda: hud.send(4)
+    def clip(t):
+        subprocess.run(["clip"], input=t.encode("utf-16"), check=True)
+    def listing(n):
+        if hud.ask(49) == LIBRARY:
+            hud.click(SCRIPT)
+        hud.click(SCRIPT)
+        until(lambda: hud.has(LIBRARY), 5)
+        hud.click(LIBRARY)
+        return until(lambda: hud.ask(46) == n, 5)
+    first, second = "# First talk\n" + "alpha " * 40, "# Second talk\n" + "beta " * 25
+    hud = Hud(exe, settings="rect=100 60 900 520\n", script=first, TELEPROMPTER_NOMIC="1")
+    clip(second)
+    hud.click(SCRIPT)
+    hud.click(PASTE)
+    check(a, "a pasted script becomes the open one", until(lambda: words() == 25, 5), f"{words()} words")
+    hud.click(SCRIPT)
+    check(a, "the script before it is offered under My scripts", until(lambda: hud.has(LIBRARY), 5))
+    hud.click(SCRIPT)
+    check(a, "the library lists both, once each", listing(2), f"{hud.ask(46)} listed, {len(files())} files")
+    check(a, "the names are only in a window that captures leave out", affinity(hud.h) == 0x11)
+    hud.click(SCRIPT0 + 1)
+    check(a, "one press opens the older one again", until(lambda: words() == 40, 3) and hud.ask(49) == 0, f"{words()} words")
+    listing(2)
+    hud.click(NEW)
+    check(a, "New script opens an empty page and takes the keyboard", until(lambda: hud.ask(WRITING) & 3 == 3 and hud.ask(LENGTH) == 0, 3))
+    for c in "HELLO THERE":
+        keys(ord(c))
+    hud.click(DONE)
+    check(a, "what is written there is a third script, and the others are as they were", until(lambda: len(files()) == 3 and {first, second} <= files(), 5), f"{[t[:20] for t in files()]}")
+    hud.click(WRITE)
+    keys(17, ord("A"))
+    clip("Something else altogether")
+    keys(17, ord("V"))
+    check(a, "pasting over everything in the editor keeps the old text too", until(lambda: len(files()) == 4 and any("ello there" in t.lower() for t in files()), 5), f"{len(files())} files")
+    keys(17, ord("Z"))
+    until(lambda: hud.ask(LENGTH) == 11, 3)
+    keys(ord("X"))
+    hud.click(DONE)
+    check(a, "undo goes back into the script it came from", until(lambda: len(files()) == 4 and "Something else altogether" in files() and words() == 2, 5), f"{len(files())} files, {words()} words")
+    listing(4)
+    row = next((i for i in range(4) if hud.has(DROP0 + i)), None)
+    hud.click(DROP0 + row)
+    time.sleep(1)
+    early = len(files())
+    hud.click(DROP0 + row)
+    check(a, "deleting takes two presses", early == 4 and until(lambda: len(files()) == 3, 5), f"{early}, then {len(files())} files")
+    hud.close()
+    before = files()
+    hud = Hud(exe, settings=None, script=None, keep=True, TELEPROMPTER_NOMIC="1")
+    hud.click(OPACITY); hud.click(MIRROR); hud.click(MIRROR); hud.click(OPACITY); time.sleep(.6)
+    check(a, "a restart goes on in the same file and makes no copy", files() == before, f"{len(before)}, then {len(files())} files")
+    for name, panel in (("the scripts", LIBRARY), ("the shortcuts", KEYS)):
+        u.SetWindowPos(hud.h, None, 60, 60, u.GetDpiForWindow(hud.h) * 700 // 96, u.GetDpiForWindow(hud.h) * 270 // 96, 4)
+        time.sleep(.3)
+        if panel == LIBRARY:
+            listing(3)
+        else:
+            hud.click(SETTINGS); hud.click(KEYS)
+        left, top, right, bottom = rect(hud.h)
+        at = [hud.send(2, i) & 0xFFFFFFFF for i in ((NEW, SCRIPT0) if panel == LIBRARY else (KEYS,))]
+        check(a, f"smallest window: {name} are on screen", hud.ask(49) == panel and all(p and left < (p & 0xFFFF) < right and top < (p >> 16) < bottom - 60 for p in at), at)
+    hud.close()
+
+    talk = "# One\n" + "word " * 20 + "\n# Two\n" + "word " * 30
+    hud = Hud(exe, settings="rect=100 60 900 520\nwpm=240\n", script=talk, TELEPROMPTER_NOMIC="1")
+    hud.click(PLAY)
+    time.sleep(3)
+    hud.click(PLAY)
+    check(a, "a pause in the middle shows no report", not playing() and hud.ask(49) == 0)
+    hud.click(PLAY)
+    done = until(lambda: hud.ask(49) == RUN, 25)
+    total, pace = hud.ask(47) & 0xFFFF, hud.ask(48)
+    check(a, "at the end there is a report", done and not playing())
+    check(a, "it has the right time and pace, and both sections", abs(total - words() / 4) <= 2 and hud.ask(47) >> 16 == 3 and abs((pace & 0xFFFF) - 240) <= 15 and not pace >> 16 & 1, f"{total} s for {words()} words at 240 a minute, pace {pace & 0xFFFF}")
+    hud.click(AGAIN)
+    check(a, "Go again starts from the first line", playing() and hud.ask(49) == 0 and hud.ask(7) < 200, f"at {hud.ask(7)} px")
+    hud.click(SEEK)
+    done = until(lambda: hud.ask(49) == RUN, 25)
+    check(a, "whoever skips a part gets no pace that is not true", not done or (hud.ask(48) >> 16 & 1 and not hud.ask(48) & 0xFFFF), f"report {done}, {hud.ask(48):#x}")
+    if hud.ask(49) == RUN:
+        hud.click(RUN)
+    hud.click(SPEED)
+    check(a, "the last run can be seen again from Speed", hud.has(RUN))
+    hud.close()
+
+
 def main(exe, control):
     Path("shots").mkdir(exist_ok=True)
     root = Path(__file__).resolve().parents[2]
     back = white_page()
     to_front(page())
-    for name, part in (("2 rendering", lambda: rendering(control)), ("3 core", lambda: core(exe)), ("4 display", lambda: display(exe, control)), ("7 assistant", lambda: assistant(exe, root)), ("8 ease of use", lambda: ease(exe))):
+    for name, part in (("2 rendering", lambda: rendering(control)), ("3 core", lambda: core(exe)), ("4 display", lambda: display(exe, control)), ("7 assistant", lambda: assistant(exe, root)), ("8 ease of use", lambda: ease(exe)), ("11 scripts and runs", lambda: kept(exe))):
         try:
             part()
         except Exception as e:
