@@ -45,7 +45,7 @@ static int sectionNow() { readChapters(); int n = 0; for (size_t i = 0; i < chap
 static Scene sceneNow() {
     Scene s; if (concealed()) { s.key = 1001; s.art = MIC_ART; s.palette = 4; s.name = L"Not shown here"; return s; }
     if (A.writing && E_deck() && deckSlide()) { s.key = 2000 + deckSlide(); s.art = PENCIL_ART; s.palette = 3; wchar_t b[32]; swprintf(b, 32, L"%02d / %02d", deckSlide(), (int)D.cards.size()); s.number = b; s.name = nameOf(D.cards[deckSlide() - 1]); if (s.name.empty()) s.name = unitNo(deckSlide()); return s; }
-    if (A.panel == WAITING) { s.key = 1002; s.art = DECK_ART; s.palette = 3; s.name = L"Opening your file"; return s; }
+    if (A.panel == WAITING) { s.key = 1002; s.art = STACK_ART; s.palette = 3; s.name = L"Opening your file"; return s; }
     if (A.writing) { s.key = 1000; s.art = PENCIL_ART; s.palette = 3; s.name = E_deck() ? L"Your points" : L"Write your script"; return s; }
     int i = sectionNow(); s.key = i; s.art = i % 5; s.palette = i % 5; if (chapters.empty()) { s.name = L"Your script"; return s; }
     wchar_t b[32]; swprintf(b, 32, L"%02d / %02d", i + 1, (int)chapters.size()); s.number = b; s.name = A.sections[chapters[i].second].name; if (A.slides) if (size_t k = s.name.find(L"   "); k < 5) s.name.erase(0, k + 3);      // the number is above it already
@@ -121,7 +121,7 @@ static void drawStage(float h) {
     if (G.now.key > 2000) if (auto b = slidePicture(G.now.key - 2000)) { const float q = easeOut((t - .15f) / .5f), wide_ = x0 - 74, tall = std::min(wide_ * .75f, h - 330); auto r = D2D1::RectF(left, cy - tall / 2, left + wide_, cy + tall / 2); Fade f(q); Place p(D2D1::Matrix3x2F::Translation(0, 14 * (1 - q)));      // the slide itself, to have it in view while writing
         auto z = b->GetSize(); const float k = std::min(wide_ / z.width, tall / z.height), hw = z.width * k / 2, hh = z.height * k / 2; auto c = mid(r); for (int i = 5; i > 0; i--) dc->FillRoundedRectangle(round(D2D1::RectF(c.x - hw - i * 1.5f, c.y - hh + 3, c.x + hw + i * 1.5f, c.y + hh + 3 + i * 2.2f), 12.f + i), ink(.06f, .03f, .20f, .05f)); drawSlidePicture(b, r, 12); }
     // the sections, to go to one of them
-    const int n = (int)chapters.size(), shown = std::min(n, THUMBS); if (shown > 1 && !A.writing && !concealed()) {
+    const int n = (int)chapters.size(), shown = std::min(n, THUMBS); if (shown > 1 && !A.writing && A.panel != WAITING && !concealed()) {
         const int now = std::min(G.now.key, n - 1), first = std::clamp(now - THUMBS / 2, 0, n - shown); A.thumbTop = first; float each = 54, y = h - 42, px = motion::to(PICK, (now - first) * each, .5f, .18f); auto r = D2D1::RectF(-x0 + 20 + px, y - 25, -x0 + 20 + px + 50, y + 25);
         dc->FillRoundedRectangle(round(D2D1::RectF(r.left, r.top + 2, r.right, r.bottom + 3), 17), ink(0, 0, 0, .10f)); dc->FillRoundedRectangle(round(r, 17), ink(tone({.25f, .25f, .30f, .96f}, {1, 1, 1, .96f})));
         for (int i = 0; i < shown; i++) { Id id = (Id)(THUMB0 + i); auto c = P(-x0 + 45 + i * each, y); A.hits.push_back({id, D2D1::RectF(c.x - 27, y - 27, c.x + 27, y + 27)}); float k = motion::to(HEAT + id, first + i == now ? 1.f : A.hover == id ? .8f : 0.f, .4f, .3f); drawArt((first + i) % 5, false, c, (32 + 9 * k) * (1 - .10f * pressed(id)), .72f + .28f * std::clamp(k, 0.f, 1.f)); }

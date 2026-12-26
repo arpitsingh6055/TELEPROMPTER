@@ -103,7 +103,7 @@ pdf(review)
 for f in (letter, deck):
     f.write_bytes(b"example")
 text.write_text("Good morning, and thank you for coming.")
-for e in (".docx", ".pptx", ".pdf"):
+for e in (".docx", ".pptx"):      # a PDF opens in the browser of the machine
     opens(e)
 docs = Path(os.environ["USERPROFILE"]) / "Documents"
 docs.mkdir(exist_ok=True)

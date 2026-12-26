@@ -1084,7 +1084,7 @@ static float footNow() { return A.locked || A.writing ? FOOT : A.stage ? DOCK_BI
 static float rowY(int i) { return panelTop() + ROW * i + ROW / 2; }
 static int panelRows() { return A.panel == FONT || A.panel == SPEED ? 3 : A.panel == OPACITY ? 3 : A.panel == SETTINGS ? 4 : 0; }
 static int startRows() { return A.open || A.decks || !docsReady ? 0 : std::clamp((int)((H() - footNow() - panelTop() - CARD - 88) / 30), 0, std::min(3, (int)docs.size())); }      // the files to go on with, where there is room
-static float panelEnd() { return A.panel == WAITING ? panelTop() + 76 : A.panel == SCRIPT ? panelTop() + CARD + 40 + (startRows() ? 30.f * startRows() + 34 : 0) : panelTop() + 8 + ROW * panelRows(); }
+static float panelEnd() { return A.panel == WAITING ? panelTop() + 76 : A.panel == SCRIPT ? panelTop() + CARD + 46 + (startRows() ? 30.f * startRows() + 30 : 0) : panelTop() + 8 + ROW * panelRows(); }
 static D2D1_RECT_F track(int row) { float cy = rowY(row); return D2D1::RectF(PAD + 108, cy - 2.5f, W() - PAD - 84, cy + 2.5f); }
 static void fitLength() {
     if (A.length < 1 || !A.words) return; if (A.byPoint) { wchar_t b[64]; swprintf(b, 64, L"%d points spread over %d min", A.points, (int)A.length); return toast(b); } float need = A.words / A.length; A.wpm = std::clamp(std::round(need), WPM_MIN, WPM_MAX); wchar_t b[96];
