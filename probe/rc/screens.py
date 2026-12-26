@@ -157,17 +157,26 @@ POINTS = "# Why we are here\n- One request, ten minutes\n- The wait of our custo
 
 
 def run(waits):
-    c(PLAY)
-    for s in waits:
-        time.sleep(s); c(NEXT)
-    time.sleep(1.2); c(PLAY)
+    """speaks from the points: each wait is the time for one. The report comes with a press after the last one, or with a pause there"""
+    for t in waits:
+        time.sleep(t)
+        if hud.ask(49) != 202: c(NEXT)
+    if hud.ask(49) != 202: time.sleep(1); c(PLAY)
+    wait(lambda: hud.ask(49) == 202, 3, "the report")
+
+
+def wait(f, seconds, what):
+    end = time.time() + seconds
+    while not f() and time.time() < end:
+        time.sleep(.1)
+    print("WAIT", what, "ok" if f() else "NEVER")
 
 
 hud = go(TALK, LIGHT, keep=True); c = hud.click
 c(OPACITY); c(FROST); c(OPACITY); c(SCRIPT); time.sleep(.6); shot(hud, "s1-file", rest=1); c(LIBRARY); time.sleep(.6); shot(hud, "s2-library", rest=1); c(DROP0 + 2); shot(hud, "s3-delete", rest=1); c(SCRIPT)
 c(SETTINGS); shot(hud, "s4-settings", rest=1); c(KEYS); shot(hud, "s5-keys", rest=1); hud.close()
 hud = go(POINTS, LIGHT + "countdown=0\nlength=1\n", keep=True); c = hud.click
-run((.5, 1.5, 1, 1, 3.4, .6, 1, .4, .3, 1.2, .8)); shot(hud, "s6-first-run", rest=1); c(205); [(time.sleep(s), c(NEXT)) for s in (.4, 1, 1, .7, 1.6, 1, 1, 1, .3, 2.2, 1, .3)]; time.sleep(1.2); c(PLAY); shot(hud, "s7-second-run", rest=1)
+c(PLAY); run((.5, 1.5, 1, 1, 3.4, .6, 1, .4, .3, 1.2, .8, .8)); shot(hud, "s6-first-run", rest=1); c(205); run((.4, 1, 1, .7, 1.6, 1, 1, 1, .3, 2.2, 1, .8)); shot(hud, "s7-second-run", rest=1)
 c(OPACITY); c(THEME); c(OPACITY); c(SPEED); shot(hud, "s8-speed", rest=1); c(202); shot(hud, "s9-run-dark", rest=1); hud.close()
 hud = go(TALK, PLACE.replace("1040 640", "700 308") + "paper=2\n", keep=True); c = hud.click
 c(SCRIPT); time.sleep(.6); shot(hud, "s10-low-file", rest=1); c(LIBRARY); time.sleep(.6); shot(hud, "s11-low-library", rest=1); c(SCRIPT); c(SETTINGS); shot(hud, "s12-low-settings", rest=1); c(KEYS); shot(hud, "s13-low-keys", rest=1); hud.close()
@@ -186,13 +195,6 @@ print("DECK", fake.stdout.readline().strip())
 def clip(t):
     import win32clipboard as w
     w.OpenClipboard(); w.EmptyClipboard(); w.SetClipboardText(t, w.CF_UNICODETEXT); w.CloseClipboard()
-
-
-def wait(f, seconds, what):
-    end = time.time() + seconds
-    while not f() and time.time() < end:
-        time.sleep(.1)
-    print("WAIT", what, "ok" if f() else "NEVER")
 
 
 SPEECH = "\n\n".join(f"**Slide {i + 1}: {t}**\n{x}" for i, (t, x) in enumerate((
