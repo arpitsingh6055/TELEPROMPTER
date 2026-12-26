@@ -51,25 +51,27 @@ Native Win32, Direct2D and DirectComposition. The window is a sheet of tinted gl
 
 ## Use it
 
-Start `VeilPrompter.exe`. On a first start it asks what you want to read, and **Script** brings that choice back at any time:
+Start `VeilPrompter.exe`. It takes three steps: choose your file, add what you want to say, press play. **File** brings the first step back at any time:
 
 | You are | Choose | Then |
 | --- | --- | --- |
-| Presenting a PowerPoint | **PowerPoint** | Open the deck, or pick it from your newest ones. The notes of each slide appear by themselves and follow your slides. Slides without notes: press **Write**. |
-| Presenting a report | **Document** | Pick it from your newest Word, PDF and text files, or drop it on the window. Press **Write** to shorten it to points. |
+| Presenting a PowerPoint | **Choose your file** | It opens in PowerPoint, and there is a place to write for each slide. Notes that the deck already has are there too. They follow your slides. |
+| Presenting a PDF, a Word file or anything else | **Choose your file** | It opens in the app you always use for it, and there is a place to write for each page. |
+| Presenting a deck that is open already | **Use the open deck** | The notes of each slide appear by themselves. Slides without notes: press **Write**. |
 | Reading something you copied | **Paste** | Press play. |
 | Speaking from your own points | **Write** | Type them, press **Done**. What you type is saved as you go. |
 
-The list of documents is drawn inside this window, because the file window of Windows would show up in a shared screen. Rest the mouse on any button to see what it does and its shortcut.
+You can also drop a file on the window. A text file (.txt, .md) becomes the script itself. The file window of Windows is kept out of shared screens, as this window is; where that is not possible, a list of your newest files takes its place. Files you wrote points for come first under **File**. Rest the mouse on any button to see what it does and its shortcut.
 
-### Notes for your slides
+### Points for your slides and pages
 
-Choose Script, PowerPoint. A deck without notes opens straight in the editor; otherwise press **Write**, or press the line "No notes yet" on a slide.
+A file that you choose for the first time opens straight in the editor; otherwise press **Write**, or press the line "No notes yet" on a slide.
 
 - **One slide at a time.** The pictures at the top are your slides; a green mark means that a slide has notes. Press one, or press **Next slide** (Ctrl+Enter), and PowerPoint shows the same slide. Choose a slide in PowerPoint and the editor goes there.
 - **An empty slide** offers its own words as points to start from, the text you copied, and your script.
 - **You already have the whole talk?** Copy it and press **Paste my talk**. Lines such as "Slide 3" or the names of your slides say where each part goes. Without them the app makes a best guess and says so. You see where everything goes before anything changes, and one Ctrl+Z takes it back.
 - **Your PowerPoint file is never changed.** What you write stays in this app, belongs to its slide when you move it, and comes back when you open the deck again. Clear a slide and it stays empty; **PowerPoint's notes** brings the ones from the file back. They go along with Save As, a new name and a new folder, as long as most slides keep their titles or largest words. Save a new deck once in PowerPoint, so that the notes can be kept with it.
+- **Other files work the same way**, page by page. Pages of a PDF are shown as pictures. Where the number of pages is not known, press **Add a page**. The pages are not turned for you: your points run on from one page to the next.
 - During a slide show the pictures of the slides are not made, and the show is never moved from here.
 
 ### Write
@@ -100,7 +102,7 @@ When most of the script is points, it does not scroll by itself: Ctrl+Alt+Down g
     - Talk freely and it waits: the pill becomes an outline at your place and nothing scrolls.
     - Start reading another paragraph that you can see and it goes there. It never goes beyond what is on the screen. Scroll yourself, and it goes on from there.
     - It understands English, with many accents, and evens out a quiet microphone. In another language the script scrolls while you speak. The recognizer is inside the program and runs on this PC: audio is never stored or sent. Use a headset if other people in the call come out of your speakers.
-- **Script, PowerPoint** loads the speaker notes of the open deck and jumps to the notes of the slide you are on. Scrolling waits at the end of each slide's notes. Edits to the notes show up by themselves.
+- **File, Use the open deck** loads the speaker notes of the open deck and jumps to the notes of the slide you are on. Scrolling waits at the end of each slide's notes. Edits to the notes show up by themselves.
 - **Settings:** float over your slides, a small strip, or Normal, which is the same as the button at the top; always on top; shortcuts on or off; pause when you switch windows; and a log for a problem report, which holds none of your words and stays on this PC.
 - A locked or hidden window always keeps its own shortcut, also when shortcuts are off. If another app has taken that shortcut, the window does not lock or hide.
 - Click any line to continue from there.

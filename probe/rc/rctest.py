@@ -489,8 +489,7 @@ def ease(exe):
     docs.mkdir(exist_ok=True)
     (docs / "Quarterly report.txt").write_text("The report in plain text, " + "word " * 295, encoding="utf-8")
     hud = Hud(exe, settings=None, script="")
-    check(a, "first start: PowerPoint, Document, Paste and Write are offered right away", all(hud.has(i) for i in (SLIDES, OPENFILE, PASTE, WRITE)))
-    hud.click(OPENFILE)
+    check(a, "first start: Choose your file, Paste and Write are offered right away", all(hud.has(i) for i in (OPENFILE, PASTE, WRITE)))
     check(a, "a document: the newest ones are listed inside the protected window", until(lambda: hud.has(FILE0), 5) and affinity(hud.h) == 0x11)
     hud.click(FILE0)
     check(a, "a document: one click loads it and makes room for the words", until(lambda: hud.send(4) == 300, 5) and not hud.has(FILE0) and not hud.has(OPENFILE), f"{hud.send(4)} words")
@@ -499,7 +498,7 @@ def ease(exe):
     check(a, "Play closes the choices, so that the words are free", hud.send(1) >> 4 & 1 and not hud.has(OPENFILE))
     hud.click(PLAY)
     hud.click(SCRIPT)
-    hud.click(SLIDES)
+    keys(17, 18, ord("N"))
     time.sleep(1)
     check(a, "PowerPoint without an open deck: the list of decks is offered", until(lambda: hud.ask(2) >> 1 & 1 and not hud.has(SLIDES), 5) and affinity(hud.h) == 0x11)
     hud.click(SCRIPT)
@@ -533,7 +532,7 @@ def ease(exe):
     u.SetWindowPos(hud.h, None, 60, 60, u.GetDpiForWindow(hud.h) * 700 // 96, u.GetDpiForWindow(hud.h) * 270 // 96, 4)
     time.sleep(.3)
     left, top, right, bottom = rect(hud.h)
-    for name, panel, ids in (("the bar", None, (SCRIPT, WRITE, FONT, OPACITY, SPEED, PLAY, RESET, SETTINGS, 7, LOCK, HIDE, CLOSE, SEEK, SEEK + 1, SEEK + 2, SEEK + 3)), ("Script", SCRIPT, (SLIDES, OPENFILE, PASTE, WRITE)), ("Text", FONT, (18, 19, 20)), ("Look", OPACITY, (26, 30, 31, 34, SEEK + 4, MIRROR, 22)), ("Speed", SPEED, (VOICE, 25)), ("Settings", SETTINGS, (MODE0, MODE0 + 1, MODE0 + 2, TOPMOST, HOTKEYS, PAUSE, 86, 87, 88))):
+    for name, panel, ids in (("the bar", None, (SCRIPT, WRITE, FONT, OPACITY, SPEED, PLAY, RESET, SETTINGS, 7, LOCK, HIDE, CLOSE, SEEK, SEEK + 1, SEEK + 2, SEEK + 3)), ("File", SCRIPT, (OPENFILE, PASTE, WRITE)), ("Text", FONT, (18, 19, 20)), ("Look", OPACITY, (26, 30, 31, 34, SEEK + 4, MIRROR, 22)), ("Speed", SPEED, (VOICE, 25)), ("Settings", SETTINGS, (MODE0, MODE0 + 1, MODE0 + 2, TOPMOST, HOTKEYS, PAUSE, 86, 87, 88))):
         if panel:
             hud.click(panel)
         at = {i: hud.send(2, i) & 0xFFFFFFFF for i in ids}
