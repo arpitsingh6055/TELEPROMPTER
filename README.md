@@ -10,6 +10,8 @@ VeilPrompter is a floating teleprompter for Windows 10 and 11. You read your scr
 - **Follows your voice.** Read any line you can see and the script keeps up. Talk freely and it waits for you. The recognizer runs on your PC, in English.
 - **Works with PowerPoint.** The notes of each slide appear by themselves. You can write notes for each slide without changing the PowerPoint file.
 - **Opens what you have.** Text, Markdown, PDF and Word files, or text you copied.
+- **Keeps every script.** What you write or paste is added to **My scripts**. A new script never takes the place of the one before.
+- **Tells you how the run went.** After the last line you see how long each section took, next to your talk length and the run before.
 - **Made for the camera.** One press parks it under your webcam, so that you look at the people you talk to.
 - **Private.** No account, no network access, nothing leaves your PC. [Privacy policy](PRIVACY.md).
 
@@ -42,7 +44,7 @@ Native Win32, Direct2D and DirectComposition. The window is a sheet of tinted gl
   - Windows does not tell apps that a screen is being shared, so a share without any of these signs is not noticed. Press Hidden before you share.
   - When your screen starts to be duplicated to a projector, the hidden window leaves the screen, because a projector shows everything. It is back when the duplication ends; Ctrl+Alt+H brings it back sooner, without the script.
 - **Top left:** red, yellow and green, as on a Mac. While Normal: close, minimize to the taskbar, and fill the screen. While Hidden there is no taskbar button to come back from, so yellow puts the window out of your own sight and Ctrl+Alt+H brings it back; green makes it a low strip.
-- **Top:** Script, Write, Text, Look and Speed. Each opens its panel under the bar, and closes it again. On the right are the camera button (park under the webcam), the lock and the settings.
+- **Top:** File, Write, Text, Look and Speed. Each opens its panel under the bar, and closes it again. On the right are the camera button (park under the webcam), the lock and the settings.
 - **Bottom:** the player. Back to the start, previous section, play, next section, and the microphone check. The line above it is the whole script, split at your section titles: press or drag it to go anywhere.
 - **While the script runs** the window turns to clear glass, so that you see what is behind it. Each word carries a soft dark halo and stays readable over a white page or a dark video. Pause, and the full window is back.
 - **Move the pointer over it while it runs** for quick controls, without stopping: text size, speed, how dark the glass is, and Follow my voice. Ctrl and the mouse wheel changes the text size.
@@ -77,9 +79,26 @@ A file that you choose for the first time opens straight in the editor; otherwis
 ### Write
 
 - Start a line with `-` for a speaking point and with `#` for a section title, or use the Point and Section buttons. Enter continues a list; Enter on an empty point ends it. Text in `[brackets]` is a cue and is not counted as spoken words.
-- **New** offers outlines for a presentation and for a report. Type over the amber text; Tab goes to the next blank.
+- **New** starts another script, with outlines for a presentation and for a report. The one before stays under **My scripts**. Type over the amber text; Tab goes to the next blank.
 - Drop a `.txt` or `.md` file on the window to use it; edits to that file show up while it is open. A `.pdf` or `.docx` file loads as plain text; Word files need Office on the PC. `.rtf` and `.odt` files work if Windows has a reader for them. If a file does not load, copy its text and paste it. Editing in the app never changes your file.
 - While you write, this window has the keyboard, so a slide show behind it does not react to keys. Done gives the keyboard back.
+
+### My scripts
+
+**File, My scripts** lists every script that you wrote or pasted here, the newest first. Press one to open it, or **New script** for an empty page. The button appears when there is a script other than the one that is open.
+
+- Scripts are kept by themselves, each in a text file of its own in `%LOCALAPPDATA%\Teleprompter\scripts`. The list shows the newest 100; older ones stay in the folder.
+- The bin deletes a script from this PC, and asks for a second press first. The open script has no bin.
+- A `.txt` or `.md` file that you open stays where it is and is not copied. When you edit it here, your edited version is added.
+- Pasting over all the text in the editor starts another script, and Ctrl+Z goes back into the one before.
+
+### After a run
+
+When the script reaches its end, or you pause near it, a report opens above the text: the whole time, how far that is from your talk length, and how long each section took. From the second run on it also says what changed since the run before.
+
+- **Go again** starts from the first line with the timer at zero.
+- **Use ... wpm** sets the speed to how fast you really spoke. It is offered when that differs from your setting. If you skipped parts of the text, or speak from points, there is no words per minute, because it would not be true.
+- It stays closed during a slide show, and for runs under 10 seconds. **Speed, Last run** opens it again. The report is not saved, and is gone when you close the app.
 
 ### Check that you can be heard
 
@@ -103,7 +122,7 @@ When most of the script is points, it does not scroll by itself: Ctrl+Alt+Down g
     - Start reading another paragraph that you can see and it goes there. It never goes beyond what is on the screen. Scroll yourself, and it goes on from there.
     - It understands English, with many accents, and evens out a quiet microphone. In another language the script scrolls while you speak. The recognizer is inside the program and runs on this PC: audio is never stored or sent. Use a headset if other people in the call come out of your speakers.
 - **File, Use the open deck** loads the speaker notes of the open deck and jumps to the notes of the slide you are on. Scrolling waits at the end of each slide's notes. Edits to the notes show up by themselves.
-- **Settings:** float over your slides, a small strip, or Normal, which is the same as the button at the top; always on top; shortcuts on or off; pause when you switch windows; and a log for a problem report, which holds none of your words and stays on this PC.
+- **Settings:** float over your slides, a small strip, or Normal, which is the same as the button at the top; always on top; shortcuts on or off; pause when you switch windows; **All shortcuts**, which also marks the ones that another app on your PC has taken; and a log for a problem report, which holds none of your words and stays on this PC.
 - A locked or hidden window always keeps its own shortcut, also when shortcuts are off. If another app has taken that shortcut, the window does not lock or hide.
 - Click any line to continue from there.
 - The dot at the bottom left is live: green means the app looked for itself in a real screen capture and was not there. If it ever finds itself, it blanks the script and turns red.
@@ -158,7 +177,7 @@ Windows 11 can block programs that are not signed (Smart App Control), and `Veil
 
 `package/store/submission.md` has the listing and the steps. What was measured is in `docs/smart-app-control.md`.
 
-Your script, your points for each deck, and settings are stored in `%LOCALAPPDATA%\Teleprompter`, the name the app had before. The script that was replaced last is kept there as `script-previous.txt`. The Store version keeps new files in its own storage, which Windows deletes when you uninstall it; it uses the files of the plain program if they are there.
+Your script, your points for each deck, and settings are stored in `%LOCALAPPDATA%\Teleprompter`, the name the app had before. Each script is a text file in `scripts`, and the text that was replaced last is also kept as `script-previous.txt`. The Store version keeps new files in its own storage, which Windows deletes when you uninstall it; it uses the files of the plain program if they are there.
 
 ## Made with
 

@@ -167,7 +167,7 @@ hud = go(TALK, LIGHT, keep=True); c = hud.click
 c(OPACITY); c(FROST); c(OPACITY); c(SCRIPT); time.sleep(.6); shot(hud, "s1-file", rest=1); c(LIBRARY); time.sleep(.6); shot(hud, "s2-library", rest=1); c(DROP0 + 2); shot(hud, "s3-delete", rest=1); c(SCRIPT)
 c(SETTINGS); shot(hud, "s4-settings", rest=1); c(KEYS); shot(hud, "s5-keys", rest=1); hud.close()
 hud = go(POINTS, LIGHT + "countdown=0\nlength=1\n", keep=True); c = hud.click
-run((.5, 1.5, 1, 1, 3.4, .6, 1, .4, .3, 1.2, .8)); shot(hud, "s6-first-run", rest=1); c(205); [(time.sleep(s), c(NEXT)) for s in (.4, 1, 1, .7, 1.6, 1, 1, 1, .3, 2.2, 1)]; time.sleep(1.2); c(PLAY); shot(hud, "s7-second-run", rest=1)
+run((.5, 1.5, 1, 1, 3.4, .6, 1, .4, .3, 1.2, .8)); shot(hud, "s6-first-run", rest=1); c(205); [(time.sleep(s), c(NEXT)) for s in (.4, 1, 1, .7, 1.6, 1, 1, 1, .3, 2.2, 1, .3)]; time.sleep(1.2); c(PLAY); shot(hud, "s7-second-run", rest=1)
 c(OPACITY); c(THEME); c(OPACITY); c(SPEED); shot(hud, "s8-speed", rest=1); c(202); shot(hud, "s9-run-dark", rest=1); hud.close()
 hud = go(TALK, PLACE.replace("1040 640", "700 308") + "paper=2\n", keep=True); c = hud.click
 c(SCRIPT); time.sleep(.6); shot(hud, "s10-low-file", rest=1); c(LIBRARY); time.sleep(.6); shot(hud, "s11-low-library", rest=1); c(SCRIPT); c(SETTINGS); shot(hud, "s12-low-settings", rest=1); c(KEYS); shot(hud, "s13-low-keys", rest=1); hud.close()
@@ -178,7 +178,7 @@ DOCS = ("Annual review.pptx", "Spring plan.pptx", "Team day.pptx")
 for n in DOCS:
     (docs / n).write_text("example")
 hud = go(TALK, LIGHT); c = hud.click
-c(SCRIPT); c(SLIDES); shot(hud, "n0-no-deck-open"); hud.close()
+hotkey("N"); time.sleep(1); shot(hud, "n0-no-deck-open"); hud.close()
 fake = subprocess.Popen([sys.executable, str(Path(__file__).with_name("fakedeck.py"))], stdout=subprocess.PIPE, text=True)
 print("DECK", fake.stdout.readline().strip())
 
