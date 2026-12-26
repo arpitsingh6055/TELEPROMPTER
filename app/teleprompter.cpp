@@ -340,12 +340,12 @@ static void showPages(const std::wstring& p, bool open);
 // The one way in: whatever is chosen opens in the app it belongs to, and there is a place to write for each slide or page of it. Only plain text is taken as the script itself.
 static void showFile(const std::wstring& p) {
     const DWORD a = GetFileAttributesW(p.c_str()); if (a == INVALID_FILE_ATTRIBUTES) return toast(L"That file is not there any more"); if (a & FILE_ATTRIBUTE_DIRECTORY) return toast(L"That is a folder. Choose a file in it");
-    if (endsIn(p, {L".exe", L".com", L".bat", L".cmd", L".scr", L".pif", L".msi", L".msix", L".appx", L".ps1", L".vbs", L".vbe", L".js", L".jse", L".wsf", L".wsh", L".hta", L".jar", L".cpl", L".msc", L".reg", L".lnk", L".url", L".chm", L".scf", L".inf"})) return toast(L"That is a program, not something to present. Choose another file");
     finishWrite(); if (endsIn(p, {L".txt", L".md"})) { remember(A.slides ? A.ownRaw : A.raw); if (openPath(p)) toast(L"This text is your script now. Press play when you are ready"); return; }
+    if (files::harmless(p).empty()) return toast(L"This kind of file is not opened from here. Choose another one");
     CLSID id; if (isDeck(p) && SUCCEEDED(CLSIDFromProgID(L"PowerPoint.Application", &id))) openDeck(p); else showPages(p, true);
 }
 static std::atomic<bool> choosing{false};
-static void chooseFile() {      // the file window of Windows, kept out of captures like this one. Where that cannot be done, the list in this window takes its place
+static void chooseFile() {      // the file window of Windows, always kept out of captures, also while this window is a normal one. Where that cannot be done, the list in this window takes its place
     if (choosing.exchange(true)) return; A.toastEnd = 0; std::thread([](HWND h, bool hide) {
         auto r = new files::Picked;
 #ifdef CAPTURE_CONTROL

@@ -1,6 +1,7 @@
 """Walks the way of somebody who opens the app for the first time: choose a file, add points, play. It checks each step and takes its picture. Usage: path.py control.exe. The pictures go to the log as text, like those of screens.py."""
 import base64
 import io
+import shutil
 import sys
 import winreg
 from pathlib import Path
@@ -15,6 +16,8 @@ PASTE, SLIDES, SCRIPT, OPENFILE, FILE0, DONE, SLIDE_NEXT, SPREAD, PICS0, UNAIDED
 bad = []
 WORK = Path(os.environ["TEMP"]) / "path files"
 WORK.mkdir(exist_ok=True)
+VIEWER = Path(sys.executable).with_name("viewer.exe")      # the app opens nothing with Python itself
+shutil.copy(sys.executable, VIEWER)
 
 
 def check(what, ok):
@@ -61,7 +64,7 @@ def opens(ext):
     """a harmless app for this kind of file: the test machine has no Office"""
     c = winreg.HKEY_CURRENT_USER
     winreg.SetValue(c, rf"Software\Classes\{ext}", winreg.REG_SZ, "PathTest" + ext)
-    winreg.SetValue(c, rf"Software\Classes\PathTest{ext}\shell\open\command", winreg.REG_SZ, f'"{sys.executable}" -c "import sys; open(sys.argv[2], \'a\').write(sys.argv[1] + chr(10))" "%1" "{WORK / "opened.log"}"')
+    winreg.SetValue(c, rf"Software\Classes\PathTest{ext}\shell\open\command", winreg.REG_SZ, f'"{VIEWER}" -c "import sys; open(sys.argv[2], \'a\').write(sys.argv[1] + chr(10))" "%1" "{WORK / "opened.log"}"')
 
 
 def pdf(path):
