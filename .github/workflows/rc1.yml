@@ -10,7 +10,7 @@ concurrency:      # a newer push to the same branch makes the older run pointles
 permissions:
   contents: read
 env:
-  BEFORE: 91f495d0a38cd66c7168941076f511e6fede5cdb      # version 1.1, for the comparison of speed
+  BEFORE: ec3dfc021ee6c6b7e198bb9e6f19db521b5d8979      # version 1.1, for the comparison of speed
 jobs:
   build:
     runs-on: windows-2025
