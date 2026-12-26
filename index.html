@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>VeilPrompter for Windows</title>
+<meta name="description" content="A teleprompter for Windows 10 and 11 that floats over your slides and stays out of screen shares, recordings and screenshots.">
+<meta property="og:title" content="VeilPrompter for Windows">
+<meta property="og:description" content="Read your script on your own screen. People watching your shared screen see only your slides.">
+<link rel="icon" href="site/mic-small.png">
+<link rel="preload" href="site/outfit-800.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+@font-face{font-family:Outfit;src:url(site/outfit-400.woff2) format("woff2");font-weight:400;font-display:swap}
+@font-face{font-family:Outfit;src:url(site/outfit-600.woff2) format("woff2");font-weight:600;font-display:swap}
+@font-face{font-family:Outfit;src:url(site/outfit-800.woff2) format("woff2");font-weight:800;font-display:swap}
+:root{color-scheme:light;--ink:#1b1408;--soft:#574a30;--yellow:#fbbd3c;--sun:#ffd766;--paper:#fffdf8;--violet:#b3a2fb;--night:#1d1830;--green:#0b7a4b}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:16px}
+body{margin:0;background:var(--paper);color:var(--ink);font:400 17px/1.55 Outfit,"Segoe UI",system-ui,sans-serif;overflow-x:clip}
+img{max-width:100%;height:auto;display:block}
+h1,h2,h3,p,ol,ul,dl,dd,figure{margin:0}
+h1,h2{font-weight:800;line-height:1.05;letter-spacing:-.02em;text-wrap:balance}
+h1{font-size:clamp(36px,5.6vw,64px)}
+h2{font-size:clamp(30px,4vw,46px)}
+h3{font-size:21px;font-weight:600;line-height:1.25}
+a{color:inherit;text-underline-offset:3px}
+:focus-visible{outline:3px solid var(--ink);outline-offset:3px;border-radius:8px}
+section,header,footer{padding-block:clamp(48px,7vw,104px);padding-inline:max(5vw,16px,calc((100vw - 1200px)/2))}
+.skip{position:absolute;left:-999px}.skip:focus{left:16px;top:16px;background:#fff;padding:12px;z-index:9}
+.button{display:inline-flex;align-items:center;min-height:52px;padding:0 26px;border-radius:26px;background:var(--ink);color:#fff;font-weight:600;text-decoration:none}
+.button:hover{background:#3b2f17}
+.lead{font-size:clamp(18px,1.7vw,21px);max-width:34em}
+
+header{background:linear-gradient(170deg,var(--sun),var(--yellow) 62%);padding-top:20px;padding-bottom:0;position:relative}
+nav{display:flex;align-items:center;gap:8px 26px;flex-wrap:wrap;min-height:48px}
+nav b{font-size:20px;font-weight:800;letter-spacing:-.01em;margin-right:auto}
+nav a{text-decoration:none;font-weight:600;padding:11px 0}nav a:hover{text-decoration:underline}
+.intro{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,6fr);gap:22px clamp(28px,5vw,72px);align-items:end;padding-block:clamp(28px,4vw,56px) clamp(32px,4vw,56px)}.intro .say{display:grid;gap:20px}
+.intro small{font-size:15px;color:#4c3c14}
+.act{display:flex;flex-wrap:wrap;align-items:center;gap:14px 20px}
+
+/* one screen, seen from two sides: the upper picture is cut off where the handle is */
+.compare{--x:54%;position:relative;border-radius:18px 18px 0 0;overflow:hidden;box-shadow:0 -2px 0 8px #221c14,0 30px 70px #5b3b0055;aspect-ratio:16/9;background:#f6e2d6;max-width:1100px;margin-inline:auto}
+.side{position:absolute;inset:0}
+.mine{clip-path:inset(0 calc(100% - var(--x)) 0 0)}
+.slide{position:absolute;inset:0;background:radial-gradient(circle at 92% 6%,#f2784b 0 var(--sunny,15%),#0000 calc(var(--sunny,15%) + .2%)),radial-gradient(circle at 100% 100%,#2fb7a8 0 20%,#0000 20.2%),linear-gradient(#f8e7dc,#c3cfe3);padding:6%;font-size:clamp(7px,1.75vw,20px);line-height:1.5;color:#1d2733}
+.slide strong{display:block;font-size:2.35em;line-height:1.1;font-weight:800;letter-spacing:-.02em;margin-bottom:.7em;}.slide span{margin-left:57%}
+.slide span{display:block;padding:.22em 0}
+.window{position:absolute;left:6%;top:27%;width:62%;border-radius:2.4%/3.9%;box-shadow:0 1.2vw 3vw #2a1a4a55}
+.line{position:absolute;top:0;bottom:0;left:var(--x);width:3px;margin-left:-1.5px;background:#fff;box-shadow:0 0 12px #0006;pointer-events:none}
+.line::after{content:"";position:absolute;top:50%;left:50%;width:48px;height:48px;margin:-24px;border-radius:50%;background:#fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48' fill='none' stroke='%231b1408' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M19 17l-7 7 7 7M29 17l7 7-7 7'/%3E%3C/svg%3E");box-shadow:0 2px 12px #0005}
+.compare input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:ew-resize;touch-action:pan-y}
+.compare:has(input:focus-visible) .line::after{outline:3px solid var(--ink);outline-offset:3px}
+.compare p{position:absolute;top:16px;padding:7px 16px;border-radius:20px;font-weight:600;font-size:clamp(13px,1.3vw,16px);pointer-events:none}
+.compare .you{left:16px;background:var(--green);color:#fff}.compare .they{right:16px;background:#1d2733;color:#fff}
+
+.steps{list-style:none;padding:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(24px,4vw,56px);margin-top:clamp(30px,4vw,52px)}
+.steps img{width:min(210px,58%);aspect-ratio:1;object-fit:contain;object-position:left}
+.steps h3{margin:18px 0 6px}
+.pair{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,8fr);gap:clamp(28px,5vw,72px);align-items:center}
+.pair>div{display:grid;gap:18px}
+.shot{width:100%;border-radius:clamp(12px,2vw,26px);box-shadow:0 22px 60px #0000002e}
+.voice{background:#dff1ee}.keep{background:var(--violet)}.run{background:var(--night);color:#fff}
+.keep .pair,.wide{grid-template-columns:minmax(0,8fr) minmax(0,5fr)}.keep .shot{order:-1}
+.limits{background:#f3654a;color:#200a04}
+.limits ul{padding:0;list-style:none;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px clamp(28px,5vw,72px);margin-top:34px}
+.limits li{border-top:2px solid #200a04;padding-top:14px}.limits li b{font-weight:600;display:block;font-size:20px}
+.ask{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,8fr);gap:clamp(28px,5vw,72px)}
+details{border-bottom:1px solid #1b140833}summary{cursor:pointer;font-weight:600;font-size:19px;padding:18px 34px 18px 0;list-style:none;position:relative}
+summary::-webkit-details-marker{display:none}summary::after{content:"";position:absolute;right:6px;top:50%;width:10px;height:10px;margin-top:-8px;border:solid var(--ink);border-width:0 2.5px 2.5px 0;transform:rotate(45deg)}
+details[open] summary::after{transform:rotate(225deg);margin-top:-2px}details p{padding:0 34px 20px 0;max-width:62ch;color:var(--soft)}
+.get{background:linear-gradient(170deg,var(--sun),var(--yellow))}.get .pair{align-items:end}.get img{justify-self:end;width:min(360px,80%)}
+footer{background:var(--ink);color:#f6ead2;padding-block:34px;display:flex;flex-wrap:wrap;gap:10px 28px;font-size:15px}footer span{margin-right:auto}footer a{padding:6px 0}
+@media(max-width:820px){.intro,.pair,.keep .pair,.ask,.limits ul{grid-template-columns:minmax(0,1fr)}.keep .shot{order:0}.steps{grid-template-columns:minmax(0,1fr)}.steps li{display:grid;grid-template-columns:96px minmax(0,1fr);column-gap:18px}.steps img{width:96px;grid-row:1/3}.steps h3{margin:6px 0 0}.get img{justify-self:start;width:200px}
+.compare{aspect-ratio:4/3;--sunny:9%}.compare p{top:auto;bottom:16px}.window{left:5%;top:27%;width:74%}.slide{font-size:clamp(8px,2.45vw,20px);padding:6%}.slide span{margin-left:56%}}
+@media(max-width:560px){nav a:not(.button){display:none}.compare{margin-inline:0}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<a class="skip" href="#steps">Skip to the content</a>
+<header>
+  <nav aria-label="Main"><b>VeilPrompter</b><a href="#scripts">Features</a><a href="#limits">Limits</a><a href="#questions">Questions</a><a href="https://github.com/arpitsingh6055/VeilPrompter">Source code</a></nav>
+  <div class="intro">
+    <h1>You read your script. They see your slides.</h1>
+    <div class="say"><p class="lead">VeilPrompter is a teleprompter for Windows that floats over whatever you present. Windows leaves it out of screen shares, recordings and screenshots.</p>
+    <div class="act"><a class="button" href="https://github.com/arpitsingh6055/VeilPrompter/releases">Download for Windows</a><small>64-bit Windows 10 (version 2004 or later) and Windows 11. Nothing to install.</small></div></div>
+  </div>
+  <div class="compare" id="compare">
+    <div class="side"><div class="slide"><strong>Answers in minutes, not hours</strong><span>Chat takes the simple ones</span><span>Phones take the hard ones</span><span>One more team from spring</span></div></div>
+    <div class="side mine" aria-hidden="true"><div class="slide"><strong>Answers in minutes, not hours</strong><span>Chat takes the simple ones</span><span>Phones take the hard ones</span><span>One more team from spring</span></div><img class="window" src="site/reading.webp" alt="" width="1040" height="640"></div>
+    <i class="line"></i>
+    <p class="you">Your screen</p><p class="they">What they see</p>
+    <input id="side" type="range" min="0" max="100" value="54" aria-label="Compare your screen with what others see. At the right, all of your screen with the VeilPrompter window; at the left, only the slide">
+  </div>
+</header>
+<main>
+<section id="steps">
+  <h2>Ready in three steps</h2>
+  <ol class="steps">
+    <li><img src="site/stack.webp" alt="" width="420" height="420" loading="lazy"><h3>Choose your file</h3><p>A PowerPoint, a PDF, a Word file or anything else. It opens in its own app, and your file stays unchanged.</p></li>
+    <li><img src="site/pencil.webp" alt="" width="420" height="420" loading="lazy"><h3>Add what you want to say</h3><p>There is a place to write for each slide or page. Or paste the whole talk, and see how it is split before anything changes.</p></li>
+    <li><img src="site/mic.webp" alt="" width="420" height="420" loading="lazy"><h3>Press play</h3><p>The window turns to clear glass over your slides, and never takes the keyboard from them while you read.</p></li>
+  </ol>
+</section>
+<section class="voice">
+  <div class="pair">
+    <div><h2>It waits when you talk freely</h2><p class="lead">Turn on Follow my voice and read any line you can see. The phrase to say next is marked, and nothing scrolls while you answer a question.</p><p>The recognizer runs on your PC and understands English. In other languages, the script moves while you speak.</p></div>
+    <img class="shot" src="site/voice.webp" alt="The window as clear glass over a slide, with the next phrase of the script marked" width="1040" height="640" loading="lazy">
+  </div>
+</section>
+<section class="keep" id="scripts">
+  <div class="pair">
+    <div><h2>Every script stays</h2><p class="lead">What you write or paste is kept under My scripts, with its length in words and minutes. A new talk never takes the place of the last one.</p><p>They are plain text files on your PC. No account, and nothing is sent anywhere.</p></div>
+    <img class="shot" src="site/library.webp" alt="A list of eight scripts with their number of words, reading time and date" width="1040" height="640" loading="lazy">
+  </div>
+</section>
+<section class="run">
+  <div class="pair">
+    <div><h2>See where the minutes went</h2><p class="lead">After the last line, a report shows how long each section took, and how far you are from the length you planned.</p><p>Go again, and it tells you what got shorter. The report is gone when you close the app.</p></div>
+    <img class="shot" src="site/run.webp" alt="A report after a run, with a bar and a time for each of four sections" width="1040" height="640" loading="lazy">
+  </div>
+</section>
+<section class="limits" id="limits">
+  <h2>What it cannot hide from</h2>
+  <ul>
+    <li><b>A projector that copies your screen</b>It shows everything. The app blanks the script while Windows reports a copied display. Press Windows+P and choose Extend.</li>
+    <li><b>A camera pointed at your monitor</b>Or a capture card on the cable. No program can prevent either.</li>
+    <li><b>Your mouse pointer</b>Viewers still see it. It stays a plain arrow over the window, so that it gives no buttons away.</li>
+    <li><b>The Normal setting</b>It makes this an ordinary window that everyone can see. The app starts on Hidden every time.</li>
+  </ul>
+</section>
+<section class="ask" id="questions">
+  <h2>Questions</h2>
+  <div>
+    <details open><summary>Can people in Zoom, Teams or Google Meet see it?</summary><p>Not while it is set to Hidden. Windows leaves the window out of captures, and the app looks for itself in a real capture while it runs. Try it once with your own call app before an important talk.</p></details>
+    <details><summary>Does it need a microphone?</summary><p>No. Without one it scrolls at a speed you set, or evenly over the length of your talk.</p></details>
+    <details><summary>Does it send my script or my voice anywhere?</summary><p>No. The app has no network code. Read the <a href="https://github.com/arpitsingh6055/VeilPrompter/blob/main/PRIVACY.md">privacy policy</a>.</p></details>
+    <details><summary>Why does Windows warn me about the download?</summary><p>The program is not signed yet. Where Smart App Control is switched on, Windows blocks it. Each release lists the SHA-256 of the file, so that you can check your download.</p></details>
+  </div>
+</section>
+<section class="get">
+  <div class="pair wide">
+    <div style="justify-items:start"><h2>Keep your eyes on the people you talk to</h2><p class="lead">One press parks the window under your webcam.</p><a class="button" href="https://github.com/arpitsingh6055/VeilPrompter/releases">Download for Windows</a></div>
+    <img src="site/bubble.webp" alt="" width="420" height="420" loading="lazy">
+  </div>
+</section>
+</main>
+<footer><span>VeilPrompter, a teleprompter for Windows</span><a href="https://github.com/arpitsingh6055/VeilPrompter">Source code</a><a href="https://github.com/arpitsingh6055/VeilPrompter/blob/main/PRIVACY.md">Privacy</a><a href="https://github.com/arpitsingh6055/VeilPrompter/issues">Report a problem</a></footer>
+<script>
+{ const box = document.getElementById('compare'), side = document.getElementById('side'); const move = () => box.style.setProperty('--x', side.value + '%'); side.addEventListener('input', move); move(); }
+</script>
+</body>
+</html>
