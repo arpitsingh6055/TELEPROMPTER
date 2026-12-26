@@ -1,5 +1,5 @@
 name: test-release
-# Builds the x64 program of this commit, starts it once, walks the way from a file to play with pictures, and puts it on a public pre-release to look at. TAG none: only build and pictures. To publish another one, change TAG.
+# Builds the x64 program of this commit, starts it once, walks the way from a file to play with pictures, and puts it on a public pre-release to look at. TAG none: only build and pictures. To publish one, set TAG to its name.
 on:
   push:
     paths: ["app/**", "probe/rc/path.py", ".github/workflows/test-release.yml"]
@@ -10,7 +10,7 @@ concurrency:      # a newer push to the same branch makes the older run pointles
 permissions:
   contents: write
 env:
-  TAG: v1.3.0-preview15
+  TAG: none
   GH_TOKEN: ${{ github.token }}
 jobs:
   publish:
