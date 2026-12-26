@@ -1,6 +1,7 @@
 """Drives the app's window from a test: the app answers these messages only when TELEPROMPTER_TEST is set."""
 import ctypes
 import os
+import shutil
 import subprocess
 import time
 from ctypes import wintypes
@@ -20,11 +21,14 @@ DATA = Path(os.environ["LOCALAPPDATA"]) / "Teleprompter"
 
 
 class Hud:
-    def __init__(self, exe, *args, settings="", script="Good morning, and thank you for joining. Today I will show you how we cut the time a customer waits for an answer, and what we want to do next.", **env):
+    def __init__(self, exe, *args, settings="", script="Good morning, and thank you for joining. Today I will show you how we cut the time a customer waits for an answer, and what we want to do next.", keep=False, **env):
         DATA.mkdir(exist_ok=True)
+        if not keep:      # the scripts of an earlier test would be offered in this one
+            shutil.rmtree(DATA / "scripts", ignore_errors=True)
         if settings is not None:
             (DATA / "settings.ini").write_text("[hud]\ndesign=2\ncountdown=0\n" + settings, encoding="utf-8")
-        (DATA / "script.txt").write_text(script, encoding="utf-8")
+        if script is not None:
+            (DATA / "script.txt").write_text(script, encoding="utf-8")
         self.p = subprocess.Popen([exe, *args], env=dict(os.environ, TELEPROMPTER_TEST="1", **env))
         self.h = None
         end = time.time() + 15
