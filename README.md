@@ -15,9 +15,9 @@ VeilPrompter is a floating teleprompter for Windows 10 and 11. You read your scr
 - **Made for the camera.** One press parks it under your webcam, so that you look at the people you talk to.
 - **Private.** No account, no network access, nothing leaves your PC. [Privacy policy](PRIVACY.md).
 
-| Normal, an ordinary window | Writing your script |
+| My scripts | Writing your script |
 | --- | --- |
-| ![VeilPrompter in its Normal state, with an amber edge](docs/images/normal.png) | ![Writing a script in VeilPrompter](docs/images/write.png) |
+| ![Eight scripts in VeilPrompter, with their length and date](docs/images/library.png) | ![Writing a script in VeilPrompter](docs/images/write.png) |
 
 ## Download
 
