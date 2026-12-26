@@ -227,7 +227,7 @@ static bool readFile(const std::wstring& p, std::wstring& out, FILETIME* ft) {
 // Settings and scripts are written by a worker, because a busy disk can hold a write up for a second or more, and the window must go on.
 // Only the newest text of each file waits: older ones no longer matter.
 typedef std::vector<std::pair<std::wstring, std::wstring>> Settings;
-struct Disk { std::mutex m; std::condition_variable wake, idle; Settings next; std::map<std::wstring, std::wstring> files; bool waiting = false, busy = false, started = false; };
+struct Disk { std::mutex m; std::condition_variable wake, idle; Settings next; std::map<std::wstring, std::wstring> files, writing; bool waiting = false, busy = false, started = false; };
 static Disk& disk = *new Disk;      // never freed: the worker still waits on it when the app ends
 static bool writeNow(const std::wstring& p, const std::wstring& t) {
     static std::map<std::wstring, std::wstring> last; if (auto i = last.find(p); i != last.end() && i->second == t && GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) return true;      // settings are saved on every click, the script only when it changed
@@ -238,8 +238,8 @@ static bool writeNow(const std::wstring& p, const std::wstring& t) {
 static void diskThread(HWND h, std::wstring ini) {
     std::map<std::wstring, std::wstring> saved;      // write only what changed; what failed is tried again with the next set
     for (std::unique_lock<std::mutex> l(disk.m);;) {
-        disk.wake.wait(l, [] { return disk.waiting; }); Settings now = std::move(disk.next); disk.next.clear(); auto files = std::move(disk.files); disk.files.clear(); disk.waiting = false; disk.busy = true; l.unlock();
-        bool ok = true; for (auto& f : files) ok = writeNow(f.first, f.second) && ok;
+        disk.wake.wait(l, [] { return disk.waiting; }); Settings now = std::move(disk.next); disk.next.clear(); auto files = std::move(disk.files); disk.files.clear(); disk.writing = files; disk.waiting = false; disk.busy = true; l.unlock();
+        bool ok = true; for (auto& f : files) { ok = writeNow(f.first, f.second) && ok; l.lock(); disk.writing.erase(f.first); disk.idle.notify_all(); l.unlock(); }
         for (auto& [k, v] : now) { auto it = saved.find(k); if (it != saved.end() && it->second == v) continue; if (WritePrivateProfileStringW(L"hud", k.c_str(), v.c_str(), ini.c_str())) saved[k] = v; }
         l.lock(); disk.busy = false; if (!disk.waiting) disk.idle.notify_all(); if (!files.empty()) PostMessageW(h, WM_APP + 17, ok, 0);
     }
@@ -248,6 +248,10 @@ static void diskWork(std::unique_lock<std::mutex>&) { disk.waiting = true; if (!
 static void writeFile(const std::wstring& p, const std::wstring& t) { std::unique_lock<std::mutex> l(disk.m); disk.files[p] = t; diskWork(l); }
 static bool stillWriting() { std::lock_guard<std::mutex> l(disk.m); return disk.waiting || disk.busy; }
 static void allWritten() { std::unique_lock<std::mutex> l(disk.m); disk.idle.wait(l, [] { return !disk.waiting && !disk.busy; }); }      // before the app ends, or reads one of these files again
+static void decksWritten() {      // the points of decks and documents, without waiting for scripts and settings: the window asks for this
+    auto any = [](const std::map<std::wstring, std::wstring>& f) { return std::any_of(f.begin(), f.end(), [](const auto& i) { return i.first.find(L"\\decks\\") != std::wstring::npos; }); };
+    std::unique_lock<std::mutex> l(disk.m); disk.idle.wait(l, [&] { return !any(disk.files) && !any(disk.writing); });
+}
 #include "library.h"
 #include "rehearsal.h"
 static void leaveSlides(bool restore); static void setSlides(bool on); static float posY(UINT32 pos); static void insertText(const std::wstring& t); static void remember(const std::wstring& old); static bool offer(const std::wstring& t, bool own); static bool E_deck(); static bool canAdd(); static void finishWrite(); static bool commit(); static void newRun(); static bool keeps(); static const wchar_t* keptToo();
@@ -802,7 +806,7 @@ static bool onDisk(const std::wstring& name) { return name.find_first_of(L"\\/")
 static std::wstring leaf(const std::wstring& p) { return p.substr(p.find_last_of(L"\\/") + 1); }
 static std::wstring deckFile(std::wstring name) { std::wstring d = dataDir() + L"\\decks"; CreateDirectoryW(d.c_str(), nullptr); UINT64 k = 14695981039346656037ull; for (auto c : name) { k ^= towlower(c); k *= 1099511628211ull; } wchar_t b[32]; swprintf(b, 32, L"\\%08x%08x.txt", (UINT)(k >> 32), (UINT)k); return d + b; }
 static void saveMine() {
-    if (!onDisk(D.name)) return; std::wstring f = deckFile(D.name), t = D.name + L"\n"; if (D.mine.empty()) { allWritten(); MoveFileExW(f.c_str(), (f + L".old").c_str(), MOVEFILE_REPLACE_EXISTING); return; }
+    if (!onDisk(D.name)) return; std::wstring f = deckFile(D.name), t = D.name + L"\n"; if (D.mine.empty()) { decksWritten(); MoveFileExW(f.c_str(), (f + L".old").c_str(), MOVEFILE_REPLACE_EXISTING); return; }
     for (auto& m : D.mine) { int i = slideOf(m.first); t += L"@@ " + std::to_wstring(m.first) + (i && !nameOf(D.cards[i - 1]).empty() ? L" " + nameOf(D.cards[i - 1]) : L"") + L"\n"; size_t a = 0; while (a <= m.second.size()) { size_t e = std::min(m.second.find(L'\n', a), m.second.size()); if (!m.second.compare(a, 2, L"@@")) t += L' '; t += m.second.substr(a, e - a) + L"\n"; a = e + 1; } }
     writeFile(f, t);
 }
@@ -820,7 +824,7 @@ static bool sameTitles(const std::wstring& t, const std::vector<Card>& cards) { 
 }
 static bool lostFile(const std::wstring& t) { std::wstring was = t.substr(0, t.find(L'\n')); return was.size() > 2 && was[1] == L':' && GetDriveTypeW(was.substr(0, 3).c_str()) == DRIVE_FIXED && GetFileAttributesW(was.c_str()) == INVALID_FILE_ATTRIBUTES; }      // a document that was moved: its pages have no names to tell it by
 static void loadMine(const std::vector<Card>& cards) {
-    D.mine.clear(); if (!onDisk(D.name)) return; allWritten(); std::wstring t; auto named = [&](const std::wstring& f) { return readFile(f, t, nullptr) && !_wcsicmp(leaf(t.substr(0, t.find(L'\n'))).c_str(), leaf(D.name).c_str()); };
+    D.mine.clear(); if (!onDisk(D.name)) return; decksWritten(); std::wstring t; auto named = [&](const std::wstring& f) { return readFile(f, t, nullptr) && !_wcsicmp(leaf(t.substr(0, t.find(L'\n'))).c_str(), leaf(D.name).c_str()); };
     if (!named(deckFile(D.name))) {      // the deck was moved or copied to another folder: use the points of the deck with the same file name
         std::wstring dir = dataDir() + L"\\decks\\"; bool got = false; WIN32_FIND_DATAW w; HANDLE h = FindFirstFileW((dir + L"*.txt").c_str(), &w); if (h != INVALID_HANDLE_VALUE) { do got = named(dir + w.cFileName) ? (D.doc.empty() ? sameDeck(t, cards) : lostFile(t)) : D.doc.empty() && sameTitles(t, cards); while (!got && FindNextFileW(h, &w)); FindClose(h); } if (!got) return; D.adopted = true;
     }
