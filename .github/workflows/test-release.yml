@@ -2,11 +2,15 @@ name: test-release
 # Builds the x64 program of this commit, starts it once, walks the way from a file to play with pictures, and puts it on a public pre-release to look at. TAG none: only build and pictures. To publish another one, change TAG.
 on:
   push:
-    paths: [".github/workflows/test-release.yml"]
+    paths: ["app/**", "probe/rc/path.py", ".github/workflows/test-release.yml"]
+  workflow_dispatch:
+concurrency:      # a newer push to the same branch makes the older run pointless
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_name != github.event.repository.default_branch }}
 permissions:
   contents: write
 env:
-  TAG: v1.3.0-preview14
+  TAG: v1.3.0-preview15
   GH_TOKEN: ${{ github.token }}
 jobs:
   publish:
@@ -30,9 +34,10 @@ jobs:
           package\quiet.ps1; package\glass.ps1; python -m pip install --quiet pillow pywin32
           python probe\rc\path.py out\teleprompter-test.exe
       - name: Publish it
-        if: env.TAG != 'none'
+        if: env.TAG != 'none' && github.ref_name == github.event.repository.default_branch      # other branches build and take pictures, and never publish
         shell: bash
         run: |
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "$TAG is out already"; exit 0; fi
           sum=$(sha256sum x64/teleprompter.exe | cut -d' ' -f1); echo "$sum $(stat -c %s x64/teleprompter.exe)"
           cp x64/teleprompter.exe x64/VeilPrompter.exe; cp out/teleprompter-test.exe out/VeilPrompter-test.exe
           gh release create "$TAG" x64/VeilPrompter.exe out/VeilPrompter-test.exe -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "VeilPrompter $TAG" --notes "Preview of VeilPrompter for 64-bit Windows 10 and 11, not signed. SHA-256: $sum. VeilPrompter-test.exe is only for tests: it can be made visible to cameras."
