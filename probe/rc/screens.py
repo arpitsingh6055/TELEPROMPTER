@@ -88,8 +88,8 @@ r.mainloop()
     return p
 
 
-def go(script, settings):
-    return Hud(exe, "--listing", settings=settings, script=script, TELEPROMPTER_NOMIC="1")
+def go(script, settings, keep=False):
+    return Hud(exe, "--listing", settings=settings, script=script, keep=keep, TELEPROMPTER_NOMIC="1")
 
 
 def paced(*steps):
@@ -134,7 +134,7 @@ docs = Path(os.environ["USERPROFILE"]) / "Documents"
 docs.mkdir(exist_ok=True)
 for n in ("Quarterly report.docx", "Board minutes.pdf", "Speech for Friday.txt"):
     (docs / n).write_text("example")
-c(OPENFILE); shot(hud, "7-documents"); c(SCRIPT); c(SCRIPT)
+c(SCRIPT)
 c(PLAY); shot(hud, "8d-playing", rest=3.4); c(PLAY)
 for i, n in ((THEME, "graphite"), (THEME + 1, "black"), (THEME + 2, "ocean"), (THEME + 3, "sakura")):
     c(OPACITY); c(i); c(OPACITY); shot(hud, "theme-" + n, rest=1.8)
@@ -144,6 +144,33 @@ film(hud, "play", paced((lambda: c(PLAY), .1), (lambda: u.SetCursorPos(4, 900), 
 c(WRITE); shot(hud, "a-write"); c(FRESH); shot(hud, "b-outlines"); hud.close()
 hud = go(TALK, PLACE.replace("1040 640", "800 360") + "paper=4\n")
 shot(hud, "c-low"); hud.click(SCRIPT); shot(hud, "c-low-script", rest=1); hud.close()
+
+# The scripts that are kept, the report after a run, and the shortcuts
+LIBRARY, KEYS, SCRIPT0, DROP0 = 200, 201, 206, 238
+OTHERS = {"Welcome speech for Friday": 210, "Quarterly review, spoken version": 640, "Product demo, five minutes": 720, "Toast for Meera and Jonas": 160, "Podcast introduction": 95, "Lecture 4: why bridges hum": 1900, "Answers to hard questions": 380}
+(DATA / "scripts").mkdir(exist_ok=True)
+for i, (t, n) in enumerate(OTHERS.items()):
+    p = DATA / "scripts" / f"example-{i}.txt"
+    p.write_text(f"# {t}\n" + "word " * n, encoding="utf-8")
+    os.utime(p, (time.time() - (i * 2.6 + .1) * 86400,) * 2)
+POINTS = "# Why we are here\n- One request, ten minutes\n- The wait of our customers\n# What we tried\n- Simple questions went to chat\n- The phone team took the hard ones\n# What changed\n- Two days became four hours\n- Nobody was hired for it\n# What we ask\n- Keep it until spring\n- One more team"
+
+
+def run(waits):
+    c(PLAY)
+    for s in waits:
+        time.sleep(s); c(NEXT)
+    time.sleep(1.2); c(PLAY)
+
+
+hud = go(TALK, LIGHT, keep=True); c = hud.click
+c(OPACITY); c(FROST); c(OPACITY); c(SCRIPT); time.sleep(.6); shot(hud, "s1-file", rest=1); c(LIBRARY); time.sleep(.6); shot(hud, "s2-library", rest=1); c(DROP0 + 2); shot(hud, "s3-delete", rest=1); c(SCRIPT)
+c(SETTINGS); shot(hud, "s4-settings", rest=1); c(KEYS); shot(hud, "s5-keys", rest=1); hud.close()
+hud = go(POINTS, LIGHT + "countdown=0\nlength=1\n", keep=True); c = hud.click
+run((.5, 1.5, 1, 1, 3.4, .6, 1, .4, .3, 1.2, .8)); shot(hud, "s6-first-run", rest=1); c(205); [(time.sleep(s), c(NEXT)) for s in (.4, 1, 1, .7, 1.6, 1, 1, 1, .3, 2.2, 1)]; time.sleep(1.2); c(PLAY); shot(hud, "s7-second-run", rest=1)
+c(OPACITY); c(THEME); c(OPACITY); c(SPEED); shot(hud, "s8-speed", rest=1); c(202); shot(hud, "s9-run-dark", rest=1); hud.close()
+hud = go(TALK, PLACE.replace("1040 640", "700 308") + "paper=2\n", keep=True); c = hud.click
+c(SCRIPT); time.sleep(.6); shot(hud, "s10-low-file", rest=1); c(LIBRARY); time.sleep(.6); shot(hud, "s11-low-library", rest=1); c(SCRIPT); c(SETTINGS); shot(hud, "s12-low-settings", rest=1); c(KEYS); shot(hud, "s13-low-keys", rest=1); hud.close()
 
 # Notes for the slides of a deck, with a stand-in for PowerPoint: these machines have none.
 PICS0, SLIDE_WORDS, SPREAD, SLIDES = 155, 150, 153, 24

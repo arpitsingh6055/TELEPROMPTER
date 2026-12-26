@@ -4,12 +4,20 @@ Real people: four short public recordings. Synthetic: longer talks read by Piper
 of English (L2-ARCTIC), because a synthetic talk comes with the exact time of every sentence. Each .wav gets the script as
 .txt and, for the talks, a .json with [start, end, first word, last word] for each sentence; -1 marks words that are not in
 the script."""
-import io, json, pathlib, sys, tarfile, urllib.request
+import io, json, pathlib, sys, tarfile, time, urllib.error, urllib.request
 import numpy as np, soundfile as sf
 from piper_tts import PiperVoice, SynthesisConfig
 
 out = pathlib.Path(sys.argv[1]); out.mkdir(exist_ok=True); work = pathlib.Path("/tmp/voices"); work.mkdir(exist_ok=True); RATE = 16000
-fetch = lambda url: urllib.request.urlopen(url, timeout=120).read()
+
+def fetch(url):
+    """tries again when the server is busy, which it is now and then"""
+    for wait in (5, 15, 45, 90, None):
+        try:
+            return urllib.request.urlopen(url, timeout=120).read()
+        except (urllib.error.URLError, TimeoutError) as e:
+            if wait is None or (isinstance(e, urllib.error.HTTPError) and e.code < 500 and e.code != 429): raise
+            print(f"{e}, trying again in {wait} s", flush=True); time.sleep(wait)
 
 def at16k(x, rate):
     n = int(len(x) * RATE / rate); spec = np.fft.rfft(x); return np.fft.irfft(spec[:n // 2 + 1] if n < len(x) else spec, n) * n / len(x)
