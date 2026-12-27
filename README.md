@@ -21,7 +21,7 @@ VeilPrompter is a floating teleprompter for Windows 10 and 11. You read your scr
 
 ## Download
 
-Get `VeilPrompter.exe` from [Releases](https://github.com/arpitsingh6055/VeilPrompter/releases). There is nothing to install. It needs 64-bit Windows 10 version 2004 or later, or Windows 11.
+Get `VeilPrompter.exe` from [Releases](https://github.com/arpitsingh6055/TELEPROMPTER/releases). There is nothing to install. It needs 64-bit Windows 10 version 2004 or later, or Windows 11.
 
 The program is not signed yet, so Windows may warn about it, and Smart App Control blocks it on PCs where that is switched on. Windows has no exception for a single app. The text of each release has the SHA-256 of the file, to check your download.
 

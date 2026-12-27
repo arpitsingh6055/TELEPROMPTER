@@ -19,8 +19,8 @@ For an update, raise `version` in `package/identity.json`. The last of the four 
 
 - Category: Productivity.
 - Does this product access, collect or transmit personal information: Yes (it uses the microphone on the PC).
-- Privacy policy: https://github.com/arpitsingh6055/VeilPrompter/blob/main/PRIVACY.md
-- Website and support: https://github.com/arpitsingh6055/VeilPrompter
+- Privacy policy: https://github.com/arpitsingh6055/TELEPROMPTER/blob/main/PRIVACY.md
+- Website and support: https://github.com/arpitsingh6055/TELEPROMPTER
 - System requirements: microphone recommended, not required.
 
 ## Age ratings
