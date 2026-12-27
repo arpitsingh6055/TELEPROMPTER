@@ -10,7 +10,7 @@ concurrency:      # a newer push to the same branch makes the older run pointles
 permissions:
   contents: write
 env:
-  TAG: none
+  TAG: v1.3.0-preview16
   GH_TOKEN: ${{ github.token }}
 jobs:
   publish:
